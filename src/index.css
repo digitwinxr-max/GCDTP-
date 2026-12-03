@@ -1,0 +1,99 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "DM Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --text-2xs: 0.6875rem;
+  --text-3xs: 0.625rem;
+  --text-4xs: 0.5625rem;
+
+  --color-slate-205: #e2e8f0;
+  --color-slate-250: #cbd5e1;
+  --color-slate-350: #94a3b8;
+  --color-slate-450: #64748b;
+  --color-slate-550: #475569;
+  --color-slate-555: #475569;
+  --color-slate-650: #334155;
+  --color-slate-705: #334155;
+  --color-slate-750: #1e293b;
+  --color-slate-805: #1e293b;
+  --color-slate-850: #0f172a;
+  --color-slate-955: #020617;
+  --color-amber-450: #f59e0b;
+  --color-amber-505: #f59e0b;
+  --color-cyan-450: #22d3ee;
+  --color-emerald-350: #6ee7b7;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: rgba(15, 23, 42, 0.6);
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(74, 85, 104, 0.8);
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #64748b;
+}
+
+.glow-panel-emerald {
+  border: 1px solid rgba(16, 185, 129, 0.15);
+  box-shadow: 0 0 25px rgba(16, 185, 129, 0.08);
+}
+
+.glow-panel-amber {
+  border: 1px solid rgba(245, 158, 11, 0.15);
+  box-shadow: 0 0 25px rgba(245, 158, 11, 0.08);
+}
+
+.glow-panel-red,
+.glow-panel-crimson {
+  border: 1px solid rgba(239, 68, 68, 0.15);
+  box-shadow: 0 0 25px rgba(239, 68, 68, 0.08);
+}
+
+.glow-panel-blue {
+  border: 1px solid rgba(59, 130, 246, 0.15);
+  box-shadow: 0 0 25px rgba(59, 130, 246, 0.08);
+}
+
+.glow-text-emerald {
+  text-shadow: 0 0 10px rgba(16, 185, 129, 0.5);
+}
+
+.glow-text-amber {
+  text-shadow: 0 0 10px rgba(245, 158, 11, 0.5);
+}
+
+.glass-panel {
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  background: rgba(13, 20, 35, 0.7);
+}
+
+@keyframes pulse-highlight {
+  0%,
+  100% {
+    outline: 2px solid rgba(217, 164, 65, 0.3);
+    box-shadow: 0 0 12px rgba(217, 164, 65, 0.2);
+  }
+  50% {
+    outline: 4px solid rgba(217, 164, 65, 0.95);
+    box-shadow: 0 0 30px rgba(217, 164, 65, 0.85);
+  }
+}
+
+.highlight-active {
+  z-index: 50 !important;
+  animation: 1.5s ease-in-out infinite pulse-highlight !important;
+  position: relative !important;
+}

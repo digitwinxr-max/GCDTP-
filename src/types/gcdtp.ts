@@ -1,0 +1,125 @@
+export interface AssetRecord {
+  asset_id: string;
+  name: string;
+  type: string;
+  category: 'MINING' | 'ENERGY' | 'WATER' | 'LOGISTICS' | 'ICT' | string;
+  location: string;
+  latitude: number;
+  longitude: number;
+  health: number;
+  criticality: 'High' | 'Medium' | 'Low' | string;
+  climate_exposure: number;
+  failure_probability: number;
+  investment_capex: number;
+  esg_score: number;
+  funding_readiness: number;
+  status: string;
+  avg_ndvi: number;
+  grid_renewable_pct: number;
+  water_scarcity_vulnerability: number;
+}
+
+export interface SecurityEvent {
+  id: string;
+  name: string;
+  type: 'Traffic Corridor' | 'Crowd Monitor' | 'Facility Gate' | string;
+  event: string;
+  severity: 'critical' | 'warning' | 'normal';
+  time: string;
+  lat: number;
+  lon: number;
+  resolved: boolean;
+  vehicleCount?: number;
+  crowdDensity?: number;
+}
+
+export interface ToastAlert {
+  id: string;
+  asset_id: string;
+  assetName: string;
+  type: 'critical' | 'warning' | 'info';
+  message: string;
+  timestamp: string;
+  location: string;
+  health: number;
+}
+
+export interface CatalogNode {
+  id: string;
+  type: 'group' | 'geojson' | 'csv';
+  name: string;
+  description?: string;
+  members?: CatalogNode[];
+}
+
+export interface StoryStage {
+  id: number;
+  title: string;
+  subtitle: string;
+  year: number;
+  description: string;
+  focus: string;
+  stepId: string;
+  assetId?: string;
+  activeLayers: string[];
+  metrics: {
+    label1: string;
+    value1: string;
+    label2: string;
+    value2: string;
+    label3: string;
+    value3: string;
+  };
+  pillar: string;
+  stage: string;
+}
+
+export interface DataApplet {
+  id: string;
+  name: string;
+  category: string;
+  categories: string[];
+  description: string;
+  capabilities: string[];
+  iconName: string;
+  layers: string[];
+  color: string;
+}
+
+export interface CsvDataset {
+  id: string;
+  name: string;
+  filename: string;
+  category: string;
+  description: string;
+  refLayerId: string;
+  columns: string[];
+  rows: Record<string, string>[];
+}
+
+export interface GeoJsonFeaturePreview {
+  id: string;
+  name: string;
+  type: string;
+  coordinates: string;
+  color: string;
+  properties: Record<string, string>;
+}
+
+export interface GeoJsonDataset {
+  id: string;
+  name: string;
+  filename: string;
+  filetype: string;
+  category: string;
+  description: string;
+  refLayerId: string;
+  features: GeoJsonFeaturePreview[];
+}
+
+export interface TourStep {
+  title: string;
+  text: string;
+  targetId: string;
+  position: 'top' | 'bottom' | 'left' | 'right';
+}

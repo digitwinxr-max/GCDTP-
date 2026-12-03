@@ -1,0 +1,8 @@
+{
+  "name": "DigiTwin XR — GCDTP (Botswana)",
+  "description": "GeoClimate Digital Twin Platform (GCDTP) for Botswana & SADC spatial infrastructure intelligence, 3D Cesium globe visualization, Earth Observation monitoring, and Gemini decision support.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
