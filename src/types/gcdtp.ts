@@ -218,6 +218,45 @@ export interface WofsSceneMetadata {
   aoiCoveragePct?: number;
 }
 
+export interface ChirpsCatchmentCell {
+  west: number;
+  south: number;
+  east: number;
+  north: number;
+  valueMm: number;
+}
+
+export interface ChirpsCatchmentRainfallStatus {
+  status: 'ok' | 'stale' | 'unavailable';
+  productName: string;
+  label: string;
+  units: 'mm/day';
+  aoiId: 'hydrosheds-notwane-catchment';
+  aoiName: string;
+  source: string;
+  attribution: string;
+  sourceUrl: string;
+  filename?: string;
+  observationDate?: string;
+  ageDays?: number;
+  retrievedAt: string;
+  cached?: boolean;
+  resolution: string;
+  aggregationMethod: string;
+  methodologyNote: string;
+  reason: string;
+  summary?: {
+    meanMm: number;
+    maxMm: number;
+    minMm: number;
+    validCells: number;
+    polygonCellsTotal: number;
+    wetCells: number;
+  };
+  gridBounds?: [number, number, number, number];
+  cells?: ChirpsCatchmentCell[];
+}
+
 export interface GaboroneNotwaneHydroStatus {
   fetchedAt: string;
   wofs: {
@@ -233,12 +272,7 @@ export interface GaboroneNotwaneHydroStatus {
     legendUrl: string;
     attribution: string;
   };
-  chirpsRamp: {
-    status: 'unavailable';
-    label: string;
-    units: string;
-    reason: string;
-  };
+  chirpsRamp: ChirpsCatchmentRainfallStatus;
   floodForecast: {
     status: 'unavailable' | 'ok';
     badge: string;

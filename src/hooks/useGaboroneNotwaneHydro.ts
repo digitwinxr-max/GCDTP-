@@ -12,6 +12,7 @@ export function useGaboroneNotwaneHydro(onActivateView?: () => void) {
   const [showNotwaneRiverAndCatchment, setShowNotwaneRiverAndCatchment] = useState(true);
   const [wofsAoiId, setWofsAoiId] = useState<WofsAoiId>('dea-wb-ked7m5wwuf');
   const [showWofsObservedWater, setShowWofsObservedWater] = useState(false);
+  const [showChirpsRainfall, setShowChirpsRainfall] = useState(true);
   const [wofsTileWarning, setWofsTileWarning] = useState<string | null>(null);
   const [hydroStatus, setHydroStatus] = useState<GaboroneNotwaneHydroStatus | null>(null);
   const [hydroLoading, setHydroLoading] = useState(false);
@@ -153,6 +154,8 @@ export function useGaboroneNotwaneHydro(onActivateView?: () => void) {
     selectWofsAoi,
     showWofsObservedWater,
     setShowWofsObservedWater,
+    showChirpsRainfall,
+    setShowChirpsRainfall,
     wofsTileWarning,
     setWofsTileWarning,
     hydroStatus,

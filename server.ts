@@ -4,6 +4,7 @@ import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import { GoogleGenAI } from '@google/genai';
 import { AOI_REGISTRY, getFirstVerifiedAoi } from './src/data/aoiRegistry';
+import { getNotwaneChirpsPrelimRainfall } from './src/utils/chirpsPrelimService';
 import {
   clampToApprovedBoundedOsmBbox,
   queryOverpassWithFailover,
@@ -296,6 +297,7 @@ async function startServer() {
       AOI_REGISTRY.find((entry) => entry.id === 'dea-wb-ked7m5wwuf')!;
 
     const nowMs = Date.now();
+    const chirpsPromise = getNotwaneChirpsPrelimRainfall();
     let wofsResult: GaboroneNotwaneHydroStatus['wofs'] = {
       aoiId: wofsAoiId,
       aoiName: targetAoi.name,
@@ -551,16 +553,12 @@ async function startServer() {
       }
     }
 
+    const chirpsRamp = await chirpsPromise;
+
     const responsePayload: GaboroneNotwaneHydroStatus = {
       fetchedAt: new Date().toISOString(),
       wofs: wofsResult,
-      chirpsRamp: {
-        status: 'unavailable',
-        label: 'Unavailable / Not connected',
-        units: 'mm/day',
-        reason:
-          'No reliable direct current feed verified (NOAA ERDDAP chirps20GlobalDailyP05 stops at 2026-06-30; SERVIR ClimateSERV returned empty series for current window; UCSB CHC 2026 GeoTIFF path returned 404). Open-Meteo remains point forecast context only.',
-      },
+      chirpsRamp,
       floodForecast,
       exposure: {
         status: 'not-assessed',

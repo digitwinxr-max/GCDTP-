@@ -373,9 +373,9 @@ export const LeftWorkspace: React.FC<LeftWorkspaceProps> = ({
                 <span className="text-slate-400 font-bold uppercase tracking-wider text-[8.5px]">
                   Weather &amp; Rainfall
                 </span>
-                <span className="text-slate-200">Open-Meteo · RAMP/CHIRPS</span>
+                <span className="text-slate-200">Open-Meteo · CHIRPS v3 Prelim</span>
                 <span className="text-[8.5px] text-[#1B7F79] font-semibold">
-                  Live Point · CHIRPS Unavailable
+                  Live Point · Catchment SAT Grid
                 </span>
               </div>
               <div className="flex flex-col gap-0.5 border-r border-[#0B2545]/30 pr-1.5 pt-1.5 border-t border-slate-800/40">

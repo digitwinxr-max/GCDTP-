@@ -9,6 +9,7 @@ import {
   Waves,
   X,
 } from 'lucide-react';
+import { CHIRPS_PRELIM_SPEC, CHIRPS_RAINFALL_RAMP } from '../data/chirpsConfig';
 import {
   DE_AFRICA_GABORONE_DAM_WATERBODY,
   NOTWANE_CATCHMENT_METADATA,
@@ -37,6 +38,8 @@ interface GaboroneNotwanePanelProps {
   onSelectWofsAoi: (aoiId: WofsAoiId) => void;
   showWofsObservedWater: boolean;
   onToggleWofsObservedWater: () => void;
+  showChirpsRainfall: boolean;
+  onToggleChirpsRainfall: () => void;
   wofsTileWarning: string | null;
   hydroStatus: GaboroneNotwaneHydroStatus | null;
   hydroLoading: boolean;
@@ -66,6 +69,8 @@ export const GaboroneNotwanePanel: React.FC<GaboroneNotwanePanelProps> = ({
   onSelectWofsAoi,
   showWofsObservedWater,
   onToggleWofsObservedWater,
+  showChirpsRainfall,
+  onToggleChirpsRainfall,
   wofsTileWarning,
   hydroStatus,
   hydroLoading,
@@ -592,17 +597,124 @@ export const GaboroneNotwanePanel: React.FC<GaboroneNotwanePanelProps> = ({
           </span>
         </div>
 
-        <div className="pt-1 border-t border-white/5 flex items-start justify-between gap-2">
-          <div>
-            <div className="text-slate-200 font-bold">RAMP / CHIRPS Rainfall</div>
+        <div className="pt-1.5 border-t border-white/5 space-y-1.5">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <div className="text-slate-200 font-bold">
+                CHIRPS Preliminary Satellite Rainfall (Catchment)
+              </div>
+              <div className="text-[7px] text-slate-400">
+                {hydroStatus?.chirpsRamp.source || CHIRPS_PRELIM_SPEC.source} ·{' '}
+                {hydroStatus?.chirpsRamp.resolution || CHIRPS_PRELIM_SPEC.resolution}
+              </div>
+            </div>
+            <span
+              className={`px-1.5 py-0.5 rounded text-[7px] uppercase font-bold shrink-0 ${
+                hydroStatus?.chirpsRamp.status === 'ok'
+                  ? 'bg-sky-500/20 border border-sky-500/35 text-sky-300'
+                  : hydroStatus?.chirpsRamp.status === 'stale'
+                  ? 'bg-amber-500/20 border border-amber-500/35 text-amber-300'
+                  : 'bg-slate-800 border border-slate-700 text-amber-300'
+              }`}
+            >
+              {hydroStatus?.chirpsRamp.status === 'ok'
+                ? hydroStatus.chirpsRamp.cached
+                  ? 'Prelim · Cached'
+                  : 'Preliminary'
+                : hydroStatus?.chirpsRamp.status === 'stale'
+                ? 'Prelim · Stale'
+                : 'Unavailable'}
+            </span>
+          </div>
+
+          {hydroStatus?.chirpsRamp && hydroStatus.chirpsRamp.status !== 'unavailable' ? (
+            <div className="space-y-1">
+              <label className="flex items-center gap-1.5 cursor-pointer text-slate-100 font-bold">
+                <input
+                  type="checkbox"
+                  checked={showChirpsRainfall}
+                  onChange={onToggleChirpsRainfall}
+                  className="accent-sky-400 cursor-pointer"
+                />
+                <span>Show CHIRPS prelim rainfall over catchment (mm/day)</span>
+              </label>
+
+              <div className="bg-slate-950/70 border border-slate-800 rounded p-1.5 space-y-0.5 text-[7.5px]">
+                <div className="flex justify-between">
+                  <span className="text-slate-400">Data Date:</span>
+                  <span className="text-sky-200 font-bold">
+                    {hydroStatus.chirpsRamp.observationDate}
+                    {typeof hydroStatus.chirpsRamp.ageDays === 'number'
+                      ? ` (${hydroStatus.chirpsRamp.ageDays}d old)`
+                      : ''}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-400">Retrieved:</span>
+                  <span className="text-slate-300">
+                    {new Date(hydroStatus.chirpsRamp.retrievedAt)
+                      .toISOString()
+                      .replace('T', ' ')
+                      .slice(0, 16)}{' '}
+                    UTC
+                  </span>
+                </div>
+                {hydroStatus.chirpsRamp.summary && (
+                  <>
+                    <div className="grid grid-cols-3 gap-1 pt-1 border-t border-white/5 text-center">
+                      <div className="bg-slate-900 rounded p-1">
+                        <div className="text-sky-300 font-bold">
+                          {hydroStatus.chirpsRamp.summary.meanMm}
+                        </div>
+                        <div className="text-[6.5px] text-slate-400">Mean mm/d</div>
+                      </div>
+                      <div className="bg-slate-900 rounded p-1">
+                        <div className="text-blue-300 font-bold">
+                          {hydroStatus.chirpsRamp.summary.maxMm}
+                        </div>
+                        <div className="text-[6.5px] text-slate-400">Max mm/d</div>
+                      </div>
+                      <div className="bg-slate-900 rounded p-1">
+                        <div className="text-slate-200 font-bold">
+                          {hydroStatus.chirpsRamp.summary.validCells}
+                        </div>
+                        <div className="text-[6.5px] text-slate-400">Polygon cells</div>
+                      </div>
+                    </div>
+                    <div className="text-[7px] text-slate-400 pt-0.5">
+                      {hydroStatus.chirpsRamp.aggregationMethod}
+                    </div>
+                  </>
+                )}
+              </div>
+
+              <div className="space-y-0.5">
+                <div className="text-[7px] uppercase text-slate-400 font-bold">
+                  CHIRPS Prelim Legend (mm/day · Polygon Clipped)
+                </div>
+                <div className="grid grid-cols-3 gap-1 text-[7px]">
+                  {CHIRPS_RAINFALL_RAMP.map((bin) => (
+                    <div key={bin.label} className="flex items-center gap-1">
+                      <span
+                        className="w-2.5 h-2.5 rounded-sm border border-white/20 shrink-0"
+                        style={{ backgroundColor: bin.swatch }}
+                      />
+                      <span className="text-slate-300 truncate">{bin.label}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="text-[7px] text-amber-300/90 leading-snug">
+                {hydroStatus.chirpsRamp.methodologyNote}
+              </div>
+            </div>
+          ) : (
             <div className="text-slate-400 leading-snug">
               {hydroStatus?.chirpsRamp.reason ||
-                'Unavailable / Not connected — no direct current programmatic feed.'}
+                'Loading CHIRPS v3 preliminary satellite rainfall over Notwane catchment...'}
             </div>
-          </div>
-          <span className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-amber-300 text-[7px] uppercase font-bold shrink-0">
-            Unavailable
-          </span>
+          )}
         </div>
 
         <div className="pt-1 border-t border-white/5 flex items-start justify-between gap-2">

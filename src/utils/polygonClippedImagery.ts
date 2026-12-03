@@ -1,4 +1,5 @@
-import { GeoJsonPolygonGeometry } from '../types/gcdtp';
+import { getChirpsColorCss } from '../data/chirpsConfig';
+import { ChirpsCatchmentCell, GeoJsonPolygonGeometry } from '../types/gcdtp';
 
 const TILE_SIZE = 256;
 const MAX_MERCATOR_LAT = 85.05112878;
@@ -185,6 +186,82 @@ export function createPolygonClippedImageryProvider(options: {
         }
         return createTransparentTileCanvas();
       });
+  };
+
+  return provider;
+}
+
+export function createPolygonClippedRasterGridProvider(options: {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  Cesium: any;
+  cells: ChirpsCatchmentCell[];
+  geometry: GeoJsonPolygonGeometry;
+  bbox: [number, number, number, number];
+  creditText: string;
+}) {
+  const { Cesium, cells, geometry, bbox, creditText } = options;
+  const [aoiWest, aoiSouth, aoiEast, aoiNorth] = bbox;
+
+  const provider = new Cesium.UrlTemplateImageryProvider({
+    url: 'about:blank/{z}/{x}/{y}',
+    tilingScheme: new Cesium.WebMercatorTilingScheme(),
+    rectangle: Cesium.Rectangle.fromDegrees(aoiWest, aoiSouth, aoiEast, aoiNorth),
+    minimumLevel: 6,
+    maximumLevel: 14,
+    tileWidth: TILE_SIZE,
+    tileHeight: TILE_SIZE,
+    hasAlphaChannel: true,
+    credit: new Cesium.Credit(creditText),
+  });
+
+  provider.requestImage = (x: number, y: number, level: number): Promise<HTMLCanvasElement> => {
+    const tileBounds = tileBoundsDegrees(x, y, level);
+    const intersectsBbox =
+      tileBounds.east >= aoiWest &&
+      tileBounds.west <= aoiEast &&
+      tileBounds.north >= aoiSouth &&
+      tileBounds.south <= aoiNorth;
+
+    if (!intersectsBbox) {
+      return Promise.resolve(createTransparentTileCanvas());
+    }
+
+    const canvas = createTransparentTileCanvas();
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return Promise.resolve(canvas);
+
+    ctx.save();
+    ctx.beginPath();
+    if (geometry.type === 'Polygon') {
+      geometry.coordinates.forEach((ring) => appendRingToPath(ctx, ring, level, x, y));
+    } else {
+      geometry.coordinates.forEach((poly) =>
+        poly.forEach((ring) => appendRingToPath(ctx, ring, level, x, y))
+      );
+    }
+    ctx.clip('evenodd');
+
+    for (const cell of cells) {
+      if (
+        cell.east < tileBounds.west ||
+        cell.west > tileBounds.east ||
+        cell.north < tileBounds.south ||
+        cell.south > tileBounds.north
+      ) {
+        continue;
+      }
+      const x1 = lonToTilePixelX(cell.west, level, x);
+      const x2 = lonToTilePixelX(cell.east, level, x);
+      const y1 = latToTilePixelY(cell.north, level, y);
+      const y2 = latToTilePixelY(cell.south, level, y);
+      const w = Math.max(1, x2 - x1);
+      const h = Math.max(1, y2 - y1);
+      ctx.fillStyle = getChirpsColorCss(cell.valueMm);
+      ctx.fillRect(x1, y1, w + 0.35, h + 0.35);
+    }
+
+    ctx.restore();
+    return Promise.resolve(canvas);
   };
 
   return provider;

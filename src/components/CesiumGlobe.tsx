@@ -25,7 +25,10 @@ import {
 import { buildPlanetaryComputerTileUrl } from '../data/sentinel2Config';
 import { useGaboroneNotwaneHydro } from '../hooks/useGaboroneNotwaneHydro';
 import { usePlanetaryComputerSentinel2 } from '../hooks/usePlanetaryComputerSentinel2';
-import { createPolygonClippedImageryProvider } from '../utils/polygonClippedImagery';
+import {
+  createPolygonClippedImageryProvider,
+  createPolygonClippedRasterGridProvider,
+} from '../utils/polygonClippedImagery';
 import { requestRecommendation } from '../utils/recommendationsApi';
 import { AssetRecord, SecurityEvent, WofsAoiId } from '../types/gcdtp';
 import { GaboroneNotwanePanel } from './GaboroneNotwanePanel';
@@ -126,6 +129,8 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = ({
   const s2LayerRef = useRef<any>(null);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const wofsLayerRef = useRef<any>(null);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const chirpsLayerRef = useRef<any>(null);
   const [viewerReady, setViewerReady] = useState(false);
   const [basemapMode, setBasemapMode] = useState<'satellite' | 'dark' | 'light'>('satellite');
   const [overlayOpacity, setOverlayOpacity] = useState(0.55);
@@ -256,6 +261,8 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = ({
     selectWofsAoi,
     showWofsObservedWater,
     setShowWofsObservedWater,
+    showChirpsRainfall,
+    setShowChirpsRainfall,
     wofsTileWarning,
     setWofsTileWarning,
     hydroStatus,
@@ -503,15 +510,77 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [showRealS2, s2Scene, s2Mode, selectedAoi?.id, viewerReady]);
 
-  // Keep Sentinel-2 and WOfS imagery alpha synced with opacity slider without recreating tiles
+  // Keep Sentinel-2, CHIRPS, and WOfS imagery alpha synced with opacity slider without recreating tiles
   useEffect(() => {
     if (s2LayerRef.current) {
       s2LayerRef.current.alpha = overlayOpacity;
+    }
+    if (chirpsLayerRef.current) {
+      chirpsLayerRef.current.alpha = Math.min(0.88, overlayOpacity + 0.12);
     }
     if (wofsLayerRef.current) {
       wofsLayerRef.current.alpha = Math.min(0.9, overlayOpacity + 0.15);
     }
   }, [overlayOpacity]);
+
+  // Mount / Update Polygon-Clipped CHIRPS v3 Preliminary Catchment Rainfall Layer
+  useEffect(() => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const Cesium = (window as unknown as { Cesium?: any }).Cesium;
+    const viewer = viewerRef.current;
+    if (!viewer || !Cesium || !viewerReady) return;
+
+    if (chirpsLayerRef.current && viewer.imageryLayers.contains(chirpsLayerRef.current)) {
+      viewer.imageryLayers.remove(chirpsLayerRef.current, true);
+      chirpsLayerRef.current = null;
+    }
+
+    const chirps = hydroStatus?.chirpsRamp;
+    if (
+      !showHydroPanel ||
+      !showChirpsRainfall ||
+      !chirps ||
+      chirps.status === 'unavailable' ||
+      !chirps.cells ||
+      chirps.cells.length === 0
+    ) {
+      return;
+    }
+
+    const catchmentAoi = AOI_REGISTRY.find((aoi) => aoi.id === 'hydrosheds-notwane-catchment');
+    if (!catchmentAoi?.geometry || !catchmentAoi?.bbox) return;
+
+    const provider = createPolygonClippedRasterGridProvider({
+      Cesium,
+      cells: chirps.cells,
+      geometry: catchmentAoi.geometry,
+      bbox: catchmentAoi.bbox,
+      creditText: `UCSB CHC CHIRPS v3.0 Prelim SAT (${chirps.observationDate || ''})`,
+    });
+
+    const layer = viewer.imageryLayers.addImageryProvider(provider);
+    layer.alpha = Math.min(0.88, overlayOpacity + 0.12);
+    chirpsLayerRef.current = layer;
+
+    return () => {
+      if (
+        !viewer.isDestroyed() &&
+        chirpsLayerRef.current &&
+        viewer.imageryLayers.contains(chirpsLayerRef.current)
+      ) {
+        viewer.imageryLayers.remove(chirpsLayerRef.current, true);
+        chirpsLayerRef.current = null;
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    showHydroPanel,
+    showChirpsRainfall,
+    hydroStatus?.chirpsRamp?.observationDate,
+    hydroStatus?.chirpsRamp?.status,
+    hydroStatus?.chirpsRamp?.cells,
+    viewerReady,
+  ]);
 
   // Mount / Update Polygon-Clipped DE Africa WOfS Observed Surface Water Layer
   useEffect(() => {
@@ -1456,6 +1525,8 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = ({
             onSelectWofsAoi={selectWofsAoi}
             showWofsObservedWater={showWofsObservedWater}
             onToggleWofsObservedWater={() => setShowWofsObservedWater((v) => !v)}
+            showChirpsRainfall={showChirpsRainfall}
+            onToggleChirpsRainfall={() => setShowChirpsRainfall((v) => !v)}
             wofsTileWarning={wofsTileWarning}
             hydroStatus={hydroStatus}
             hydroLoading={hydroLoading}
