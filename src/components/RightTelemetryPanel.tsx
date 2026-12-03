@@ -40,10 +40,10 @@ const ACTIVE_THREATS = [
     assetId: 'WAT-002',
     severity: 'HIGH',
     severityColor: 'bg-red-500/10 text-red-400 border-red-500/20',
-    time: '3 hours ago',
+    time: 'Scenario A',
     category: 'Flood Risk',
     description:
-      'Water level and pressure readings at the Gaborone Basin indicate localized storm runoff accumulation.',
+      'Sample hydrology scenario at Gaborone Basin illustrating localized storm runoff accumulation.',
     layers: ['infra-registry', 'flood-risk', 'investment-pipeline'],
   },
   {
@@ -51,10 +51,10 @@ const ACTIVE_THREATS = [
     assetId: 'WAT-001',
     severity: 'HIGH',
     severityColor: 'bg-amber-500/10 text-[#D9A441] border-[#D9A441]/20',
-    time: '5 hours ago',
+    time: 'Scenario B',
     category: 'Drought Risk',
     description:
-      'VIIRS multi-spectral mapping registers acute ambient heat stress and elevated evaporation indexes over South-East regions.',
+      'Sample thermal & drought stress scenario illustrating elevated evaporation across South-East corridors.',
     layers: ['infra-registry', 'drought-risk', 'eo-drought'],
   },
   {
@@ -62,10 +62,10 @@ const ACTIVE_THREATS = [
     assetId: 'LOG-001',
     severity: 'MEDIUM',
     severityColor: 'bg-[#1B7F79]/10 text-[#1B7F79] border-[#1B7F79]/20',
-    time: '8 hours ago',
+    time: 'Scenario C',
     category: 'Structure Stress',
     description:
-      'Ground subsidence sensors record micro-displacement on the eastern suspension segment. Continual telemetry balance active.',
+      'Sample structural strain scenario on the eastern transit segment for demonstration inspection.',
     layers: ['infra-registry', 'structural-infra', 'logistics-transit'],
   },
 ];
@@ -108,8 +108,8 @@ export const RightTelemetryPanel: React.FC<RightTelemetryPanelProps> = ({
           <div className="bg-slate-950/80 border border-blue-500/30 p-4 rounded-xl shadow-lg space-y-4">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-1.5 font-mono text-4xs">
-                <span className="text-blue-400 px-1.5 py-0.5 rounded bg-blue-500/10 border border-blue-500/30 font-bold uppercase tracking-widest animate-pulse">
-                  🔮 AI INSIGHT ENGINE
+                <span className="text-blue-400 px-1.5 py-0.5 rounded bg-blue-500/10 border border-blue-500/30 font-bold uppercase tracking-widest">
+                  SCENARIO INSIGHT ENGINE
                 </span>
                 <span className="text-slate-700">|</span>
                 <span className="text-slate-400 font-bold">{selectedAsset.asset_id}</span>
@@ -201,22 +201,22 @@ export const RightTelemetryPanel: React.FC<RightTelemetryPanelProps> = ({
             <div className="bg-slate-900/80 border border-slate-800 p-3.5 rounded-xl space-y-3 text-xs font-mono">
               <div className="flex items-center gap-1.5 text-blue-400 font-bold text-3xs uppercase tracking-widest border-b border-slate-800 pb-1.5">
                 <AlertTriangle className="w-3.5 h-3.5 text-[#D9A441]" />
-                <span>PREDICTIVE HAZARD REASONING MODEL</span>
+                <span>SCENARIO HAZARD MODEL (DEMO)</span>
               </div>
               <div className="space-y-3 text-2xs leading-relaxed">
                 <div>
-                  <span className="text-amber-400 block uppercase tracking-wider text-[8px] font-bold">
+                  <span className="text-amber-400 block uppercase tracking-wider text-[9px] font-bold">
                     Reason:
                   </span>
                   <p className="text-slate-300 mt-1 pl-2 border-l border-amber-500/30">
-                    LIDAR millimeter displacement scanning and multi-spectral NDVI thermal band deviation detected at{' '}
-                    <strong className="text-slate-100">{selectedAsset.name}</strong>, modeling a{' '}
+                    Demo scenario model combining sample asset metrics and regional climate exposure at{' '}
+                    <strong className="text-slate-100">{selectedAsset.name}</strong>, projecting a{' '}
                     <strong className="text-red-400">{selectedAsset.failure_probability}%</strong>{' '}
-                    failure trajectory if unmitigated.
+                    baseline risk trajectory if unmitigated.
                   </p>
                 </div>
                 <div>
-                  <span className="text-cyan-400 block uppercase tracking-wider text-[8px] font-bold">
+                  <span className="text-cyan-400 block uppercase tracking-wider text-[9px] font-bold">
                     Recommendation:
                   </span>
                   <p className="text-slate-300 mt-1 pl-2 border-l border-cyan-500/30">
@@ -224,7 +224,7 @@ export const RightTelemetryPanel: React.FC<RightTelemetryPanelProps> = ({
                   </p>
                 </div>
                 <div>
-                  <span className="text-emerald-400 block uppercase tracking-wider text-[8px] font-bold">
+                  <span className="text-emerald-400 block uppercase tracking-wider text-[9px] font-bold">
                     Expected Impact:
                   </span>
                   <p className="text-emerald-300 mt-1 pl-2 border-l border-emerald-500/30">
@@ -233,14 +233,14 @@ export const RightTelemetryPanel: React.FC<RightTelemetryPanelProps> = ({
                   </p>
                 </div>
                 <div>
-                  <span className="text-purple-400 block uppercase tracking-wider text-[8px] font-bold">
-                    Confidence:
+                  <span className="text-purple-400 block uppercase tracking-wider text-[9px] font-bold">
+                    Model Index:
                   </span>
                   <div className="flex items-center gap-2 mt-1 pl-2 border-l border-purple-500/30">
                     <span className="text-purple-300 font-extrabold text-[12px]">
                       {91.5 + (selectedAsset.health % 8) / 2}%
                     </span>
-                    <span className="text-slate-500 text-[8px]">(LiDAR Calibrated)</span>
+                    <span className="text-slate-400 text-[9.5px]">(Demo Scenario Estimate)</span>
                   </div>
                 </div>
               </div>
@@ -253,10 +253,10 @@ export const RightTelemetryPanel: React.FC<RightTelemetryPanelProps> = ({
               <div className="flex items-center justify-between font-sans">
                 <span className="text-[10px] font-bold text-slate-400 tracking-wider flex items-center gap-1">
                   <AlertTriangle className="w-3.5 h-3.5 text-[#D9A441]" />
-                  ACTIVE THREAT MONITOR ({currentYear})
+                  DEMO THREAT SCENARIOS ({currentYear})
                 </span>
-                <span className="text-4xs font-mono text-[#D9A441] bg-[#D9A441]/10 border border-[#D9A441]/20 px-1.5 py-0.5 rounded uppercase animate-pulse">
-                  3 Anomalies
+                <span className="text-4xs font-mono text-[#D9A441] bg-[#D9A441]/10 border border-[#D9A441]/20 px-1.5 py-0.5 rounded uppercase">
+                  3 Demo Scenarios
                 </span>
               </div>
 
@@ -331,8 +331,8 @@ export const RightTelemetryPanel: React.FC<RightTelemetryPanelProps> = ({
                       : 'Aggregate exposure vs. average wellness'}
                   </p>
                 </div>
-                <span className="text-[8px] bg-emerald-500/10 text-emerald-400 px-1 py-0.5 rounded border border-emerald-500/20 uppercase font-bold tracking-widest">
-                  EO HISTORICAL
+                <span className="text-[9px] bg-amber-500/10 text-amber-300 px-1.5 py-0.5 rounded border border-amber-500/25 uppercase font-bold tracking-wider">
+                  DEMO TREND
                 </span>
               </div>
 
@@ -480,7 +480,7 @@ export const RightTelemetryPanel: React.FC<RightTelemetryPanelProps> = ({
           id="dashboard-reference-note"
           className="px-4 py-2.5 bg-slate-950 text-4xs font-mono text-slate-500 text-center border-t border-slate-800 select-none uppercase font-bold"
         >
-          * SELECT AN ACTIVE ASSET ON THE 3D GLOBE TO REVIEW DIGITAL TWIN TELEMETRY.
+          * SELECT AN ACTIVE ASSET ON THE 3D GLOBE TO REVIEW DEMO TELEMETRY.
         </div>
       )}
     </div>

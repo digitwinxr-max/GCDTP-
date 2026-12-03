@@ -14,39 +14,39 @@ import { STORY_STAGES } from '../data/gcdtpData';
 import { AssetRecord, ToastAlert } from '../types/gcdtp';
 import { SADC_ASSETS } from '../data/gcdtpData';
 
-const WORKFLOW_STEPS = [
+export const WORKFLOW_STEPS = [
   {
     step_id: 'STEP-001',
     step_name: 'Situation Overview',
     description:
-      'Establish baseline SADC region conditions, loading spatial datasets for power generation complexes, transmission corridors, and reservoir basins.',
+      'Establish baseline SADC region conditions, loading sample spatial datasets for power generation complexes, transmission corridors, and reservoir basins.',
     input_action: 'Review administrative profiles and baseline indicators.',
-    analysis_output: 'Regional twins indexed. Ready for multi-spectral hazard scans.',
+    analysis_output: 'Regional twins indexed. Ready for multi-hazard scenario scans.',
     decision_point: 'Identify systems with highest baseline fragility index.',
   },
   {
     step_id: 'STEP-002',
     step_name: 'Layer Exploration',
     description:
-      'Trigger Earth Observation raster overlays depicting Climate Risk (drought anomaly indexes, flood risk, heat stress) over utility corridors.',
+      'Trigger Earth Observation sample overlays depicting Climate Risk (drought anomaly indexes, flood risk, heat stress) over utility corridors.',
     input_action: 'Select climate and hydrological hazard layers on the catalog checklist.',
-    analysis_output: 'High hazard intersection detected over Gaborone Reservoir (>85/100 severity).',
+    analysis_output: 'High hazard intersection flagged over Gaborone Reservoir (>85/100 severity).',
     decision_point: 'Isolate asset coordinates showing high combined risk scores.',
   },
   {
     step_id: 'STEP-003',
     step_name: 'Asset Inspection',
     description:
-      'Examine engineering models representing physical units (Gaborone Dam, Morupule B, Phakalane Solar) with telemetry feeds.',
-    input_action: 'Select asset markers on the 3D globe or run diagnostics.',
-    analysis_output: 'Turbine thermal excursion & evaporation losses quantified.',
+      'Examine sample engineering models representing physical units (Gaborone Dam, Morupule B, Phakalane Solar) alongside live Open-Meteo weather nodes.',
+    input_action: 'Select asset markers on the 3D globe or review diagnostics.',
+    analysis_output: 'Turbine thermal excursion & evaporation losses modeled.',
     decision_point: 'Prioritize preventive adaptation interventions.',
   },
   {
     step_id: 'STEP-004',
     step_name: 'Corridor Risk Sync',
     description:
-      'Evaluate transboundary road and energy corridors (Kazungula Bridge, Plumtree Interconnector) under peak ambient stress.',
+      'Evaluate transboundary road and energy corridors (Kazungula Bridge, Plumtree Interconnector) under peak ambient stress scenarios.',
     input_action: 'Toggle logistics & structural corridor overlays.',
     analysis_output: 'Transboundary freight and power flow resilience scored.',
     decision_point: 'Balance SADC corridor redundancies.',
@@ -55,28 +55,28 @@ const WORKFLOW_STEPS = [
     step_id: 'STEP-005',
     step_name: 'GEE Gaborone Sandbox',
     description:
-      'Inspect Sentinel-2 NDVI canopy, NDBI built-up footprint, and Landsat LST heat bands inside Gaborone CBD.',
-    input_action: 'Activate GEE Gaborone EO Sandbox layers.',
-    analysis_output: 'Urban heat island & vegetative loss quantified.',
+      'Inspect sample Sentinel-2 NDVI canopy, NDBI built-up footprint, and Landsat LST heat bands inside Gaborone CBD.',
+    input_action: 'Activate Gaborone EO Sandbox sample layers.',
+    analysis_output: 'Urban heat island & vegetative cover patterns highlighted.',
     decision_point: 'Target urban cooling and green buffer zones.',
   },
   {
     step_id: 'STEP-006',
     step_name: 'ESG & CapEx Scoring',
     description:
-      'Calculate green-bond and multi-lateral adaptation readiness scores across water and energy portfolios.',
+      'Review green-bond and multi-lateral adaptation readiness sample scores across water and energy portfolios.',
     input_action: 'Review Investment Readiness (IRR) & ESG metrics.',
-    analysis_output: 'North-South Carrier & Gaborone Dam verified above 82/100 ESG.',
-    decision_point: 'Unlock green climate financing tranche.',
+    analysis_output: 'North-South Carrier & Gaborone Dam sample scores exceed 82/100 ESG.',
+    decision_point: 'Evaluate green climate financing tranche.',
   },
   {
     step_id: 'STEP-007',
     step_name: 'Capital Outcomes',
     description:
-      'Lock resilient intervention package and verify projected risk reduction from Critical to Nominal.',
-    input_action: 'Trigger Gemini Recommendation Briefing.',
-    analysis_output: 'Auditable capital resilience plan generated.',
-    decision_point: 'Dispatch field execution order.',
+      'Compile resilient intervention scenario and review projected risk reduction from Critical to Nominal.',
+    input_action: 'Trigger GeoAI Recommendation Briefing.',
+    analysis_output: 'Draft capital resilience briefing generated.',
+    decision_point: 'Review recommended field adaptation actions.',
   },
 ];
 
@@ -170,6 +170,7 @@ interface AiBriefingPanelProps {
   reportText: string | null;
   isLoading: boolean;
   error: string | null;
+  source?: 'gemini' | 'fallback' | null;
   onClose: () => void;
 }
 
@@ -177,13 +178,14 @@ export const AiBriefingPanel: React.FC<AiBriefingPanelProps> = ({
   reportText,
   isLoading,
   error,
+  source,
   onClose,
 }) => {
   return (
     <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 flex flex-col justify-between gap-3 shadow-2xl">
       <div className="flex items-center justify-between border-b border-slate-800 pb-2.5">
         <div>
-          <span className="text-[9px] font-mono font-bold text-[#D9A441] uppercase tracking-widest block">
+          <span className="text-[10px] font-mono font-bold text-[#D9A441] uppercase tracking-widest block">
             STRATEGIC RECOMMENDATION ADVISOR
           </span>
           <h3 className="text-xs font-display font-bold text-slate-100 mt-0.5">
@@ -203,7 +205,7 @@ export const AiBriefingPanel: React.FC<AiBriefingPanelProps> = ({
       <div className="flex-1 overflow-y-auto max-h-48 text-[11px] text-slate-300 leading-relaxed whitespace-pre-wrap bg-slate-950/50 border border-slate-800/80 rounded-lg p-3">
         {isLoading ? (
           <div className="text-teal-400 font-mono text-xs animate-pulse">
-            Querying Gemini Strategic Advisor over Botswana spatial telemetry...
+            Requesting GeoAI Strategic Advisor briefing over Botswana scenario context...
           </div>
         ) : error ? (
           <div className="text-red-400 font-mono text-xs">{error}</div>
@@ -212,18 +214,32 @@ export const AiBriefingPanel: React.FC<AiBriefingPanelProps> = ({
         ) : (
           <div className="text-slate-400">
             Select any stage in the 7-Stage Demonstration Flow and click{' '}
-            <strong className="text-slate-200">Generate Gemini Recommendation</strong> to compile an
-            auditable resilience intervention briefing.
+            <strong className="text-slate-200">Generate Gemini Recommendation</strong> to compile a
+            scenario-based resilience intervention briefing.
           </div>
         )}
       </div>
 
-      <div className="flex items-center justify-between text-[8.5px] font-mono text-slate-500 border-t border-slate-800/70 pt-2">
-        <span className="flex items-center gap-1 text-blue-400 font-bold">
-          <ShieldCheck className="w-3.5 h-3.5" />
-          CLIMATE FINANCE COMPLIANT MODEL
+      <div className="flex items-center justify-between text-[9.5px] font-mono text-slate-400 border-t border-slate-800/70 pt-2">
+        <span className="flex items-center gap-1 text-slate-300 font-semibold">
+          <ShieldCheck className="w-3.5 h-3.5 text-[#1B7F79]" />
+          DEMO DECISION BRIEFING
         </span>
-        <span>AUDITABLE: ECC VERIFIED</span>
+        <span
+          className={
+            source === 'gemini'
+              ? 'text-teal-400 font-bold'
+              : source === 'fallback'
+              ? 'text-amber-400 font-bold'
+              : 'text-slate-500'
+          }
+        >
+          {source === 'gemini'
+            ? 'SOURCE: GEMINI API (LIVE)'
+            : source === 'fallback'
+            ? 'SOURCE: STATIC FALLBACK'
+            : 'SOURCE: ON DEMAND'}
+        </span>
       </div>
     </div>
   );
@@ -248,6 +264,10 @@ export const ToastContainer: React.FC<ToastContainerProps> = ({
       <AnimatePresence>
         {toasts.map((toast) => {
           const isCritical = toast.type === 'critical';
+          const isInfo = toast.type === 'info';
+          const heading =
+            toast.category ||
+            (isCritical ? 'CRITICAL ALERT' : isInfo ? 'SYSTEM NOTICE' : 'SYSTEM WARNING');
           return (
             <motion.div
               key={toast.id}
@@ -257,13 +277,15 @@ export const ToastContainer: React.FC<ToastContainerProps> = ({
               className={`pointer-events-auto border rounded-xl p-3 shadow-2xl backdrop-blur-md flex flex-col gap-2 ${
                 isCritical
                   ? 'border-red-500/40 bg-red-950/90 glow-panel-red'
+                  : isInfo
+                  ? 'border-[#1B7F79]/45 bg-slate-950/95'
                   : 'border-amber-500/40 bg-amber-950/90 glow-panel-amber'
               }`}
             >
               <div className="flex items-center justify-between">
-                <span className="text-[9px] font-mono font-bold tracking-wider uppercase text-slate-300 flex items-center gap-1">
+                <span className="text-[9.5px] font-mono font-bold tracking-wider uppercase text-slate-300 flex items-center gap-1">
                   <Radio className="w-2.5 h-2.5 text-slate-400" />
-                  <span>LIDAR ANOMALY</span>
+                  <span>{heading}</span>
                 </span>
                 <button
                   type="button"

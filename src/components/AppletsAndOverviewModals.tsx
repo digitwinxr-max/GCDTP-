@@ -367,32 +367,32 @@ export const PlatformOverviewModal: React.FC<PlatformOverviewModalProps> = ({
     {
       id: 'reality',
       name: 'Reality Sources',
-      desc: 'LiDAR scans, multi-spectral drone surveys, transboundary satellite streams, local IoT sensors.',
+      desc: 'Conceptual input layer: sample satellite/survey overlays paired with live Open-Meteo weather telemetry.',
     },
     {
       id: 'engine',
       name: 'Intelligence Engine',
-      desc: 'Converts disorganized GIS sweeps and spectral payloads into structured coordinates.',
+      desc: 'Organizes geospatial overlays and asset coordinates across the 3D ellipsoid globe.',
     },
     {
       id: 'models',
       name: 'Information Models',
-      desc: 'Creates organized digital asset twins (Gaborone reservoir models, Morupule corridor paths).',
+      desc: 'Presents sample digital twin records (Gaborone reservoir, Morupule corridor, transit links).',
     },
     {
       id: 'simulation',
       name: 'Simulation Engine',
-      desc: 'Evaluates multi-scenario stress tests across evaporation, grid loads, and transit corridors.',
+      desc: 'Demonstrates scenario stress timelines (2020–2026) across drought, flood, and grid loads.',
     },
     {
       id: 'decision',
       name: 'Decision Intelligence',
-      desc: 'Channels structured maps and simulation parameters down to Gemini Decision Routers.',
+      desc: 'Routes active layers and twin context to the server-side GeoAI advisory endpoint (with static fallback).',
     },
     {
       id: 'actions',
       name: 'Operational Actions',
-      desc: 'Provides verifiable reports, telemetry alerts, and authorized CapEx adaptation pipelines.',
+      desc: 'Generates advisory briefings, demo scenario alerts, and adaptation planning previews.',
     },
   ];
 

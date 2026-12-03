@@ -27,7 +27,8 @@ interface LeftWorkspaceProps {
   onTriggerAlert: (
     assetId: string,
     severity: 'critical' | 'warning' | 'info',
-    message?: string
+    message?: string,
+    category?: string
   ) => void;
   overrideTab?: 'catalog' | 'copilot' | 'saas' | null;
   onTabChange?: (tab: 'catalog' | 'copilot' | 'saas') => void;
@@ -101,12 +102,14 @@ export const LeftWorkspace: React.FC<LeftWorkspaceProps> = ({
 
   // Copilot State
   const [promptInput, setPromptInput] = useState('');
-  const [messages, setMessages] = useState<{ q: string; a: string; isLoading: boolean }[]>([]);
+  const [messages, setMessages] = useState<
+    { q: string; a: string; isLoading: boolean; source?: 'gemini' | 'fallback' }[]
+  >([]);
 
-  // SaaS Portal State
+  // SaaS Portal State (Local Demo Preview)
   const [plan, setPlan] = useState<'Starter' | 'Pro' | 'Enterprise'>('Pro');
   const [apiQuota, setApiQuota] = useState(100000);
-  const [apiKey, setApiKey] = useState('gcdtp_live_bw_89f4e2a17c09');
+  const [apiKey, setApiKey] = useState('gcdtp_demo_placeholder_0000');
   const [copiedKey, setCopiedKey] = useState(false);
   const [copiedCurl, setCopiedCurl] = useState(false);
   const [inviteEmail, setInviteEmail] = useState('');
@@ -140,8 +143,13 @@ export const LeftWorkspace: React.FC<LeftWorkspaceProps> = ({
       });
       if (!res.ok) throw new Error('Failed to reach advisor endpoint.');
       const data = await res.json();
+      const source: 'gemini' | 'fallback' = data.source === 'gemini' ? 'gemini' : 'fallback';
       setMessages((prev) =>
-        prev.map((m, i) => (i === idx ? { q, a: data.report || 'No briefing compiled.', isLoading: false } : m))
+        prev.map((m, i) =>
+          i === idx
+            ? { q, a: data.report || 'No briefing compiled.', isLoading: false, source }
+            : m
+        )
       );
     } catch (err) {
       setMessages((prev) =>
@@ -237,7 +245,7 @@ export const LeftWorkspace: React.FC<LeftWorkspaceProps> = ({
               : 'border border-transparent text-slate-500 hover:text-slate-300 hover:bg-slate-800/20'
           }`}
         >
-          <Sparkles className="w-3 h-3 text-[#D9A441] animate-pulse" />
+          <Sparkles className="w-3 h-3 text-[#D9A441]" />
           <span>Analytics Assistant</span>
         </button>
         <button
@@ -259,10 +267,10 @@ export const LeftWorkspace: React.FC<LeftWorkspaceProps> = ({
         <div className="flex-1 flex flex-col min-h-0">
           <div className="p-4 border-b border-slate-800 bg-slate-950/20">
             <h2 className="font-display font-medium text-slate-250 text-xs uppercase tracking-widest flex items-center gap-2 leading-none">
-              <Layers className="w-4 h-4 text-[#1B7F79] animate-pulse" />
+              <Layers className="w-4 h-4 text-[#1B7F79]" />
               <span>GCDTP WORKSPACE</span>
             </h2>
-            <p className="text-slate-400 font-mono text-4xs mt-1">
+            <p className="text-slate-400 font-mono text-3xs mt-1">
               GeoClimate Digital Twin Platform
             </p>
           </div>
@@ -356,37 +364,37 @@ export const LeftWorkspace: React.FC<LeftWorkspaceProps> = ({
 
           {/* Data Sources & Attribution Box */}
           <div className="mx-3 my-2.5 p-3 bg-[#0B2545]/15 border border-slate-800/80 rounded-xl space-y-2">
-            <span className="text-[9px] uppercase text-[#1B7F79] font-extrabold tracking-widest block">
-              Data Sources &amp; Attribution
+            <span className="text-[10px] uppercase text-[#1B7F79] font-extrabold tracking-widest block">
+              Data Sources &amp; Connection Status
             </span>
-            <div className="grid grid-cols-2 gap-2 text-[8px] font-mono text-slate-400">
-              <div className="flex flex-col gap-0.5 border-r border-[#0B2545]/20 pr-1.5">
-                <span className="text-slate-500 font-bold uppercase tracking-wider">
-                  Satellite Imagery
+            <div className="grid grid-cols-2 gap-2.5 text-[9.5px] font-mono text-slate-400">
+              <div className="flex flex-col gap-0.5 border-r border-[#0B2545]/30 pr-1.5">
+                <span className="text-slate-400 font-bold uppercase tracking-wider text-[8.5px]">
+                  EO Imagery
                 </span>
-                <span className="text-slate-300">Sentinel-2 MSI (10m)</span>
-                <span className="text-[7px] text-[#1B7F79] font-semibold">Updated 3 hrs ago</span>
+                <span className="text-slate-200">Sentinel / MODIS / LST</span>
+                <span className="text-[8.5px] text-amber-400 font-semibold">Sample Only (Not Connected)</span>
               </div>
               <div className="flex flex-col gap-0.5 pl-1.5">
-                <span className="text-slate-500 font-bold uppercase tracking-wider">
-                  Weather Feeds
+                <span className="text-slate-400 font-bold uppercase tracking-wider text-[8.5px]">
+                  Weather Feed
                 </span>
-                <span className="text-slate-300">ERA5 / CHIRPS Rainfall</span>
-                <span className="text-[7px] text-[#1B7F79] font-semibold">Live Feed Sync</span>
+                <span className="text-slate-200">Open-Meteo API</span>
+                <span className="text-[8.5px] text-[#1B7F79] font-semibold">Live (Fallback on Error)</span>
               </div>
-              <div className="flex flex-col gap-0.5 border-r border-[#0B2545]/20 pr-1.5 pt-1.5 border-t border-slate-800/40">
-                <span className="text-slate-500 font-bold uppercase tracking-wider">
+              <div className="flex flex-col gap-0.5 border-r border-[#0B2545]/30 pr-1.5 pt-1.5 border-t border-slate-800/40">
+                <span className="text-slate-400 font-bold uppercase tracking-wider text-[8.5px]">
                   Infrastructure
                 </span>
-                <span className="text-slate-300">SBIP Civil Registry</span>
-                <span className="text-[7px] text-[#1B7F79] font-semibold">Verified Baseline</span>
+                <span className="text-slate-200">SADC Asset Registry</span>
+                <span className="text-[8.5px] text-amber-400 font-semibold">Demo Dataset (16 Twins)</span>
               </div>
               <div className="flex flex-col gap-0.5 pl-1.5 pt-1.5 border-t border-slate-800/40">
-                <span className="text-slate-500 font-bold uppercase tracking-wider">
+                <span className="text-slate-400 font-bold uppercase tracking-wider text-[8.5px]">
                   Elevation / Terrain
                 </span>
-                <span className="text-slate-300">LIDAR / SRTM DEM</span>
-                <span className="text-[7px] text-[#1B7F79] font-semibold">3D Ellipsoid Ready</span>
+                <span className="text-slate-200">Cesium Ellipsoid</span>
+                <span className="text-[8.5px] text-slate-400 font-semibold">Ellipsoid (No DEM Connected)</span>
               </div>
             </div>
           </div>
@@ -398,28 +406,28 @@ export const LeftWorkspace: React.FC<LeftWorkspaceProps> = ({
         <div className="flex-1 flex flex-col min-h-0 bg-slate-950/15 p-3.5 space-y-3.5 font-mono">
           <div className="border-b border-slate-800 pb-2.5">
             <div className="flex items-center gap-1.5 text-xs font-bold text-slate-100 uppercase tracking-wider">
-              <Layers className="w-3.5 h-3.5 text-[#1B7F79] animate-pulse" />
+              <Layers className="w-3.5 h-3.5 text-[#1B7F79]" />
               <span>GCDTP ANALYTICS ASSISTANT</span>
             </div>
-            <p className="text-slate-400 text-[10px] leading-relaxed mt-1.5 font-sans">
-              Interact with the GeoAI advisor over live Botswana infrastructure layers and Earth Observation indices.
+            <p className="text-slate-400 text-[10.5px] leading-relaxed mt-1.5 font-sans">
+              Query the GeoAI advisor over sample Botswana infrastructure layers, scenario overlays, and Open-Meteo context.
             </p>
           </div>
 
-          <div className="flex items-center justify-between text-[8.5px] text-slate-400 bg-slate-950 border border-slate-800 px-2.5 py-1.5 rounded-lg">
+          <div className="flex items-center justify-between text-[9px] text-slate-400 bg-slate-950 border border-slate-800 px-2.5 py-1.5 rounded-lg">
             <span>
               {messages.some((m) => m.isLoading)
                 ? 'COMPILING ANALYTICAL RESPONSE...'
-                : 'ADVISOR STATUS: READY'}
+                : 'ADVISOR STATUS: ON-DEMAND'}
             </span>
-            <span>GCDTP v1.0</span>
+            <span>GCDTP Demo</span>
           </div>
 
           <div className="flex-1 overflow-y-auto pr-1.5 space-y-2.5 font-sans">
             {messages.length === 0 ? (
               <div className="space-y-2">
-                <span className="text-[9px] font-mono text-slate-500 uppercase tracking-wider block">
-                  Suggested Spatial Queries
+                <span className="text-[9.5px] font-mono text-slate-400 uppercase tracking-wider block">
+                  Suggested Scenario Queries
                 </span>
                 {SUGGESTED_PROMPTS.map((q) => (
                   <button
@@ -438,8 +446,13 @@ export const LeftWorkspace: React.FC<LeftWorkspaceProps> = ({
                   <div className="bg-[#0B2545]/50 border border-[#0B2545] rounded-lg p-2.5 text-[10.5px] text-slate-200">
                     {msg.q}
                   </div>
-                  <div className="bg-slate-900/80 border border-slate-800 rounded-lg p-2.5 text-[10.5px] text-slate-300 whitespace-pre-wrap leading-relaxed">
-                    {msg.isLoading ? 'Querying GeoAI advisor...' : msg.a}
+                  <div className="bg-slate-900/80 border border-slate-800 rounded-lg p-2.5 text-[10.5px] text-slate-300 whitespace-pre-wrap leading-relaxed space-y-1.5">
+                    {msg.source && (
+                      <div className="font-mono text-[8.5px] uppercase tracking-wider text-slate-400">
+                        Source: {msg.source === 'gemini' ? 'Gemini API (Live)' : 'Static Fallback'}
+                      </div>
+                    )}
+                    <div>{msg.isLoading ? 'Querying GeoAI advisor...' : msg.a}</div>
                   </div>
                 </div>
               ))
@@ -471,25 +484,32 @@ export const LeftWorkspace: React.FC<LeftWorkspaceProps> = ({
         </div>
       )}
 
-      {/* Tab 3: SaaS Pro Portal */}
+      {/* Tab 3: SaaS Pro Portal (Local Demo Preview) */}
       {activeTab === 'saas' && (
         <div className="flex-1 overflow-y-auto p-3.5 space-y-4 font-sans text-xs">
-          <div className="border-b border-slate-800 pb-2.5 flex items-center justify-between">
-            <div>
-              <div className="text-[10px] font-mono font-bold text-cyan-400 uppercase tracking-wider">
-                GCDTP SAAS PRO PORTAL
+          <div className="border-b border-slate-800 pb-2.5 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <div className="text-[10px] font-mono font-bold text-cyan-400 uppercase tracking-wider">
+                  GCDTP SAAS PORTAL PREVIEW
+                </div>
+                <div className="text-[9.5px] text-slate-400 mt-0.5">
+                  Sample Tenant: SADC / Botswana Resilience Union
+                </div>
               </div>
-              <div className="text-[9px] text-slate-400 mt-0.5">
-                Tenant: SADC / Botswana Resilience Union
-              </div>
+              <span className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 font-mono text-[8.5px] font-bold text-amber-300 uppercase shrink-0">
+                LOCAL DEMO ONLY
+              </span>
             </div>
-            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" title="Active Account Contract" />
+            <p className="text-[10px] text-slate-400 bg-slate-950/70 border border-slate-800/80 rounded-lg px-2.5 py-1.5 leading-relaxed">
+              UI preview only: plan switching, preview seats, token rotation, and sample endpoints run locally with no backend calls or emails sent.
+            </p>
           </div>
 
           {/* Tier Switcher */}
           <div className="space-y-1.5">
-            <span className="text-[8.5px] font-mono uppercase text-slate-500 font-bold block">
-              Active Subscription Plan
+            <span className="text-[9px] font-mono uppercase text-slate-400 font-bold block">
+              Preview Subscription Tier
             </span>
             <div className="grid grid-cols-3 gap-1.5">
               {(
@@ -507,8 +527,9 @@ export const LeftWorkspace: React.FC<LeftWorkspaceProps> = ({
                     setApiQuota(tier.quota);
                     onTriggerAlert(
                       'WAT-001',
-                      'warning',
-                      `SAAS TIER ACTIVE: Switched GCDTP plan to ${tier.name}. Maximum operational API requests set to ${tier.quota.toLocaleString()} tokens.`
+                      'info',
+                      `DEMO PLAN PREVIEW: Switched local preview plan to ${tier.name} (${tier.quota.toLocaleString()} simulated monthly tokens; no billing applied).`,
+                      'DEMO SANDBOX'
                     );
                   }}
                   className={`flex flex-col text-left p-2 rounded-lg border cursor-pointer transition ${
@@ -517,21 +538,21 @@ export const LeftWorkspace: React.FC<LeftWorkspaceProps> = ({
                       : 'bg-slate-950/60 border-slate-800 text-slate-400 hover:border-slate-700'
                   }`}
                 >
-                  <span className="font-mono text-[9px] font-bold">{tier.name}</span>
-                  <span className="text-[8px] text-slate-400 mt-0.5">{tier.price}</span>
+                  <span className="font-mono text-[9.5px] font-bold">{tier.name}</span>
+                  <span className="text-[9px] text-slate-400 mt-0.5">{tier.price}</span>
                 </button>
               ))}
             </div>
-            <div className="text-[9px] font-mono text-slate-400 pt-1">
-              Monthly GeoAI Quota:{' '}
+            <div className="text-[9.5px] font-mono text-slate-400 pt-1">
+              Simulated Monthly Quota:{' '}
               <span className="text-cyan-400 font-bold">{apiQuota.toLocaleString()}</span> tokens
             </div>
           </div>
 
           {/* Team Seats */}
           <div className="pt-2.5 border-t border-slate-800/80 space-y-2">
-            <span className="text-[8.5px] font-mono uppercase text-slate-500 font-bold block">
-              Authorized Seats ({teamSeats.length})
+            <span className="text-[9px] font-mono uppercase text-slate-400 font-bold block">
+              Demo Preview Seats ({teamSeats.length})
             </span>
             <div className="space-y-1.5">
               {teamSeats.map((seat) => (
@@ -543,8 +564,8 @@ export const LeftWorkspace: React.FC<LeftWorkspaceProps> = ({
                     <div className="text-[10px] font-medium text-slate-200 truncate">
                       {seat.name}
                     </div>
-                    <span className="text-slate-500 text-[7.5px] block font-mono mt-0.5">
-                      {seat.role} • Active Session
+                    <span className="text-slate-400 text-[8.5px] block font-mono mt-0.5">
+                      {seat.role} • Local Preview
                     </span>
                   </div>
                   {seat.role !== 'Owner' && (
@@ -554,12 +575,13 @@ export const LeftWorkspace: React.FC<LeftWorkspaceProps> = ({
                         setTeamSeats((prev) => prev.filter((s) => s.id !== seat.id));
                         onTriggerAlert(
                           'WAT-001',
-                          'critical',
-                          `SEAT REVOKED: Authorization access revoked for ${seat.name}.`
+                          'warning',
+                          `DEMO SEAT REMOVED: Removed local preview seat for ${seat.name} (UI preview only).`,
+                          'DEMO SANDBOX'
                         );
                       }}
                       className="text-slate-500 hover:text-red-400 p-1 cursor-pointer"
-                      title="Revoke seat"
+                      title="Remove preview seat"
                     >
                       <Trash2 className="w-3 h-3" />
                     </button>
@@ -576,13 +598,14 @@ export const LeftWorkspace: React.FC<LeftWorkspaceProps> = ({
                   id: Date.now(),
                   name: inviteEmail.trim(),
                   role: roles[Math.floor(Math.random() * roles.length)],
-                  status: 'Active',
+                  status: 'Preview',
                 };
                 setTeamSeats((prev) => [...prev, nextSeat]);
                 onTriggerAlert(
                   'WAT-003',
-                  'warning',
-                  `COLLABORATOR INVITED: Invitation token dispatched to authorized mailbox: ${inviteEmail.trim()}. Seat assigned.`
+                  'info',
+                  `DEMO SEAT ADDED: Added local preview seat for ${inviteEmail.trim()} (no backend call or email sent).`,
+                  'DEMO SANDBOX'
                 );
                 setInviteEmail('');
               }}
@@ -592,15 +615,15 @@ export const LeftWorkspace: React.FC<LeftWorkspaceProps> = ({
                 type="email"
                 value={inviteEmail}
                 onChange={(e) => setInviteEmail(e.target.value)}
-                placeholder="Invite analyst email..."
+                placeholder="Add local preview email..."
                 className="flex-1 bg-slate-950 border border-slate-800 rounded-lg px-2 py-1 text-[10px] text-slate-200 focus:outline-none focus:border-[#1B7F79]"
               />
               <button
                 type="submit"
-                className="px-2 py-1 rounded-lg bg-[#1B7F79] text-white text-[9px] font-mono font-bold flex items-center gap-1 cursor-pointer"
+                className="px-2 py-1 rounded-lg bg-[#1B7F79] text-white text-[9.5px] font-mono font-bold flex items-center gap-1 cursor-pointer"
               >
                 <UserPlus className="w-3 h-3" />
-                Invite
+                Add Preview
               </button>
             </form>
           </div>
@@ -608,23 +631,23 @@ export const LeftWorkspace: React.FC<LeftWorkspaceProps> = ({
           {/* API Key & cURL */}
           <div className="pt-2.5 border-t border-slate-800/80 space-y-2">
             <div className="flex items-center justify-between">
-              <span className="text-[8.5px] font-mono uppercase text-slate-500 font-bold">
-                GeoAI Developer Key
+              <span className="text-[9px] font-mono uppercase text-slate-400 font-bold">
+                Sample Demo Token (Not Active)
               </span>
               <button
                 type="button"
                 onClick={() => {
-                  const rand = Math.random().toString(36).slice(2, 14);
-                  setApiKey(`gcdtp_live_bw_${rand}`);
+                  const rand = Math.random().toString(36).slice(2, 10);
+                  setApiKey(`gcdtp_demo_placeholder_${rand}`);
                 }}
-                className="px-1.5 py-0.5 rounded text-[8px] font-mono bg-slate-900 border border-slate-800 text-slate-400 hover:text-slate-200 transition cursor-pointer font-bold flex items-center gap-1"
+                className="px-1.5 py-0.5 rounded text-[8.5px] font-mono bg-slate-900 border border-slate-800 text-slate-300 hover:text-white transition cursor-pointer font-bold flex items-center gap-1"
               >
                 <RefreshCw className="w-2.5 h-2.5" />
-                ROTATE
+                REGENERATE DEMO
               </button>
             </div>
             <div className="bg-slate-950 border border-slate-800 p-2 rounded-lg flex items-center justify-between font-mono gap-2">
-              <span className="text-[#1B7F79] font-bold text-[8.5px] truncate">{apiKey}</span>
+              <span className="text-amber-300 font-bold text-[9px] truncate">{apiKey}</span>
               <button
                 type="button"
                 onClick={() => {
@@ -633,34 +656,35 @@ export const LeftWorkspace: React.FC<LeftWorkspaceProps> = ({
                   setTimeout(() => setCopiedKey(false), 2000);
                   onTriggerAlert(
                     'WAT-001',
-                    'warning',
-                    'CLIPBOARD SYNC: SaaS Master Key successfully copied to clipboard.'
+                    'info',
+                    'CLIPBOARD SYNC: Demo placeholder token copied to clipboard.',
+                    'DEMO SANDBOX'
                   );
                 }}
-                className="px-1.5 py-1 bg-[#1B7F79]/15 border border-[#1B7F79]/40 text-[#1B7F79] hover:bg-[#1B7F79] hover:text-white uppercase text-[7.5px] rounded cursor-pointer flex items-center gap-1 font-bold shrink-0"
+                className="px-1.5 py-1 bg-[#1B7F79]/15 border border-[#1B7F79]/40 text-[#1B7F79] hover:bg-[#1B7F79] hover:text-white uppercase text-[8.5px] rounded cursor-pointer flex items-center gap-1 font-bold shrink-0"
               >
                 {copiedKey ? <Check className="w-2.5 h-2.5" /> : <Copy className="w-2.5 h-2.5" />}
                 {copiedKey ? 'Copied!' : 'Copy'}
               </button>
             </div>
             <div className="space-y-1">
-              <span className="text-[7.5px] uppercase text-slate-500 font-bold block">
-                Developer cURL Request
+              <span className="text-[8.5px] uppercase text-slate-400 font-bold block">
+                Sample Endpoint Preview (Not Connected)
               </span>
-              <div className="bg-slate-950 border border-slate-800 p-2 rounded-lg relative font-mono text-[7.5px] leading-relaxed text-slate-400 select-text">
-                <p className="text-slate-300">curl -X GET &quot;https://api.gcdtp.geo/v1/sadc/telemetry&quot;</p>
-                <p className="truncate text-slate-500">-H &quot;Authorization: Bearer {apiKey}&quot;</p>
+              <div className="bg-slate-950 border border-slate-800 p-2 rounded-lg relative font-mono text-[8.5px] leading-relaxed text-slate-400 select-text">
+                <p className="text-slate-300">curl -X GET &quot;https://example.invalid/v1/sadc/telemetry&quot;</p>
+                <p className="truncate text-slate-400">-H &quot;Authorization: Bearer {apiKey}&quot;</p>
                 <button
                   type="button"
                   onClick={() => {
-                    const snippet = `curl -X GET "https://api.gcdtp.geo/v1/sadc/telemetry" -H "Authorization: Bearer ${apiKey}"`;
+                    const snippet = `curl -X GET "https://example.invalid/v1/sadc/telemetry" -H "Authorization: Bearer ${apiKey}"`;
                     navigator.clipboard.writeText(snippet);
                     setCopiedCurl(true);
                     setTimeout(() => setCopiedCurl(false), 2000);
                   }}
-                  className="mt-1 px-1.5 py-0.5 bg-slate-900 border border-slate-800 rounded text-slate-400 hover:text-[#1B7F79] cursor-pointer"
+                  className="mt-1 px-1.5 py-0.5 bg-slate-900 border border-slate-800 rounded text-slate-300 hover:text-[#1B7F79] cursor-pointer"
                 >
-                  {copiedCurl ? 'Copied' : 'Copy cURL'}
+                  {copiedCurl ? 'Copied' : 'Copy Sample cURL'}
                 </button>
               </div>
             </div>

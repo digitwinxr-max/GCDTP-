@@ -45,6 +45,7 @@ async function startServer() {
     if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
       return res.json({
         report: buildFallbackRecommendation(stepId, stepName, activeLayer, extraContext),
+        source: 'fallback',
       });
     }
 
@@ -63,14 +64,18 @@ async function startServer() {
         contents: prompt,
       });
 
-      const report =
-        response.text ||
-        buildFallbackRecommendation(stepId, stepName, activeLayer, extraContext);
-      return res.json({ report });
+      if (response.text) {
+        return res.json({ report: response.text, source: 'gemini' });
+      }
+      return res.json({
+        report: buildFallbackRecommendation(stepId, stepName, activeLayer, extraContext),
+        source: 'fallback',
+      });
     } catch (err) {
       console.warn('Gemini recommendation fallback:', err);
       return res.json({
         report: buildFallbackRecommendation(stepId, stepName, activeLayer, extraContext),
+        source: 'fallback',
       });
     }
   });

@@ -469,7 +469,7 @@ export const CATALOG_TREE: CatalogNode[] = [
         id: 'climate-intel',
         type: 'group',
         name: 'Climate Intelligence',
-        description: 'Active high-density multihazard risk boundaries and early alert grids.',
+        description: 'Sample multihazard risk overlays and scenario alert boundaries.',
         members: [
           { id: 'climate-early-warning', type: 'geojson', name: 'AI Early Warning Heat Zones' },
           { id: 'drought-risk', type: 'geojson', name: 'MODIS Drought Stress Index' },
@@ -483,7 +483,7 @@ export const CATALOG_TREE: CatalogNode[] = [
         type: 'group',
         name: 'GEE Core: Gaborone CBD (EO Sandbox)',
         description:
-          'Active high-res cloud-masked Sentinel-2 & Landsat 8/9 pipeline metrics [25.85, -24.70 to 25.95, -24.62].',
+          'Sample Gaborone CBD Earth Observation overlays (no live GEE connection) [25.85, -24.70 to 25.95, -24.62].',
         members: [
           { id: 'gee-bbox', type: 'geojson', name: 'Gaborone CBD Bounding Box' },
           { id: 'gee-gaborone-ndvi', type: 'geojson', name: 'Sentinel-2 NDVI Canopy' },
@@ -498,21 +498,21 @@ export const CATALOG_TREE: CatalogNode[] = [
         id: 'security-intel',
         type: 'group',
         name: 'Security & Perimeter',
-        description: 'Corridor telemetry cameras, crowd sensors, and localized weather stress warnings.',
+        description: 'Sample corridor security events and perimeter scenario zones.',
         members: [
           { id: 'perimeter-security', type: 'geojson', name: 'Perimeter Cameras & Threat Zones' },
-          { id: 'eo-fire', type: 'geojson', name: 'MODIS Hotspot Fire Detections' },
+          { id: 'eo-fire', type: 'geojson', name: 'MODIS Hotspot Fire Detections (Demo)' },
         ],
       },
       {
         id: 'ai-risk-intel',
         type: 'group',
         name: 'AI Infrastructure Risk Intelligence',
-        description: 'Dynamic strain, ground shift indicators, and automated risk scoring.',
+        description: 'Scenario strain indicators, live Open-Meteo weather nodes, and demo risk scoring.',
         members: [
-          { id: 'ai-predictions', type: 'csv', name: 'Predictive Failure Modeling' },
-          { id: 'predictive-maint', type: 'csv', name: 'Open-Meteo Sensor Diagnostics' },
-          { id: 'lidar-displacement', type: 'geojson', name: 'LIDAR Millimeter Ground Shift' },
+          { id: 'ai-predictions', type: 'csv', name: 'Predictive Failure Modeling (Demo)' },
+          { id: 'predictive-maint', type: 'csv', name: 'Open-Meteo Weather Nodes (Live)' },
+          { id: 'lidar-displacement', type: 'geojson', name: 'Ground Shift Indicator (Demo)' },
         ],
       },
     ],
@@ -569,7 +569,7 @@ export const STORY_STAGES: StoryStage[] = [
     subtitle: 'Sentinel multi-spectral analytics & urban growth',
     year: 2023,
     description:
-      'Processing live Earth Observation data stacks to calculate NDWI water indexes, NDBI built-up indices, LST thermal bands, and nighttime radiance vectors over the Gaborone planning zones.',
+      'Reviewing sample Earth Observation layers illustrating NDWI water indexes, NDBI built-up indices, LST thermal bands, and nighttime radiance vectors over the Gaborone planning zones.',
     focus: 'Gaborone CBD Sandbox',
     stepId: 'STEP-003',
     activeLayers: ['gee-bbox', 'gee-gaborone-ndwi', 'gee-gaborone-lst', 'gee-gaborone-nightlights'],
@@ -587,20 +587,20 @@ export const STORY_STAGES: StoryStage[] = [
   {
     id: 4,
     title: '4. AI Advisor Interventions',
-    subtitle: 'Gemini-assisted risk and decision guidance',
+    subtitle: 'GeoAI-assisted risk and decision guidance',
     year: 2024,
     description:
-      'Leveraging server-side Gemini decision routing to formulate infrastructure intervention scenarios, proposing floating reservoir shades for thermal evaporation defenses.',
+      'Using the server-side GeoAI recommendation endpoint (with static fallback when unconfigured) to outline intervention scenarios such as floating reservoir shades.',
     focus: 'SBIP Decision Support & Analytics',
     stepId: 'STEP-003',
     activeLayers: ['climate-early-warning'],
     metrics: {
       label1: 'AI Engine',
-      value1: 'Gemini Pro',
-      label2: 'Latency',
-      value2: '1.2s',
+      value1: 'GeoAI / Demo',
+      label2: 'Mode',
+      value2: 'On-Demand',
       label3: 'Confidence',
-      value3: '94.8%',
+      value3: 'Scenario',
     },
     pillar: 'PREDICT NEXT',
     stage: 'Simulation',
@@ -663,9 +663,9 @@ export const STORY_STAGES: StoryStage[] = [
       label1: 'Transboundary',
       value1: '3 Nations',
       label2: 'Network Reach',
-      value2: '100%',
-      label3: 'SBIP Sync',
-      value3: '99.2%',
+      value2: 'Sample',
+      label3: 'Scenario Sync',
+      value3: 'Demo',
     },
     pillar: 'ACT FIRST',
     stage: 'Decision Support',
@@ -922,37 +922,37 @@ export const GEOJSON_DATASETS: GeoJsonDataset[] = [
 export const GUIDED_TOUR_STEPS: TourStep[] = [
   {
     title: 'SADC GeoClimate Blueprint Digital Twin',
-    text: 'Welcome to GCDTP! This live 3D platform is designed to model baseline climate stressors and authorize capital structural resilience pipelines.',
+    text: 'Welcome to GCDTP! This interactive 3D platform demonstrates baseline climate stressors and resilience planning scenarios using sample datasets and live Open-Meteo weather.',
     targetId: 'gcdtp-logo',
     position: 'bottom',
   },
   {
     title: 'Operational Workspaces',
-    text: 'Review preset intelligence workspaces (See Now, Understand Change, Predict Next, Act First) to automatically deploy spatial overlays and visualize mission-critical digital twin states.',
+    text: 'Review preset intelligence workspaces (See Now, Understand Change, Predict Next, Act First) to deploy sample spatial overlays and explore digital twin states.',
     targetId: 'sector-workspaces-area',
     position: 'right',
   },
   {
     title: 'Unified Data Applets Hub',
-    text: 'Leverage the Data Applets Hub to inspect, query, search, and drill down into real-time CSV spreadsheets and GeoJSON databases, then project them directly on the 3D globe.',
+    text: 'Use the Data Applets Hub to inspect, search, and drill down into sample CSV tables and GeoJSON preview datasets, then focus them on the 3D globe.',
     targetId: 'data-applets-hub-btn',
     position: 'bottom',
   },
   {
     title: 'Ask GCDTP (AI Copilot)',
-    text: 'Interact with our multi-model AI Copilot inside the Sidebar. Enter custom questions, browse suggested queries, and receive structured spatial risk assessments.',
+    text: 'Interact with the GeoAI Copilot in the sidebar or the Quick Map Query drawer. Enter custom questions or suggested queries for spatial risk briefings.',
     targetId: 'ask-gcdtp-tab-btn',
     position: 'right',
   },
   {
     title: 'Interactive GeoAI Command Center',
-    text: 'Control temporal trends, toggle sensors, orbit satellite sweep simulations, zoom to active hot-spots, and resolve threat scanning alerts.',
+    text: 'Control temporal scenarios, toggle live Open-Meteo weather nodes, view the simulated Sentinel-5P pass, zoom to hot-spots, and inspect demo perimeter events.',
     targetId: 'gis-map-canvas',
     position: 'left',
   },
   {
     title: '7-Stage Demonstration Flow',
-    text: 'Synchronize your workflow across the 7 core strategic developmental stages (Strategic Baseline Stressors up to Multi-Lateral CapEx Funding Authority) to request real-time Gemini recommendations.',
+    text: 'Step through the 7 strategic planning stages (Situation Overview through Capital Outcomes) to request on-demand GeoAI recommendations.',
     targetId: 'gcdtp-flow-container',
     position: 'top',
   },
@@ -972,39 +972,39 @@ export function getAssetReasoning(asset: AssetRecord) {
         exposureText,
         recommendation:
           'Deploy solar microgrids (60MW) to offset diesel generator dependency and install closed-loop water recycling systems across the tailings dam.',
-        fundingOpportunity: 'SADC Green Energy Transition Facility ($42M)',
-        carbonOpportunity: '$18.5M Carbon Credits (10yr)',
+        fundingOpportunity: 'SADC Green Energy Transition Facility ($42M est.)',
+        carbonOpportunity: '$18.5M Estimated Carbon Credits (10yr)',
       };
     case 'ENG-001':
       return {
         exposureText,
         recommendation:
-          'Retrofit dry-cooling steam turbine bypasses and deploy LIDAR thermal stress telemetry across Boiler Units 1-4 to cut unplanned outages.',
-        fundingOpportunity: 'Climate Investment Funds — Grid Modernization ($65M)',
-        carbonOpportunity: '$24.0M Transition Offsets (10yr)',
+          'Retrofit dry-cooling steam turbine bypasses and deploy structural thermal stress monitoring across Boiler Units 1-4 to cut unplanned outages.',
+        fundingOpportunity: 'Climate Investment Funds — Grid Modernization ($65M est.)',
+        carbonOpportunity: '$24.0M Estimated Transition Offsets (10yr)',
       };
     case 'WAT-002':
       return {
         exposureText,
         recommendation:
           'Install modular floating solar evaporation covers (12MW) across 18% of reservoir surface area and integrate automated Limpopo catchment inflow sensors.',
-        fundingOpportunity: 'Green Climate Fund — Southern Africa Water Resilience ($14M)',
-        carbonOpportunity: '$6.8M Renewable Hydro-Solar Credits (10yr)',
+        fundingOpportunity: 'Green Climate Fund — Southern Africa Water Resilience ($14M est.)',
+        carbonOpportunity: '$6.8M Estimated Renewable Hydro-Solar Credits (10yr)',
       };
     case 'LOG-001':
       return {
         exposureText,
         recommendation:
-          'Upgrade smart border optical gate telemetry and reinforce Chobe/Zambezi abutment scour protection against 50-year flood surges.',
-        fundingOpportunity: 'AfDB SADC Transboundary Corridor Bond ($28M)',
-        carbonOpportunity: '$9.2M Freight Electrification Credits (10yr)',
+          'Upgrade smart border optical gate monitoring and reinforce Chobe/Zambezi abutment scour protection against 50-year flood surges.',
+        fundingOpportunity: 'AfDB SADC Transboundary Corridor Bond ($28M est.)',
+        carbonOpportunity: '$9.2M Estimated Freight Electrification Credits (10yr)',
       };
     default:
       return {
         exposureText,
-        recommendation: `Reinforce ${asset.name} with automated Sentinel-2 / Open-Meteo sensor thresholds and schedule preventive adaptation CapEx ($${(asset.investment_capex * 0.15).toFixed(1)}M).`,
-        fundingOpportunity: 'SADC Infrastructure Resilience Facility ($25M)',
-        carbonOpportunity: '$11.4M Verified Carbon Buffer (10yr)',
+        recommendation: `Reinforce ${asset.name} with automated weather-threshold alerts and schedule preventive adaptation CapEx ($${(asset.investment_capex * 0.15).toFixed(1)}M est.).`,
+        fundingOpportunity: 'SADC Infrastructure Resilience Facility ($25M est.)',
+        carbonOpportunity: '$11.4M Estimated Carbon Buffer (10yr)',
       };
   }
 }

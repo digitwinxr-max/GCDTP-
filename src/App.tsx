@@ -21,6 +21,7 @@ import {
   AiBriefingPanel,
   SimulationWalkthroughBar,
   ToastContainer,
+  WORKFLOW_STEPS,
   WorkflowDrawer,
 } from './components/WorkflowPanels';
 import {
@@ -62,6 +63,7 @@ export function App() {
   const [hideWorkflowPanel, setHideWorkflowPanel] = useState(false);
   const [hideAdvisorPanel, setHideAdvisorPanel] = useState(false);
   const [aiReport, setAiReport] = useState<string | null>(null);
+  const [aiSource, setAiSource] = useState<'gemini' | 'fallback' | null>(null);
   const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
 
@@ -73,7 +75,8 @@ export function App() {
   const triggerAlert = (
     assetId: string,
     type: 'critical' | 'warning' | 'info',
-    message?: string
+    message?: string,
+    category?: string
   ) => {
     const asset = SADC_ASSETS.find((a) => a.asset_id === assetId);
     const timestamp = new Date().toLocaleTimeString('en-US', {
@@ -88,9 +91,10 @@ export function App() {
       asset_id: assetId,
       assetName: asset?.name ?? assetId,
       type,
+      category,
       message:
         message ||
-        'National infrastructure warning: LIDAR scanning flagged anomalous surface tension outside safe threshold bounds.',
+        'Demo threshold alert: simulated scenario metric crossed configured caution bounds.',
       timestamp,
       location: asset ? asset.location.split(',')[0] : 'Botswana Quad',
       health: asset ? 100 - asset.health : 10,
@@ -107,15 +111,16 @@ export function App() {
     const highCrit = SADC_ASSETS.filter((a) => a.criticality === 'High');
     const chosen = highCrit[Math.floor(Math.random() * highCrit.length)] ?? SADC_ASSETS[0];
     const messages = [
-      'RADAR ANOMALY CLASSIFIED: Micro-crack propagation identified in main support column. Structural stress coefficients elevated.',
-      'CLIMATE OVERFLOW DETECTED: Upstream basin flash runoff is impacting terminal auxiliary drainage channels.',
-      'GRID STABILITY ALERT: Intermittent sub-station frequency drop reported. Thermal cooling systems operating on safety bypass.',
-      'LIDAR FLAGGED ANOMALY: Ground displacement index registered near structural base coordinates.',
+      'SCENARIO STRESS ALERT: Simulated structural column stress threshold exceeded in demo diagnostics.',
+      'CLIMATE OVERFLOW SCENARIO: Upstream basin flash runoff model flagged terminal drainage pressure.',
+      'GRID STABILITY SCENARIO: Simulated sub-station frequency dip triggered thermal cooling bypass.',
+      'GROUND SHIFT SCENARIO: Demo displacement model flagged elevated base strain coordinates.',
     ];
     triggerAlert(
       chosen.asset_id,
       Math.random() > 0.35 ? 'critical' : 'warning',
-      messages[Math.floor(Math.random() * messages.length)]
+      messages[Math.floor(Math.random() * messages.length)],
+      'SCENARIO SCAN'
     );
   };
 
@@ -124,14 +129,16 @@ export function App() {
       triggerAlert(
         'WAT-002',
         'critical',
-        'EMERGENCY METRIC: Reservoir capacity dropped below water security floor (68%). High drought evaporation index in South-East planning quadrant.'
+        'DEMO SCENARIO ALERT: Simulated reservoir capacity at 68% with elevated drought evaporation exposure.',
+        'HYDROLOGY SCENARIO'
       );
     }, 3200);
     const t2 = setTimeout(() => {
       triggerAlert(
         'ENG-001',
         'critical',
-        'SYSTEM HAZARD: Morupule B main steam valve sensor reported turbine temperature fluctuation (exceeding 58% climate exposure limits).'
+        'DEMO SCENARIO ALERT: Morupule B simulated thermal exposure index at 58% under peak load model.',
+        'GRID SCENARIO'
       );
     }, 12000);
     return () => {
@@ -163,7 +170,8 @@ export function App() {
     triggerAlert(
       'WAT-001',
       'info',
-      `GeoClimate system synchronized ${region} satellite sensor gateway.`
+      `Camera and sample regional layers switched to ${region}.`,
+      'REGION SYNC'
     );
   };
 
@@ -198,20 +206,15 @@ export function App() {
     setAiLoading(true);
     setAiError(null);
     setAiReport(null);
+    setAiSource(null);
+    const activeStep = WORKFLOW_STEPS.find((s) => s.step_id === currentStepId);
     try {
       const res = await fetch('/api/recommendations', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           stepId: currentStepId,
-          stepName:
-            currentStepId === 'STEP-001'
-              ? 'SADC Basin Baseline Context'
-              : currentStepId === 'STEP-002'
-              ? 'Extreme Hydrological Stress Event'
-              : currentStepId === 'STEP-003'
-              ? 'Morupule Turbine Performance Diagnostics'
-              : 'Capital Outcomes Verification',
+          stepName: activeStep?.step_name ?? 'Situation Overview',
           activeLayer: activeLayers.join(', '),
           extraContext: {
             selected_asset_id: selectedAsset?.asset_id || 'None',
@@ -225,6 +228,7 @@ export function App() {
       if (!res.ok) throw new Error('Advisor service reported an error.');
       const data = await res.json();
       setAiReport(data.report || 'No recommendation compiled.');
+      setAiSource(data.source === 'gemini' ? 'gemini' : 'fallback');
     } catch (err) {
       setAiError(err instanceof Error ? err.message : 'Failed to compile advisor briefing.');
     } finally {
@@ -239,7 +243,12 @@ export function App() {
     } else {
       setActiveEnvs((prev) => [...prev, envId]);
       setActiveLayers((prev) => Array.from(new Set([...prev, ...layers])));
-      triggerAlert('WAT-001', 'info', `Analytical environment "${name}" synchronized on demand.`);
+      triggerAlert(
+        'WAT-001',
+        'info',
+        `Sample analytical environment "${name}" activated on map.`,
+        'WORKSPACE LAYER'
+      );
     }
   };
 
@@ -370,10 +379,13 @@ export function App() {
             <span>{isPresentationMode ? 'Demo Active' : 'Demo Walkthrough'}</span>
           </button>
 
-          <div className="flex items-center gap-1.5 text-xs font-sans font-black bg-slate-900/60 border border-slate-800/60 px-3 py-1.5 rounded-lg">
-            <span className="w-2 h-2 rounded-full bg-[#1B7F79] animate-pulse" />
+          <div
+            className="flex items-center gap-1.5 text-xs font-sans font-black bg-slate-900/60 border border-slate-800/60 px-3 py-1.5 rounded-lg"
+            title="Live Open-Meteo weather telemetry alongside demo infrastructure & EO layers"
+          >
+            <span className="w-2 h-2 rounded-full bg-[#1B7F79]" />
             <span className="text-3xs uppercase tracking-wider font-extrabold text-[#1B7F79]">
-              Live Feed
+              Live Weather · Demo Twin
             </span>
           </div>
 
@@ -452,40 +464,46 @@ export function App() {
                   onClick={triggerAnomalyScan}
                   className="flex items-center gap-1.5 cursor-pointer hover:opacity-90"
                 >
-                  <span className="text-slate-500 uppercase font-semibold">ALERTS MONITOR:</span>
-                  <span className="text-red-400 font-bold flex items-center gap-1 bg-slate-950 border border-slate-800 px-2 py-0.5 rounded text-[8px]">
+                  <span className="text-slate-400 uppercase font-semibold">DEMO ALERTS:</span>
+                  <span className="text-red-400 font-bold flex items-center gap-1 bg-slate-950 border border-slate-800 px-2 py-0.5 rounded text-[9.5px]">
                     <span
                       className={`w-1.5 h-1.5 rounded-full ${
-                        toasts.length > 0 ? 'bg-red-500 animate-ping' : 'bg-emerald-500'
+                        toasts.length > 0 ? 'bg-red-500' : 'bg-emerald-500'
                       }`}
                     />
-                    <span>{toasts.length > 0 ? `${toasts.length} UNRESOLVED` : '0 ACTIVE'}</span>
+                    <span>{toasts.length > 0 ? `${toasts.length} ACTIVE` : '0 ACTIVE'}</span>
                   </span>
                 </button>
 
                 <div className="flex items-center gap-1.5 font-sans font-extrabold">
-                  <span className="text-slate-500 uppercase font-semibold">GEOAI MODEL:</span>
-                  <div className="text-[#1B7F79] font-bold flex items-center gap-1 bg-slate-950 border border-slate-800 px-2 py-0.5 rounded text-[8px]">
+                  <span className="text-slate-400 uppercase font-semibold">GEOAI ADVISOR:</span>
+                  <div className="text-[#1B7F79] font-bold flex items-center gap-1 bg-slate-950 border border-slate-800 px-2 py-0.5 rounded text-[9.5px]">
                     <Sparkles className="w-2.5 h-2.5 text-[#1B7F79]" />
-                    <span>GEMINI PRO</span>
+                    <span>
+                      {aiSource === 'gemini'
+                        ? 'GEMINI LIVE'
+                        : aiSource === 'fallback'
+                        ? 'STATIC FALLBACK'
+                        : 'ON-DEMAND'}
+                    </span>
                   </div>
                 </div>
 
                 <div className="flex items-center gap-1.5">
-                  <span className="text-slate-500 uppercase font-semibold">SENSOR DIAGNOSTICS:</span>
+                  <span className="text-slate-400 uppercase font-semibold">SCENARIO DIAGNOSTICS:</span>
                   <button
                     id="btn-trigger-anomaly-scan"
                     type="button"
                     onClick={triggerAnomalyScan}
-                    className="py-1 px-2 text-[8px] bg-red-950/70 hover:bg-red-900/80 border border-red-500/30 font-bold uppercase rounded text-red-400 tracking-wider transition cursor-pointer flex items-center gap-1"
+                    className="py-1 px-2 text-[9.5px] bg-red-950/70 hover:bg-red-900/80 border border-red-500/30 font-bold uppercase rounded text-red-400 tracking-wider transition cursor-pointer flex items-center gap-1"
                   >
-                    <Radio className="w-2.5 h-2.5 text-red-500 animate-pulse" />
-                    <span>Anomaly GeoScan</span>
+                    <Radio className="w-2.5 h-2.5 text-red-500" />
+                    <span>Run Demo Scan</span>
                   </button>
                 </div>
               </div>
-              <div className="text-[8px] text-slate-500 font-bold tracking-widest uppercase max-md:hidden">
-                REAL-TIME SADC SPATIAL FEED &amp; AUDIT STATUS
+              <div className="text-[9.5px] text-slate-400 font-bold tracking-wider uppercase max-md:hidden">
+                DEMO WORKSPACE DIAGNOSTICS · OPEN-METEO LIVE
               </div>
             </div>
           </motion.div>
@@ -614,6 +632,7 @@ export function App() {
                   reportText={aiReport}
                   isLoading={aiLoading}
                   error={aiError}
+                  source={aiSource}
                   onClose={() => setHideAdvisorPanel(true)}
                 />
               )}
@@ -637,12 +656,12 @@ export function App() {
       </main>
 
       {/* Footer */}
-      <footer className="h-8 border-t border-[#0B2545] bg-[#001220] px-6 flex items-center justify-between text-[8px] font-sans font-extrabold text-[#1B7F79] uppercase tracking-wider z-40">
-        <span className="text-slate-500 font-medium">GCDTP Botswana Reference Twin</span>
-        <span className="tracking-[0.25em] text-[#D9A441] animate-pulse">
+      <footer className="h-8 border-t border-[#0B2545] bg-[#001220] px-6 flex items-center justify-between text-[9.5px] font-sans font-extrabold text-[#1B7F79] uppercase tracking-wider z-40">
+        <span className="text-slate-400 font-medium">GCDTP Botswana Reference Twin</span>
+        <span className="tracking-[0.22em] text-[#D9A441]">
           SEE NOW. PREDICT NEXT. ACT FIRST.
         </span>
-        <span className="text-slate-500 font-medium">GeoClimate Digital Twin © 2026</span>
+        <span className="text-slate-400 font-medium">GeoClimate Digital Twin © 2026</span>
       </footer>
 
       <ToastContainer

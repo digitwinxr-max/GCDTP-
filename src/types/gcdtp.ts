@@ -38,6 +38,7 @@ export interface ToastAlert {
   asset_id: string;
   assetName: string;
   type: 'critical' | 'warning' | 'info';
+  category?: string;
   message: string;
   timestamp: string;
   location: string;

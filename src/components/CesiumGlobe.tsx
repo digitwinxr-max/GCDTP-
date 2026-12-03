@@ -16,7 +16,6 @@ import {
 import { AnimatePresence, motion } from 'motion/react';
 import { COUNTRY_BOUNDARIES, SADC_ASSETS } from '../data/gcdtpData';
 import { AssetRecord, SecurityEvent } from '../types/gcdtp';
-import { DigiTwinLogo } from './DigiTwinLogo';
 
 interface CesiumGlobeProps {
   activeLayers: string[];
@@ -126,10 +125,12 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = ({
     maun: WeatherNodeData;
     kasane: WeatherNodeData;
   } | null>(null);
+  const [weatherStatus, setWeatherStatus] = useState<'loading' | 'live' | 'fallback'>('loading');
+  const [weatherUpdatedAt, setWeatherUpdatedAt] = useState<string | null>(null);
   const [weatherLoading, setWeatherLoading] = useState(false);
   const [copilotInput, setCopilotInput] = useState('');
   const [copilotHistory, setCopilotHistory] = useState<
-    { q: string; a: string; isLoading: boolean }[]
+    { q: string; a: string; isLoading: boolean; source?: 'gemini' | 'fallback' }[]
   >([]);
   const [internalTab, setInternalTab] = useState<'map' | 'simulation' | 'analytics'>('map');
 
@@ -155,13 +156,22 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = ({
       const res = await fetch(
         'https://api.open-meteo.com/v1/forecast?latitude=-24.65,-19.98,-17.82&longitude=25.91,23.42,25.15&current=temperature_2m,relative_humidity_2m,wind_speed_10m'
       );
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
-      if (Array.isArray(data) && data.length >= 3) {
+      if (Array.isArray(data) && data.length >= 3 && data[0]?.current && data[1]?.current && data[2]?.current) {
         setWeatherNodes({
           gaborone: data[0].current,
           maun: data[1].current,
           kasane: data[2].current,
         });
+        setWeatherStatus('live');
+        setWeatherUpdatedAt(
+          new Date().toLocaleTimeString('en-US', {
+            hour12: false,
+            hour: '2-digit',
+            minute: '2-digit',
+          })
+        );
       } else {
         throw new Error('Unexpected Open-Meteo format');
       }
@@ -171,6 +181,8 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = ({
         maun: { temperature_2m: 28.4, relative_humidity_2m: 25, wind_speed_10m: 15.2 },
         kasane: { temperature_2m: 29.6, relative_humidity_2m: 40, wind_speed_10m: 9.0 },
       });
+      setWeatherStatus('fallback');
+      setWeatherUpdatedAt(null);
     } finally {
       setWeatherLoading(false);
     }
@@ -193,6 +205,7 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = ({
 
     const viewer = new Cesium.Viewer(containerRef.current, {
       animation: false,
+      baseLayer: false,
       baseLayerPicker: false,
       fullscreenButton: false,
       geocoder: false,
@@ -204,6 +217,7 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = ({
       navigationHelpButton: false,
       navigationInstructionsInitiallyVisible: false,
       scene3DOnly: true,
+      terrainProvider: new Cesium.EllipsoidTerrainProvider(),
       creditContainer: document.createElement('div'),
     });
 
@@ -211,7 +225,6 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = ({
     viewer.scene.globe.enableLighting = false;
     viewer.scene.fog.enabled = true;
     viewer.scene.globe.showGroundAtmosphere = true;
-    viewer.terrainProvider = new Cesium.EllipsoidTerrainProvider();
     viewer.camera.setView({
       destination: Cesium.Cartesian3.fromDegrees(23.8, -22.3, 1800000),
     });
@@ -434,7 +447,7 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = ({
       } else {
         viewer.entities.add({
           id: satId,
-          name: 'Sentinel-5P Mapping Satellite',
+          name: 'Sentinel-5P (Simulated Orbit)',
           position: Cesium.Cartesian3.fromDegrees(satPos.lon, satPos.lat, 420000),
           point: {
             pixelSize: 10,
@@ -444,7 +457,7 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = ({
             disableDepthTestDistance: Number.POSITIVE_INFINITY,
           },
           label: {
-            text: '🛰️ SENTINEL-5P (EO-PASS)',
+            text: '🛰️ SENTINEL-5P (SIMULATED)',
             font: 'bold 8px monospace',
             style: Cesium.LabelStyle.FILL_AND_OUTLINE,
             outlineColor: Cesium.Color.fromCssColorString('#090d16'),
@@ -659,7 +672,7 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = ({
             disableDepthTestDistance: Number.POSITIVE_INFINITY,
           },
           label: {
-            text: `${node.name}: ${node.data.temperature_2m}°C | RH:${node.data.relative_humidity_2m}%`,
+            text: `${node.name}: ${node.data.temperature_2m}°C | RH:${node.data.relative_humidity_2m}%${weatherStatus === 'fallback' ? ' [Fallback]' : ''}`,
             font: '9px monospace',
             style: Cesium.LabelStyle.FILL_AND_OUTLINE,
             outlineColor: Cesium.Color.fromCssColorString('#090d16'),
@@ -751,6 +764,7 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = ({
     isPresentationMode,
     storyIndex,
     viewerReady,
+    weatherStatus,
   ]);
 
   const handleCopilotAsk = async (query: string) => {
@@ -765,8 +779,8 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           stepId: 'COPILOT-PROMPT',
-          stepName: `Executive Operator request: ${q}`,
-          activeLayer: 'Copilot Advisory Suite',
+          stepName: `Quick Map Query: ${q}`,
+          activeLayer: activeLayers.join(', ') || 'Baseline',
           extraContext: {
             userQuery: q,
             selected_asset_id: selectedAsset?.asset_id || 'None',
@@ -776,8 +790,11 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = ({
         }),
       });
       const data = await res.json();
+      const source: 'gemini' | 'fallback' = data.source === 'gemini' ? 'gemini' : 'fallback';
       setCopilotHistory((prev) =>
-        prev.map((m, i) => (i === idx ? { q, a: data.report || 'No response.', isLoading: false } : m))
+        prev.map((m, i) =>
+          i === idx ? { q, a: data.report || 'No response.', isLoading: false, source } : m
+        )
       );
     } catch (err) {
       setCopilotHistory((prev) =>
@@ -878,9 +895,10 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = ({
                 ? 'bg-purple-950/60 border-purple-500/40 text-purple-300'
                 : 'bg-slate-900 border-slate-800 text-slate-400'
             }`}
+            title="Toggle simulated Sentinel-5P orbital pass"
           >
             <Satellite className="w-3 h-3" />
-            <span>Sentinel-5P</span>
+            <span>Sentinel-5P (Sim)</span>
           </button>
 
           <button
@@ -891,6 +909,7 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = ({
                 ? 'bg-teal-950/60 border-teal-500/40 text-teal-300'
                 : 'bg-slate-900 border-slate-800 text-slate-400'
             }`}
+            title="Toggle live Open-Meteo weather telemetry nodes"
           >
             <Compass className="w-3 h-3" />
             <span>Open-Meteo</span>
@@ -926,7 +945,7 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = ({
         <div ref={containerRef} className="w-full h-full min-h-[340px]" />
 
         {/* Top-Right Altitude & Weather Telemetry Card */}
-        <div className="absolute top-3 right-3 z-10 flex flex-col gap-2 w-52">
+        <div className="absolute top-3 right-3 z-10 flex flex-col gap-2 w-56">
           <div className="bg-slate-950/90 backdrop-blur-md border border-slate-800/80 rounded-xl p-2.5 text-3xs font-mono text-slate-300 space-y-1.5 shadow-xl">
             <div className="flex items-center justify-between border-b border-white/5 pb-1">
               <span className="text-slate-400 flex items-center gap-1">
@@ -935,27 +954,29 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = ({
               </span>
               <span className="font-bold text-white tabular-nums">{altitudeKm} km</span>
             </div>
-            <div className="flex items-center justify-between">
-              <span>Open-Meteo Edge Nodes:</span>
-              <button
-                type="button"
-                onClick={() => setShowWeatherNodes((v) => !v)}
-                className={`px-1.5 py-0.5 rounded text-[8px] font-bold uppercase cursor-pointer ${
-                  showWeatherNodes
-                    ? 'bg-teal-500/20 text-teal-300 border border-teal-500/35'
-                    : 'bg-slate-800 text-slate-400'
-                }`}
-              >
-                {showWeatherNodes ? 'Syncing' : 'Off'}
-              </button>
+            <div className="flex items-center justify-between text-[9px] text-slate-400">
+              <span>Terrain Mode:</span>
+              <span className="text-slate-300">Ellipsoid (No DEM)</span>
             </div>
-            {(showWeatherNodes || activeLayers.includes('predictive-maint')) && weatherNodes && (
-              <div className="bg-teal-950/20 border border-teal-500/25 rounded-lg p-2 space-y-1 text-[8.5px]">
+            {(showWeatherNodes || activeLayers.includes('predictive-maint')) && weatherNodes ? (
+              <div className="bg-teal-950/20 border border-teal-500/25 rounded-lg p-2 space-y-1 text-[9px]">
                 <div className="flex items-center justify-between border-b border-teal-500/10 pb-1">
-                  <span className="text-teal-400 font-bold uppercase">Open-Meteo feeds</span>
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-teal-300 font-bold uppercase">Open-Meteo</span>
+                    <span
+                      className={`px-1 py-0.2 rounded text-[8px] font-bold uppercase ${
+                        weatherStatus === 'live'
+                          ? 'bg-teal-500/20 text-teal-300 border border-teal-500/35'
+                          : 'bg-amber-500/20 text-amber-300 border border-amber-500/35'
+                      }`}
+                    >
+                      {weatherStatus === 'live' ? 'Live' : 'Fallback'}
+                    </span>
+                  </div>
                   <button
                     type="button"
                     onClick={fetchWeather}
+                    title="Refresh Open-Meteo readings"
                     className="p-0.5 hover:bg-teal-400/15 rounded cursor-pointer"
                   >
                     <RefreshCw
@@ -973,6 +994,22 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = ({
                   <span>Okavango Maun:</span>
                   <span className="font-bold text-slate-200">{weatherNodes.maun.temperature_2m}°C</span>
                 </div>
+                <div className="flex justify-between">
+                  <span>Kasane / Chobe:</span>
+                  <span className="font-bold text-slate-200">{weatherNodes.kasane.temperature_2m}°C</span>
+                </div>
+                <div className="text-[8px] text-slate-400 pt-0.5 border-t border-white/5">
+                  {weatherStatus === 'live' && weatherUpdatedAt
+                    ? `Live sync @ ${weatherUpdatedAt}`
+                    : weatherStatus === 'fallback'
+                    ? 'API unreachable — showing fallback values'
+                    : 'Fetching live readings...'}
+                </div>
+              </div>
+            ) : (
+              <div className="text-[8.5px] text-slate-400 flex items-center justify-between">
+                <span>Open-Meteo Weather:</span>
+                <span className="text-slate-500">Hidden (use toolbar)</span>
               </div>
             )}
           </div>
@@ -1062,7 +1099,7 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = ({
         {showSecurityDrawer && (
           <div className="absolute top-3 left-3 bottom-14 z-20 w-72 bg-slate-950/95 border border-slate-800 rounded-xl p-3 flex flex-col gap-2 shadow-2xl backdrop-blur-md">
             <div className="flex items-center justify-between border-b border-white/5 pb-2 text-3xs font-mono">
-              <span className="text-rose-400 font-bold uppercase">Chronological Threat Timeline</span>
+              <span className="text-rose-400 font-bold uppercase">Demo Threat Timeline</span>
               <button
                 type="button"
                 onClick={() => setShowSecurityDrawer(false)}
@@ -1150,7 +1187,7 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = ({
           </div>
         )}
 
-        {/* Slide-Out Ask GCDTP Drawer */}
+        {/* Slide-Out Quick Map Query Drawer */}
         <div
           className={`absolute top-10 bottom-14 left-0 z-30 w-72 bg-slate-950/95 border-r border-slate-800 shadow-2xl backdrop-blur-md flex transition-transform duration-300 rounded-r-xl overflow-hidden ${
             showCopilotDrawer ? 'translate-x-0' : '-translate-x-[256px]'
@@ -1160,16 +1197,21 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = ({
             <div className="flex items-center gap-1.5 border-b border-white/5 pb-2">
               <Sparkles className="w-4 h-4 text-[#D9A441]" />
               <div>
-                <div className="text-[10px] font-bold text-slate-100 uppercase">Ask GCDTP</div>
-                <div className="text-[8px] text-slate-500">AI-Assisted Decision Drawer</div>
+                <div className="text-[10px] font-bold text-slate-100 uppercase">Quick Map Query</div>
+                <div className="text-[8.5px] text-slate-400">Globe Context Assistant</div>
               </div>
             </div>
             <div className="flex-1 overflow-y-auto py-2 space-y-2 text-[10px]">
               {copilotHistory.map((item, idx) => (
                 <div key={idx} className="space-y-1">
                   <div className="text-teal-300 font-semibold">{item.q}</div>
-                  <div className="text-slate-300 bg-slate-900/80 p-2 rounded border border-slate-800 whitespace-pre-wrap">
-                    {item.isLoading ? 'Compiling...' : item.a}
+                  <div className="text-slate-300 bg-slate-900/80 p-2 rounded border border-slate-800 whitespace-pre-wrap space-y-1">
+                    {item.source && (
+                      <div className="font-mono text-[8px] uppercase text-slate-400">
+                        Source: {item.source === 'gemini' ? 'Gemini API (Live)' : 'Static Fallback'}
+                      </div>
+                    )}
+                    <div>{item.isLoading ? 'Compiling...' : item.a}</div>
                   </div>
                 </div>
               ))}
@@ -1185,7 +1227,7 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = ({
                 type="text"
                 value={copilotInput}
                 onChange={(e) => setCopilotInput(e.target.value)}
-                placeholder="Ask spatial query..."
+                placeholder="Quick query for current map..."
                 className="flex-1 bg-slate-900 border border-slate-800 rounded px-2 py-1 text-[10px] text-slate-200 focus:outline-none"
               />
               <button
@@ -1200,24 +1242,20 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = ({
             type="button"
             onClick={() => setShowCopilotDrawer((v) => !v)}
             className="w-7 bg-slate-900/90 border-l border-slate-800 flex items-center justify-center text-slate-400 hover:text-white cursor-pointer"
-            title="Toggle Ask GCDTP Drawer"
+            title="Toggle Quick Map Query Drawer"
           >
             {showCopilotDrawer ? <ChevronLeft className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
           </button>
         </div>
 
-        {/* Bottom-Left Logo + Live Coordinates */}
-        <div className="absolute bottom-11 left-3 bg-slate-950/85 backdrop-blur-md border border-slate-800 rounded px-2 py-1 z-10 flex items-center select-none shadow-xl">
-          <DigiTwinLogo layout="horizontal" size={15} className="scale-90 origin-left" />
-        </div>
-
+        {/* Bottom-Left Cursor Coordinates */}
         <div className="absolute bottom-3 left-3 bg-slate-950/85 backdrop-blur-md border border-slate-800 rounded px-2.5 py-1 font-mono text-3xs text-slate-400 select-none z-10">
           {cursorCoords ? (
             <span className="text-[#3b82f6] font-bold">
               LAT: {cursorCoords.lat}° | LON: {cursorCoords.lon}° E
             </span>
           ) : (
-            <span className="text-slate-500">READING ORBITAL TELEMETRY...</span>
+            <span className="text-slate-400">HOVER GLOBE FOR COORDINATES</span>
           )}
         </div>
 
