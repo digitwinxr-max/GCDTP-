@@ -321,14 +321,14 @@ export const RightTelemetryPanel: React.FC<RightTelemetryPanelProps> = ({
                   </h3>
                   <p className="text-slate-500 text-[9px] mt-1 leading-none">
                     {isNdvi
-                      ? 'Sentinel-2 mean vegetation health (2020-2026)'
+                      ? 'Sample static NDVI scenario (2020–2026; not from PC imagery)'
                       : isWater
-                      ? 'Hydrologic dam volume decline factor'
+                      ? 'Sample reservoir volume scenario (static 2020–2026)'
                       : isCarbon
-                      ? 'Offsets CAPEX optimization ($M)'
+                      ? 'Sample offsets CAPEX scenario ($M, static 2020–2026)'
                       : isLights
-                      ? 'VIIRS nightlight luminescence growth'
-                      : 'Aggregate exposure vs. average wellness'}
+                      ? 'Sample nightlight scenario index (static 2020–2026)'
+                      : 'Sample aggregate exposure vs. wellness (static 2020–2026)'}
                   </p>
                 </div>
                 <span className="text-[9px] bg-amber-500/10 text-amber-300 px-1.5 py-0.5 rounded border border-amber-500/25 uppercase font-bold tracking-wider">
@@ -437,13 +437,21 @@ export const RightTelemetryPanel: React.FC<RightTelemetryPanelProps> = ({
                   </AreaChart>
                 </ResponsiveContainer>
               </div>
+              <p className="text-[8px] font-mono text-slate-500 leading-snug pt-1 border-t border-slate-800/60">
+                Illustrative 2020–2026 static demonstration dataset; not calculated from live Planetary Computer Sentinel-2 L2A scenes.
+              </p>
             </div>
 
             {/* SADC Sector Readiness Index */}
             <div className="bg-slate-950/60 border border-slate-800 p-3.5 rounded-xl space-y-3">
-              <h3 className="font-display font-semibold text-slate-100 text-xs uppercase leading-none font-mono">
-                SADC Sector Readiness Index ({currentYear})
-              </h3>
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="font-display font-semibold text-slate-100 text-xs uppercase leading-none font-mono">
+                  SADC Sector Readiness Index ({currentYear})
+                </h3>
+                <span className="text-[8px] font-mono uppercase text-amber-300 bg-amber-500/10 border border-amber-500/20 px-1.5 py-0.5 rounded">
+                  Demo
+                </span>
+              </div>
               <div className="grid grid-cols-2 gap-2 text-2xs font-mono">
                 <div className="bg-slate-900/40 p-2 border border-slate-800/80 rounded-lg flex items-center justify-between">
                   <span className="text-slate-400">Water Security:</span>

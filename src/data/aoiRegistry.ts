@@ -1,9 +1,37 @@
-import { AoiBoundaryRecord } from '../types/gcdtp';
+import { AoiBoundaryRecord, GeoJsonPolygonGeometry } from '../types/gcdtp';
+
+type AoiSourceDefinition = Omit<AoiBoundaryRecord, 'bbox'>;
+
+export function computeGeometryBbox(
+  geometry: GeoJsonPolygonGeometry
+): [number, number, number, number] {
+  let west = Infinity;
+  let south = Infinity;
+  let east = -Infinity;
+  let north = -Infinity;
+
+  const visitRing = (ring: number[][]) => {
+    for (const [lon, lat] of ring) {
+      if (lon < west) west = lon;
+      if (lon > east) east = lon;
+      if (lat < south) south = lat;
+      if (lat > north) north = lat;
+    }
+  };
+
+  if (geometry.type === 'Polygon') {
+    geometry.coordinates.forEach(visitRing);
+  } else {
+    geometry.coordinates.forEach((poly) => poly.forEach(visitRing));
+  }
+
+  return [west, south, east, north];
+}
 
 // Authoritative administrative boundary from geoBoundaries BWA-ADM2-55941954
 // (RCMRD / SERVIR Botswana ADM2, Public Domain).
 // Facility-level footprints without verified authoritative boundaries remain unconfigured.
-export const AOI_REGISTRY: AoiBoundaryRecord[] = [
+const AOI_BOUNDARY_DEFINITIONS: AoiSourceDefinition[] = [
   {
     id: 'bwa-adm2-gaborone',
     name: 'Gaborone (ADM2 Sub-District)',
@@ -15,7 +43,6 @@ export const AOI_REGISTRY: AoiBoundaryRecord[] = [
     verificationStatus: 'verified',
     verificationNotes:
       'Exact 95-vertex ADM2 polygon from geoBoundaries/RCMRD covering Gaborone and its surrounding northern South-East corridor. Not a facility perimeter or hand-drawn box.',
-    bbox: [25.595831, -25.047608, 26.182212, -24.506571],
     geometry: {
       type: 'Polygon',
       coordinates: [
@@ -180,6 +207,11 @@ export const AOI_REGISTRY: AoiBoundaryRecord[] = [
     geometry: null,
   },
 ];
+
+export const AOI_REGISTRY: AoiBoundaryRecord[] = AOI_BOUNDARY_DEFINITIONS.map((entry) => ({
+  ...entry,
+  bbox: entry.geometry ? computeGeometryBbox(entry.geometry) : undefined,
+}));
 
 export function getFirstVerifiedAoi(): AoiBoundaryRecord | undefined {
   return AOI_REGISTRY.find((aoi) => aoi.verificationStatus === 'verified' && aoi.geometry !== null);

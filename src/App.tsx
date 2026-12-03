@@ -13,6 +13,7 @@ import {
 import { AnimatePresence, motion } from 'motion/react';
 import { SADC_ASSETS, GUIDED_TOUR_STEPS } from './data/gcdtpData';
 import { AssetRecord, GeoJsonFeaturePreview, ToastAlert } from './types/gcdtp';
+import { requestRecommendation } from './utils/recommendationsApi';
 import { DigiTwinLogo } from './components/DigiTwinLogo';
 import { LeftWorkspace } from './components/LeftWorkspace';
 import { CesiumGlobe } from './components/CesiumGlobe';
@@ -209,26 +210,20 @@ export function App() {
     setAiSource(null);
     const activeStep = WORKFLOW_STEPS.find((s) => s.step_id === currentStepId);
     try {
-      const res = await fetch('/api/recommendations', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          stepId: currentStepId,
-          stepName: activeStep?.step_name ?? 'Situation Overview',
-          activeLayer: activeLayers.join(', '),
-          extraContext: {
-            selected_asset_id: selectedAsset?.asset_id || 'None',
-            selected_asset_name: selectedAsset?.name || 'None',
-            selected_asset_health: selectedAsset?.health || 'General',
-            botswana_district: 'South-East / Chobe Corridor Alliance',
-            selected_timeline_year: currentYear.toString(),
-          },
-        }),
+      const data = await requestRecommendation({
+        stepId: currentStepId,
+        stepName: activeStep?.step_name ?? 'Situation Overview',
+        activeLayer: activeLayers.join(', '),
+        extraContext: {
+          selected_asset_id: selectedAsset?.asset_id || 'None',
+          selected_asset_name: selectedAsset?.name || 'None',
+          selected_asset_health: selectedAsset?.health || 'General',
+          botswana_district: 'South-East / Chobe Corridor Alliance',
+          selected_timeline_year: currentYear.toString(),
+        },
       });
-      if (!res.ok) throw new Error('Advisor service reported an error.');
-      const data = await res.json();
-      setAiReport(data.report || 'No recommendation compiled.');
-      setAiSource(data.source === 'gemini' ? 'gemini' : 'fallback');
+      setAiReport(data.report);
+      setAiSource(data.source);
     } catch (err) {
       setAiError(err instanceof Error ? err.message : 'Failed to compile advisor briefing.');
     } finally {

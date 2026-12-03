@@ -99,10 +99,10 @@ function buildFallbackRecommendation(
   const userQuery = String(extraContext?.userQuery || '');
 
   if (stepId === 'COPILOT-PROMPT' && userQuery) {
-    return `**GCDTP GeoAI Synthesis (${year}):**\n- **Query Focus:** ${userQuery}\n- **Target Twin:** ${assetName} (${assetId})\n- **Spatial Context:** Active layers (${activeLayer || 'Baseline'}) indicate elevated South-East thermal and evaporation exposure across Gaborone Reservoir & North-South Carrier corridors.\n- **Recommended Action:** Prioritize modular floating solar shade deployment (12 MW) and continuous Sentinel-2 NDWI/LST monitoring to safeguard critical infrastructure thresholds.`;
+    return `**Static Fallback Briefing (Illustrative Template · ${year}):**\n- **Query Focus:** ${userQuery}\n- **Selected Context:** ${assetName} (${assetId}) | Active catalog layers: ${activeLayer || 'Baseline'}\n- **Note:** Generated from a static fallback template (Gemini API unavailable or unconfigured); values do not reflect live measured conditions or calculated Planetary Computer imagery.\n- **Scenario Action Example:** Evaluate floating solar evaporation covers and verify optical vegetation/surface cover via the Gaborone ADM2 Sentinel-2 L2A layer alongside Open-Meteo weather nodes.`;
   }
 
-  return `**Strategic Recommendation — ${stepName} (${stepId} · ${year}):**\n- **Target Focus:** ${assetName} (${assetId})\n- **Active Overlays:** ${activeLayer || 'Executive KPIs & Infrastructure Registry'}\n- **Diagnosis:** Multi-spectral Earth Observation (Sentinel-2 / CHIRPS / MODIS) flags compounding drought and peak thermal load stress across Botswana's South-East and Central corridors.\n- **Intervention:** Deploy targeted resilience CapEx — hybrid solar microgrids, smart pressure telemetry, and green-bond adaptation buffers — to lift asset readiness above 88/100.`;
+  return `**Static Fallback Briefing (Illustrative Scenario — ${stepName} · ${stepId} · ${year}):**\n- **Target Focus:** ${assetName} (${assetId})\n- **Selected Layers:** ${activeLayer || 'Executive KPIs & Infrastructure Registry'}\n- **Note:** Static scenario template (no live sensor inference or Planetary Computer calculation performed in this fallback).\n- **Scenario Illustration:** Demo stress profiles across Botswana's South-East and Central corridors illustrate potential drought and peak thermal planning priorities.\n- **Example Intervention:** Explore hybrid solar microgrids, targeted reservoir evaporation mitigation, and climate-resilience financing options.`;
 }
 
 async function startServer() {

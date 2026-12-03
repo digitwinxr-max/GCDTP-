@@ -481,26 +481,26 @@ export const CATALOG_TREE: CatalogNode[] = [
       {
         id: 'gee-gaborone-cbd',
         type: 'group',
-        name: 'GEE Core: Gaborone CBD (EO Sandbox)',
+        name: 'GEE Core: Gaborone CBD (Unconnected Sandbox)',
         description:
-          'Sample Gaborone CBD Earth Observation overlays (no live GEE connection) [25.85, -24.70 to 25.95, -24.62].',
+          'Sample Gaborone CBD bounding-box demo overlays (no live GEE connection; separate from Planetary Computer S2-L2A) [25.85, -24.70 to 25.95, -24.62].',
         members: [
-          { id: 'gee-bbox', type: 'geojson', name: 'Gaborone CBD Bounding Box' },
-          { id: 'gee-gaborone-ndvi', type: 'geojson', name: 'Sentinel-2 NDVI Canopy' },
-          { id: 'gee-gaborone-ndbi', type: 'geojson', name: 'Urban NDBI Built-up Footprint' },
-          { id: 'gee-gaborone-ndwi', type: 'geojson', name: 'NDWI Surface Water Index' },
-          { id: 'gee-gaborone-lst', type: 'geojson', name: 'Landsat LST Thermal Heat' },
-          { id: 'gee-gaborone-nightlights', type: 'geojson', name: 'VIIRS Nightlight Growth' },
-          { id: 'gee-gaborone-changedetect', type: 'geojson', name: 'Multi-Epoch Change Detection' },
+          { id: 'gee-bbox', type: 'geojson', name: 'Gaborone CBD Sample BBox' },
+          { id: 'gee-gaborone-ndvi', type: 'geojson', name: 'Sample NDVI Canopy (Sandbox)' },
+          { id: 'gee-gaborone-ndbi', type: 'geojson', name: 'Sample Urban NDBI Footprint' },
+          { id: 'gee-gaborone-ndwi', type: 'geojson', name: 'Sample NDWI Water Index' },
+          { id: 'gee-gaborone-lst', type: 'geojson', name: 'Sample Landsat LST Thermal' },
+          { id: 'gee-gaborone-nightlights', type: 'geojson', name: 'Sample VIIRS Nightlights' },
+          { id: 'gee-gaborone-changedetect', type: 'geojson', name: 'Sample Change Detection' },
         ],
       },
       {
         id: 'security-intel',
         type: 'group',
-        name: 'Security & Perimeter',
+        name: 'Security & Perimeter (Demo)',
         description: 'Sample corridor security events and perimeter scenario zones.',
         members: [
-          { id: 'perimeter-security', type: 'geojson', name: 'Perimeter Cameras & Threat Zones' },
+          { id: 'perimeter-security', type: 'geojson', name: 'Perimeter Cameras & Threat Zones (Demo)' },
           { id: 'eo-fire', type: 'geojson', name: 'MODIS Hotspot Fire Detections (Demo)' },
         ],
       },
@@ -543,20 +543,20 @@ export const STORY_STAGES: StoryStage[] = [
   },
   {
     id: 2,
-    title: '2. Digital Twin Synchronization',
-    subtitle: 'Continuous IoT synchronization & predictive modeling',
+    title: '2. Digital Twin Scenario Sync',
+    subtitle: 'Illustrative telemetry & maintenance modeling (Demo)',
     year: 2022,
     description:
-      'Deep sensor integration of Morupule B power station highlights steam valve temperatures, structural frame vibration frequencies, and predictive maintenance schedules.',
+      'Demonstrates sample Morupule B power station engineering attributes alongside live Open-Meteo point weather nodes (plant SCADA telemetry is simulated in this demo).',
     focus: 'Morupule B Power Station (ENG-001)',
     stepId: 'STEP-001',
     assetId: 'ENG-001',
     activeLayers: ['predictive-maint', 'structural-infra'],
     metrics: {
-      label1: 'Sensor Status',
-      value1: '92% OK',
-      label2: 'Turbine Heat',
-      value2: '58°C Max',
+      label1: 'Scenario State',
+      value1: '92% Demo',
+      label2: 'Turbine Model',
+      value2: '58°C Sample',
       label3: 'Asset Health',
       value3: '84%',
     },
@@ -565,21 +565,21 @@ export const STORY_STAGES: StoryStage[] = [
   },
   {
     id: 3,
-    title: '3. GeoAI Intelligence Sweep',
-    subtitle: 'Sentinel multi-spectral analytics & urban growth',
+    title: '3. GeoAI Sandbox Sweep',
+    subtitle: 'Unconnected GEE Sandbox overlays & planning demo',
     year: 2023,
     description:
-      'Reviewing sample Earth Observation layers illustrating NDWI water indexes, NDBI built-up indices, LST thermal bands, and nighttime radiance vectors over the Gaborone planning zones.',
+      'Reviews sample GEE Sandbox overlays inside the Gaborone CBD demo rectangle (separate from the real Planetary Computer Sentinel-2 L2A layer over Gaborone ADM2).',
     focus: 'Gaborone CBD Sandbox',
     stepId: 'STEP-003',
     activeLayers: ['gee-bbox', 'gee-gaborone-ndwi', 'gee-gaborone-lst', 'gee-gaborone-nightlights'],
     metrics: {
-      label1: 'LST Index',
+      label1: 'Sample LST',
       value1: '42.5°C',
-      label2: 'EE Nightlights',
+      label2: 'Demo Lights',
       value2: '+12.4%',
-      label3: 'NDVI Cover',
-      value3: '0.22 Avg',
+      label3: 'Sample NDVI',
+      value3: '0.22 Demo',
     },
     pillar: 'UNDERSTAND CHANGE',
     stage: 'Infrastructure Intelligence',
@@ -590,7 +590,7 @@ export const STORY_STAGES: StoryStage[] = [
     subtitle: 'GeoAI-assisted risk and decision guidance',
     year: 2024,
     description:
-      'Using the server-side GeoAI recommendation endpoint (with static fallback when unconfigured) to outline intervention scenarios such as floating reservoir shades.',
+      'Using the server-side GeoAI recommendation endpoint (with static illustrative fallback when unconfigured) to outline intervention scenarios such as floating reservoir shades.',
     focus: 'SBIP Decision Support & Analytics',
     stepId: 'STEP-003',
     activeLayers: ['climate-early-warning'],
@@ -608,10 +608,10 @@ export const STORY_STAGES: StoryStage[] = [
   {
     id: 5,
     title: '5. Economic Impact & ROI Simulation',
-    subtitle: 'Offsets, funding models, and ROI simulation',
+    subtitle: 'Offsets, funding models, and ROI simulation (Demo)',
     year: 2025,
     description:
-      "Simulating capital planning returns, green carbon credits, and transit corridor priority weight indexes along Botswana's heavy commerce lines.",
+      "Simulating sample capital planning returns, carbon credit estimates, and transit corridor priority weights along Botswana's commerce lines.",
     focus: 'Jwaneng Corridor (MIN-001)',
     stepId: 'STEP-004',
     assetId: 'MIN-001',
@@ -630,17 +630,17 @@ export const STORY_STAGES: StoryStage[] = [
   {
     id: 6,
     title: '6. SDG Conformance Alignment',
-    subtitle: 'UN goal 6/9/11/13 conformance tracking',
+    subtitle: 'UN goal 6/9/11/13 conformance scenario tracking',
     year: 2024,
     description:
-      'Aligning capital investments with UN Sustainable Development Goals: Clean Water (SDG 6), Resilient Infrastructure (SDG 9), Cities (SDG 11), and Combatting Climate Events (SDG 13).',
+      'Demonstrates aligning sample capital investments with UN Sustainable Development Goals: Clean Water (SDG 6), Resilient Infrastructure (SDG 9), Cities (SDG 11), and Climate Action (SDG 13).',
     focus: 'Gaborone Reservoir (WAT-002)',
     stepId: 'STEP-002',
     assetId: 'WAT-002',
     activeLayers: ['drought-risk', 'eo-drought'],
     metrics: {
-      label1: 'Conformance',
-      value1: '88% Compliant',
+      label1: 'Target Score',
+      value1: '88% Sample',
       label2: 'Goal 6 Status',
       value2: '85 Pts',
       label3: 'Climate buffer',
@@ -703,8 +703,8 @@ export const DATA_APPLETS: DataApplet[] = [
     category: 'Climate',
     categories: ['Climate'],
     description:
-      'Provides satellite-derived environmental intelligence using Sentinel, Landsat and hydrological indicators.',
-    capabilities: ['Sentinel-2', 'Landsat', 'MODIS', 'Hydrology', 'Fire Monitoring'],
+      'Activates sample satellite and hydrological overlay presets for catalog exploration (separate from the live Planetary Computer Sentinel-2 L2A layer).',
+    capabilities: ['Sample Sentinel-2', 'Sample Landsat', 'Sample MODIS', 'Hydrology Demo', 'Fire Demo'],
     iconName: 'Globe',
     layers: ['eo-drought', 'gee-gaborone-ndvi'],
     color: '#10b981',
@@ -715,7 +715,7 @@ export const DATA_APPLETS: DataApplet[] = [
     category: 'Trade',
     categories: ['Trade'],
     description:
-      'Tracks regional investment corridors, trade flows, strategic projects and carbon finance initiatives.',
+      'Displays sample regional investment corridors, trade flows, strategic projects and carbon finance scenario layers.',
     capabilities: ['Trade Corridors', 'Infrastructure Projects', 'Carbon Finance', 'Regional Economics'],
     iconName: 'TrendingUp',
     layers: ['investment-pipeline', 'cf-dash', 'carbon-credits'],
@@ -727,7 +727,7 @@ export const DATA_APPLETS: DataApplet[] = [
     category: 'Infrastructure',
     categories: ['Infrastructure'],
     description:
-      'Provides asset inventories, infrastructure relationships and digital twin monitoring environments.',
+      'Provides sample asset inventories, infrastructure corridor groupings, and digital twin scenario views.',
     capabilities: ['Roads', 'Utilities', 'Reservoirs', 'Assets', 'Risk Indicators'],
     iconName: 'Database',
     layers: ['infra-registry', 'road-networks', 'logistics-transit'],
@@ -739,7 +739,7 @@ export const DATA_APPLETS: DataApplet[] = [
     category: 'Simulation',
     categories: ['Simulation'],
     description:
-      'Run predictive scenarios and evaluate future risks across climate, water and infrastructure systems.',
+      'Explore predictive scenario overlays across sample climate, water and infrastructure hazard layers.',
     capabilities: ['Flood Models', 'Climate Risk', 'Water Balance', 'Asset Stress'],
     iconName: 'Terminal',
     layers: ['climate-early-warning', 'drought-risk', 'bif-scenarios'],
@@ -747,12 +747,12 @@ export const DATA_APPLETS: DataApplet[] = [
   },
   {
     id: 'reality-capture',
-    name: 'Reality Capture',
+    name: 'Reality Capture (Conceptual)',
     category: 'Reality Capture',
     categories: ['Reality Capture'],
     description:
-      'Integrate drone surveys, LiDAR scans and imagery-derived datasets into operational environments.',
-    capabilities: ['Drone Data', 'LiDAR', 'Terrain Models', 'Point Clouds'],
+      'Conceptual reality capture workspace (drone surveys and LiDAR feeds are not connected; toggles sample Gaborone sandbox overlays).',
+    capabilities: ['Drone Concept', 'LiDAR Concept', 'Ellipsoid View', 'Sample Overlays'],
     iconName: 'Camera',
     layers: ['gee-bbox', 'gee-gaborone-ndvi'],
     color: '#f59e0b',
@@ -763,7 +763,7 @@ export const DATA_APPLETS: DataApplet[] = [
     category: 'Decision Support',
     categories: ['Decision Support', 'Analytics'],
     description:
-      'Generate recommendations, alerts and operational insights to support proactive action.',
+      'Generate on-demand GeoAI recommendations, demo alerts and scenario insights to support planning reviews.',
     capabilities: ['Reports', 'Alerts', 'Recommendations', 'Analytics'],
     iconName: 'Brain',
     layers: ['exec-kpis', 'logistics-transit', 'ai-predictions'],
@@ -774,10 +774,10 @@ export const DATA_APPLETS: DataApplet[] = [
 export const CSV_DATASETS: CsvDataset[] = [
   {
     id: 'infra-registry',
-    name: 'SADC Asset Twin Registry',
+    name: 'SADC Asset Twin Registry (Sample)',
     filename: 'sadc_infrastructure_registry.csv',
     category: 'Infrastructure',
-    description: 'Master digital twin inventory of Botswana and SADC strategic infrastructure nodes.',
+    description: 'Sample demonstration digital twin inventory of Botswana and SADC strategic infrastructure nodes.',
     refLayerId: 'infra-registry',
     columns: ['Asset Identifier', 'Title Name', 'District', 'Health', 'CAPEX ($M)', 'Latitude Coord', 'Longitude Coord'],
     rows: SADC_ASSETS.slice(0, 8).map((a) => ({
@@ -792,10 +792,10 @@ export const CSV_DATASETS: CsvDataset[] = [
   },
   {
     id: 'exec-kpis',
-    name: 'Executive & SDG KPIs',
+    name: 'Executive & SDG KPIs (Sample)',
     filename: 'botswana_sdg_readiness.csv',
     category: 'Governance',
-    description: 'UN SDG 6/9/11/13 conformance telemetry and ESG readiness baselines.',
+    description: 'Sample UN SDG 6/9/11/13 scenario scores and illustrative ESG readiness baselines.',
     refLayerId: 'exec-kpis',
     columns: ['Metric Indicator', 'Geohash Reference Node', 'Score', 'Target', 'Status', 'Latitude Coord', 'Longitude Coord'],
     rows: [
@@ -810,11 +810,11 @@ export const CSV_DATASETS: CsvDataset[] = [
 export const GEOJSON_DATASETS: GeoJsonDataset[] = [
   {
     id: 'eo-drought',
-    name: 'MODIS Drought Stress Envelope',
+    name: 'MODIS Drought Stress Envelope (Sample)',
     filename: 'botswana_drought_index.geojson',
     filetype: 'geojson',
     category: 'Environment',
-    description: 'Multi-year rainfall deficit anomalies & dry-spell hazard polygons.',
+    description: 'Illustrative sample rainfall deficit anomaly & dry-spell hazard polygon preview.',
     refLayerId: 'eo-drought',
     features: [
       {
@@ -834,11 +834,11 @@ export const GEOJSON_DATASETS: GeoJsonDataset[] = [
   },
   {
     id: 'eo-ndvi',
-    name: 'Sentinel-2 NDVI Vegetation Health',
+    name: 'Sentinel-2 NDVI Vegetation Health (Sample)',
     filename: 's2_ndvi_canopy.geojson',
     filetype: 'geojson',
     category: 'Environment',
-    description: 'Multispectral chlorophyll reflection indicating crop and forest canopy stability.',
+    description: 'Static sample GeoJSON preview (separate from the live Planetary Computer Gaborone ADM2 NDVI tile layer).',
     refLayerId: 'eo-ndvi',
     features: [
       {
@@ -848,10 +848,10 @@ export const GEOJSON_DATASETS: GeoJsonDataset[] = [
         coordinates: '23.20° E, -19.50° S (Okavango Delta Buffer)',
         color: '#10b981 (Emerald Green)',
         properties: {
-          'Foliar Density Index': '0.64 Mean (Healthy Canopy)',
-          'Chlorophyll Absorption Rating': 'Premium Absorption Green',
-          'Multi-year Growth Trend': 'Stable Preservation Buffer',
-          'Last Sensor Scan Base': 'Sentinel-2 Cloud-Free Composite',
+          'Foliar Density Index': '0.64 Mean (Sample Canopy)',
+          'Chlorophyll Absorption Rating': 'Sample Absorption Green',
+          'Multi-year Growth Trend': 'Illustrative Preservation Buffer',
+          'Last Sensor Scan Base': 'Sample Sentinel-2 Composite (Demo)',
         },
       },
     ],
@@ -922,7 +922,7 @@ export const GEOJSON_DATASETS: GeoJsonDataset[] = [
 export const GUIDED_TOUR_STEPS: TourStep[] = [
   {
     title: 'SADC GeoClimate Blueprint Digital Twin',
-    text: 'Welcome to GCDTP! This interactive 3D platform demonstrates baseline climate stressors and resilience planning scenarios using sample datasets and live Open-Meteo weather.',
+    text: 'Welcome to GCDTP! This interactive 3D platform demonstrates baseline climate stressors and resilience planning scenarios using sample datasets, live Open-Meteo weather, and verified Gaborone Sentinel-2 L2A imagery.',
     targetId: 'gcdtp-logo',
     position: 'bottom',
   },
@@ -946,7 +946,7 @@ export const GUIDED_TOUR_STEPS: TourStep[] = [
   },
   {
     title: 'Interactive GeoAI Command Center',
-    text: 'Control temporal scenarios, toggle live Open-Meteo weather nodes, view the simulated Sentinel-5P pass, zoom to hot-spots, and inspect demo perimeter events.',
+    text: 'Control temporal scenarios, toggle live Open-Meteo weather nodes and polygon-clipped Sentinel-2 L2A (PC) imagery, view the simulated Sentinel-5P pass, and inspect demo perimeter events.',
     targetId: 'gis-map-canvas',
     position: 'left',
   },

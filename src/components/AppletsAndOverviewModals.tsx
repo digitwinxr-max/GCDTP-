@@ -110,7 +110,7 @@ export const DataAppletsHubModal: React.FC<DataAppletsHubModalProps> = ({
                     DATA APPLETS HUB
                   </h2>
                   <p className="text-slate-400 text-[8.5px] font-mono mt-1 tracking-widest">
-                    SADC STRATEGIC GEOAI PLUGINS, CSV TABLES &amp; GEOJSON CATALOG
+                    SAMPLE ANALYTICAL PRESETS, CSV TABLES &amp; GEOJSON PREVIEWS
                   </p>
                 </div>
               </div>
@@ -367,7 +367,7 @@ export const PlatformOverviewModal: React.FC<PlatformOverviewModalProps> = ({
     {
       id: 'reality',
       name: 'Reality Sources',
-      desc: 'Conceptual input layer: sample satellite/survey overlays paired with live Open-Meteo weather telemetry.',
+      desc: 'Live Open-Meteo point weather & Planetary Computer Sentinel-2 L2A (Gaborone ADM2), paired with sample/unconnected conceptual overlays.',
     },
     {
       id: 'engine',

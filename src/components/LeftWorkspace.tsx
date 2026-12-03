@@ -16,6 +16,7 @@ import {
   Map as MapIcon,
 } from 'lucide-react';
 import { CATALOG_TREE } from '../data/gcdtpData';
+import { requestRecommendation } from '../utils/recommendationsApi';
 import { CatalogNode } from '../types/gcdtp';
 
 interface LeftWorkspaceProps {
@@ -41,33 +42,33 @@ const PRESET_WORKSPACES = [
     id: 'strategic',
     title: '🌍 SEE NOW',
     name: 'Reality Capture Workspace',
-    desc: 'Integrates satellite imagery, drone surveys, LiDAR scans, field observations and telemetry streams to maintain a continuously updated operational picture.',
+    desc: 'Activates sample strategic KPI, ESG readiness, and investment pipeline layers (Gaborone Sentinel-2 L2A is available via the globe PC toggle; drone surveys and LiDAR streams are not connected).',
     layers: ['exec-kpis', 'readiness-scorecard', 'investment-pipeline'],
-    footer: 'Satellite imagery • Drone surveys • LiDAR • Telemetry • Field observations',
+    footer: 'Sample KPIs • ESG scorecards • Pipeline overlays (Drone/LiDAR conceptual)',
   },
   {
     id: 'infrastructure',
     title: '🧠 UNDERSTAND CHANGE',
     name: 'Infrastructure Intelligence Workspace',
-    desc: 'Transforms observations into structured infrastructure information models for roads, reservoirs, utilities, energy assets and environmental systems.',
+    desc: 'Activates sample digital twin inventories, transport corridors, and demo perimeter layers for roads, reservoirs, utilities, and energy assets.',
     layers: ['infra-registry', 'perimeter-security', 'logistics-transit', 'road-networks'],
-    footer: 'Asset inventories • Corridors • Utilities • Reservoirs • Risk indicators',
+    footer: 'Sample asset inventory • Corridors • Utilities • Demo perimeter',
   },
   {
     id: 'environment',
     title: '🔮 PREDICT NEXT',
     name: 'Simulation Workspace',
-    desc: 'Supports scenario analysis and future planning using environmental, operational and infrastructure conditions.',
+    desc: 'Activates sample climate hazard overlays, drought envelopes, and unconnected GEE Sandbox demos for scenario analysis and future planning.',
     layers: ['climate-early-warning', 'drought-risk', 'eo-drought', 'gee-bbox', 'gee-gaborone-ndvi'],
-    footer: 'Flood scenarios • Climate risks • Water balance • Asset stress • Predictive analytics',
+    footer: 'Sample flood/drought overlays • GEE Sandbox samples • Scenario stress',
   },
   {
     id: 'economy',
     title: '⚡ ACT FIRST',
     name: 'Decision Support Workspace',
-    desc: 'Provides recommendations, alerts and operational guidance for maintenance, resilience and investment planning.',
+    desc: 'Activates sample readiness scorecards, investment pipelines, and corridor layers alongside on-demand GeoAI advisory workflows.',
     layers: ['exec-kpis', 'readiness-scorecard', 'investment-pipeline', 'logistics-transit'],
-    footer: 'Alerts • Recommendations • Reports • Workflows • Strategic insights',
+    footer: 'Demo alerts • GeoAI briefs • Sample capital scenarios • Decision support',
   },
 ];
 
@@ -131,24 +132,15 @@ export const LeftWorkspace: React.FC<LeftWorkspaceProps> = ({
     const idx = messages.length;
     setMessages((prev) => [...prev, { q, a: '', isLoading: true }]);
     try {
-      const res = await fetch('/api/recommendations', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          stepId: 'COPILOT-PROMPT',
-          stepName: `Executive Operator request: ${q}`,
-          activeLayer: activeLayers.join(', '),
-          extraContext: { userQuery: q, selected_timeline_year: '2026' },
-        }),
+      const data = await requestRecommendation({
+        stepId: 'COPILOT-PROMPT',
+        stepName: `Executive Operator request: ${q}`,
+        activeLayer: activeLayers.join(', '),
+        extraContext: { userQuery: q, selected_timeline_year: '2026' },
       });
-      if (!res.ok) throw new Error('Failed to reach advisor endpoint.');
-      const data = await res.json();
-      const source: 'gemini' | 'fallback' = data.source === 'gemini' ? 'gemini' : 'fallback';
       setMessages((prev) =>
         prev.map((m, i) =>
-          i === idx
-            ? { q, a: data.report || 'No briefing compiled.', isLoading: false, source }
-            : m
+          i === idx ? { q, a: data.report, isLoading: false, source: data.source } : m
         )
       );
     } catch (err) {
@@ -284,7 +276,7 @@ export const LeftWorkspace: React.FC<LeftWorkspaceProps> = ({
                 INFRASTRUCTURE INTELLIGENCE WORKSPACES
               </span>
               <p className="text-slate-500 text-3xs leading-normal font-sans">
-                Select an operational workspace to automatically load and run target geospatial layers.
+                Select an operational workspace to load sample geospatial overlays on the 3D globe.
               </p>
             </div>
 
@@ -412,7 +404,7 @@ export const LeftWorkspace: React.FC<LeftWorkspaceProps> = ({
               <span>GCDTP ANALYTICS ASSISTANT</span>
             </div>
             <p className="text-slate-400 text-[10.5px] leading-relaxed mt-1.5 font-sans">
-              Query the GeoAI advisor over sample Botswana infrastructure layers, scenario overlays, and Open-Meteo context.
+              Query the GeoAI advisor over sample Botswana infrastructure layers, scenario overlays, Open-Meteo telemetry, and verified Gaborone S2-L2A context.
             </p>
           </div>
 
