@@ -4,12 +4,14 @@ import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import { GoogleGenAI } from '@google/genai';
 import { AOI_REGISTRY, getFirstVerifiedAoi } from './src/data/aoiRegistry';
+import {
+  clampToApprovedBoundedOsmBbox,
+  queryOverpassWithFailover,
+} from './src/utils/osmContextService';
 import type {
   AoiBoundaryRecord,
   GaboroneNotwaneHydroStatus,
   OsmContextResponse,
-  OsmPointFeature,
-  OsmRoadFeature,
   Sentinel2SceneMetadata,
   StacSearchStatus,
   WofsAoiId,
@@ -27,65 +29,9 @@ const DEA_STAC_SEARCH_URL = 'https://explorer.digitalearth.africa/stac/search';
 const DEA_OWS_URL = 'https://ows.digitalearth.africa/';
 const STALE_SCENE_AGE_DAYS = 30;
 
-const OVERPASS_ENDPOINTS = [
-  'https://overpass.openstreetmap.fr/api/interpreter',
-  'https://overpass-api.de/api/interpreter',
-];
-const MAX_OSM_SPAN_DEG = 0.06; // ~6.7 km max local window per side (~41 km2 max)
 const OSM_CACHE_TTL_MS = 15 * 60 * 1000;
 const OSM_CACHE_MAX_ENTRIES = 30;
-const OSM_ROAD_LIMIT = 80;
-const OSM_BUILDING_LIMIT = 100;
-const OSM_FACILITY_LIMIT = 40;
-
 const osmContextCache = new Map<string, { expiresAt: number; payload: OsmContextResponse }>();
-
-function clampToBoundedLocalBbox(rawBbox?: number[]): {
-  bbox: [number, number, number, number];
-  clamped: boolean;
-  areaKm2: number;
-} {
-  const defaultBbox: [number, number, number, number] = [25.88, -24.74, 25.94, -24.68];
-  let [west, south, east, north] =
-    Array.isArray(rawBbox) &&
-    rawBbox.length === 4 &&
-    rawBbox.every((n) => typeof n === 'number' && Number.isFinite(n))
-      ? (rawBbox as [number, number, number, number])
-      : defaultBbox;
-
-  if (west >= east || south >= north) {
-    [west, south, east, north] = defaultBbox;
-  }
-
-  let clamped = false;
-  const lonSpan = east - west;
-  const latSpan = north - south;
-  if (lonSpan > MAX_OSM_SPAN_DEG) {
-    const midLon = (west + east) / 2;
-    west = midLon - MAX_OSM_SPAN_DEG / 2;
-    east = midLon + MAX_OSM_SPAN_DEG / 2;
-    clamped = true;
-  }
-  if (latSpan > MAX_OSM_SPAN_DEG) {
-    const midLat = (south + north) / 2;
-    south = midLat - MAX_OSM_SPAN_DEG / 2;
-    north = midLat + MAX_OSM_SPAN_DEG / 2;
-    clamped = true;
-  }
-
-  const rounded: [number, number, number, number] = [
-    Number(west.toFixed(4)),
-    Number(south.toFixed(4)),
-    Number(east.toFixed(4)),
-    Number(north.toFixed(4)),
-  ];
-  const midLatRad = (((rounded[1] + rounded[3]) / 2) * Math.PI) / 180;
-  const widthKm = (rounded[2] - rounded[0]) * 111.32 * Math.cos(midLatRad);
-  const heightKm = (rounded[3] - rounded[1]) * 110.57;
-  const areaKm2 = Number(Math.max(0.01, widthKm * heightKm).toFixed(1));
-
-  return { bbox: rounded, clamped, areaKm2 };
-}
 
 let cachedWofsOwsTimes: { times: Set<string>; latestDate: string | null; fetchedAt: number } | null =
   null;
@@ -628,9 +574,31 @@ async function startServer() {
   });
 
   app.post('/api/osm/context', async (req, res) => {
-    const rawBbox = (req.body as { bbox?: number[] } | undefined)?.bbox;
-    const { bbox, clamped, areaKm2 } = clampToBoundedLocalBbox(rawBbox);
-    const [west, south, east, north] = bbox;
+    const rawBbox = (req.body as { bbox?: unknown } | undefined)?.bbox;
+    const validation = clampToApprovedBoundedOsmBbox(rawBbox);
+
+    if (validation.rejected) {
+      return res.status(400).json({
+        status: 'error',
+        message: validation.rejectReason,
+        retrievedAt: new Date().toISOString(),
+        cached: false,
+        queriedBbox: validation.bbox,
+        queriedAreaKm2: 0,
+        clampedToLocalWindow: false,
+        clampedToApprovedArea: false,
+        truncated: false,
+        attribution: '© OpenStreetMap contributors',
+        licenseName: 'ODbL',
+        licenseUrl: 'https://www.openstreetmap.org/copyright',
+        counts: { roads: 0, buildings: 0, facilities: 0 },
+        roads: [],
+        buildings: [],
+        facilities: [],
+      } satisfies OsmContextResponse);
+    }
+
+    const { bbox, clampedToLocalWindow, clampedToApprovedArea, areaKm2 } = validation;
     const cacheKey = bbox.map((n) => n.toFixed(3)).join(',');
 
     const cached = osmContextCache.get(cacheKey);
@@ -638,190 +606,27 @@ async function startServer() {
       return res.json({
         ...cached.payload,
         cached: true,
+        clampedToLocalWindow,
+        clampedToApprovedArea,
       } satisfies OsmContextResponse);
     }
 
-    const query = `[out:json][timeout:14];(way["highway"~"^(motorway|trunk|primary|secondary|tertiary|residential|unclassified)$"](${south},${west},${north},${east}););out geom ${OSM_ROAD_LIMIT};(way["building"](${south},${west},${north},${east}););out center ${OSM_BUILDING_LIMIT};(nw["amenity"~"^(hospital|clinic|school|college|university|fire_station|police|community_centre|townhall)$"](${south},${west},${north},${east});nw["man_made"~"^(water_works|reservoir_covered|pumping_station|water_tower|dam|wastewater_plant)$"](${south},${west},${north},${east});nw["waterway"="dam"](${south},${west},${north},${east});nw["power"~"^(substation|plant)$"](${south},${west},${north},${east}););out center ${OSM_FACILITY_LIMIT};`;
+    const { httpStatus, payload } = await queryOverpassWithFailover({
+      bbox,
+      areaKm2,
+      clampedToLocalWindow,
+      clampedToApprovedArea,
+    });
 
-    let lastStatusCode = 502;
-    let lastErrorType: 'throttled' | 'timeout' | 'error' = 'error';
-    let lastErrorMessage = 'OpenStreetMap Overpass query failed.';
-
-    for (const endpoint of OVERPASS_ENDPOINTS) {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 15000);
-      try {
-        const ovRes = await fetch(endpoint, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/x-www-form-urlencoded',
-            Accept: 'application/json',
-            'User-Agent': 'GCDTP-SpatialContext/1.0 (hydrology-context)',
-          },
-          signal: controller.signal,
-          body: `data=${encodeURIComponent(query)}`,
-        });
-        clearTimeout(timeoutId);
-
-        if (ovRes.status === 429) {
-          lastStatusCode = 429;
-          lastErrorType = 'throttled';
-          lastErrorMessage = 'Overpass API rate limited (HTTP 429). Please retry shortly.';
-          continue;
-        }
-        if (ovRes.status === 504 || ovRes.status === 502) {
-          lastStatusCode = ovRes.status;
-          lastErrorType = 'timeout';
-          lastErrorMessage = `Overpass API capacity/timeout (HTTP ${ovRes.status}).`;
-          continue;
-        }
-        if (!ovRes.ok) {
-          lastStatusCode = 502;
-          lastErrorType = 'error';
-          lastErrorMessage = `Overpass API returned HTTP ${ovRes.status}.`;
-          continue;
-        }
-
-        const rawText = await ovRes.text();
-        if (!rawText.trim().startsWith('{')) {
-          lastStatusCode = 502;
-          lastErrorType = 'error';
-          lastErrorMessage = 'Overpass mirror returned non-JSON error payload.';
-          continue;
-        }
-
-        const parsed = JSON.parse(rawText) as {
-          elements?: Array<{
-            id: number;
-            type: 'node' | 'way' | 'relation';
-            lat?: number;
-            lon?: number;
-            center?: { lat: number; lon: number };
-            geometry?: Array<{ lat: number; lon: number }>;
-            tags?: Record<string, string>;
-          }>;
-        };
-
-        const elements = Array.isArray(parsed.elements) ? parsed.elements : [];
-        const roads: OsmRoadFeature[] = [];
-        const buildings: OsmPointFeature[] = [];
-        const facilities: OsmPointFeature[] = [];
-
-        for (const el of elements) {
-          const tags = el.tags || {};
-          if (tags.highway && Array.isArray(el.geometry) && el.geometry.length >= 2) {
-            if (roads.length < OSM_ROAD_LIMIT) {
-              roads.push({
-                id: el.id,
-                highway: tags.highway,
-                name: tags.name,
-                coordinates: el.geometry.map((pt) => [
-                  Number(pt.lon.toFixed(6)),
-                  Number(pt.lat.toFixed(6)),
-                ]),
-              });
-            }
-          } else if (tags.building) {
-            const lon = el.lon ?? el.center?.lon;
-            const lat = el.lat ?? el.center?.lat;
-            if (typeof lon === 'number' && typeof lat === 'number' && buildings.length < OSM_BUILDING_LIMIT) {
-              buildings.push({
-                id: el.id,
-                kind: 'building',
-                category: tags.building,
-                name: tags.name,
-                lon: Number(lon.toFixed(6)),
-                lat: Number(lat.toFixed(6)),
-              });
-            }
-          } else {
-            const lon = el.lon ?? el.center?.lon;
-            const lat = el.lat ?? el.center?.lat;
-            const cat =
-              tags.man_made || tags.waterway || tags.power || tags.amenity || 'facility';
-            if (typeof lon === 'number' && typeof lat === 'number' && facilities.length < OSM_FACILITY_LIMIT) {
-              facilities.push({
-                id: el.id,
-                kind: 'facility',
-                category: cat,
-                name: tags.name,
-                lon: Number(lon.toFixed(6)),
-                lat: Number(lat.toFixed(6)),
-              });
-            }
-          }
-        }
-
-        const total = roads.length + buildings.length + facilities.length;
-        const truncated =
-          roads.length >= OSM_ROAD_LIMIT ||
-          buildings.length >= OSM_BUILDING_LIMIT ||
-          facilities.length >= OSM_FACILITY_LIMIT;
-
-        const payload: OsmContextResponse = {
-          status: total === 0 ? 'empty' : 'ok',
-          message:
-            total === 0
-              ? `No mapped OSM roads, buildings, or facilities returned in this ${areaKm2} km² local window.`
-              : `Loaded bounded local OSM context (${areaKm2} km² window${
-                  truncated ? ', capped at query limits' : ''
-                }). Map context only.`,
-          retrievedAt: new Date().toISOString(),
-          cached: false,
-          queriedBbox: bbox,
-          queriedAreaKm2: areaKm2,
-          clampedToLocalWindow: clamped,
-          truncated,
-          attribution: '© OpenStreetMap contributors',
-          licenseName: 'ODbL',
-          licenseUrl: 'https://www.openstreetmap.org/copyright',
-          counts: {
-            roads: roads.length,
-            buildings: buildings.length,
-            facilities: facilities.length,
-          },
-          roads,
-          buildings,
-          facilities,
-        };
-
-        if (osmContextCache.size >= OSM_CACHE_MAX_ENTRIES) {
-          const oldestKey = osmContextCache.keys().next().value;
-          if (oldestKey) osmContextCache.delete(oldestKey);
-        }
-        osmContextCache.set(cacheKey, { expiresAt: Date.now() + OSM_CACHE_TTL_MS, payload });
-
-        return res.json(payload);
-      } catch (err) {
-        clearTimeout(timeoutId);
-        const isAbort = err instanceof Error && err.name === 'AbortError';
-        lastStatusCode = 504;
-        lastErrorType = isAbort ? 'timeout' : 'error';
-        lastErrorMessage = isAbort
-          ? 'Overpass request timed out after 15s.'
-          : err instanceof Error
-          ? `Overpass network error: ${err.message}`
-          : 'Overpass network error.';
+    if (httpStatus === 200 && (payload.status === 'ok' || payload.status === 'empty')) {
+      if (osmContextCache.size >= OSM_CACHE_MAX_ENTRIES) {
+        const oldestKey = osmContextCache.keys().next().value;
+        if (oldestKey) osmContextCache.delete(oldestKey);
       }
+      osmContextCache.set(cacheKey, { expiresAt: Date.now() + OSM_CACHE_TTL_MS, payload });
     }
 
-    return res.status(lastStatusCode).json({
-      status: lastErrorType,
-      message: lastErrorMessage,
-      retrievedAt: new Date().toISOString(),
-      cached: false,
-      queriedBbox: bbox,
-      queriedAreaKm2: areaKm2,
-      clampedToLocalWindow: clamped,
-      truncated: false,
-      attribution: '© OpenStreetMap contributors',
-      licenseName: 'ODbL',
-      licenseUrl: 'https://www.openstreetmap.org/copyright',
-      counts: { roads: 0, buildings: 0, facilities: 0 },
-      roads: [],
-      buildings: [],
-      facilities: [],
-    } satisfies OsmContextResponse);
+    return res.status(httpStatus).json(payload);
   });
 
   app.post('/api/recommendations', async (req, res) => {

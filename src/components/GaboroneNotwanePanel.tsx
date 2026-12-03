@@ -381,8 +381,34 @@ export const GaboroneNotwanePanel: React.FC<GaboroneNotwanePanelProps> = ({
             <Building2 className="w-3 h-3 text-amber-400" />
             <span>C. Local OSM Context (On-Demand)</span>
           </span>
-          <span className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-amber-300 text-[7px] uppercase font-bold">
-            Context Only
+          <span
+            className={`px-1.5 py-0.5 rounded text-[7px] uppercase font-bold ${
+              osmStatus === 'throttled' || osmStatus === 'timeout' || osmStatus === 'error'
+                ? 'bg-rose-950/60 border border-rose-500/40 text-rose-300'
+                : osmStatus === 'empty'
+                ? 'bg-slate-800 border border-slate-700 text-slate-300'
+                : osmStatus === 'ok' && osmData?.cached
+                ? 'bg-sky-500/15 border border-sky-500/35 text-sky-300'
+                : osmStatus === 'ok'
+                ? 'bg-emerald-500/15 border border-emerald-500/35 text-emerald-300'
+                : 'bg-amber-500/15 border border-amber-500/35 text-amber-300'
+            }`}
+          >
+            {osmStatus === 'loading'
+              ? 'Querying'
+              : osmStatus === 'throttled'
+              ? 'Rate Limited (429)'
+              : osmStatus === 'timeout'
+              ? 'Timed Out'
+              : osmStatus === 'error'
+              ? 'Unavailable'
+              : osmStatus === 'empty'
+              ? 'Empty (0)'
+              : osmStatus === 'ok' && osmData?.cached
+              ? 'Cached · Context'
+              : osmStatus === 'ok'
+              ? 'Context Loaded'
+              : 'Context Only'}
           </span>
         </div>
 
@@ -397,7 +423,7 @@ export const GaboroneNotwanePanel: React.FC<GaboroneNotwanePanelProps> = ({
             <span>
               {osmStatus === 'loading'
                 ? 'Querying Bounded View...'
-                : showOsmContext && osmData
+                : showOsmContext && osmData?.status === 'ok'
                 ? 'Refresh Local OSM View'
                 : 'Query Local OSM Context'}
             </span>
@@ -414,14 +440,31 @@ export const GaboroneNotwanePanel: React.FC<GaboroneNotwanePanelProps> = ({
         </div>
 
         <div className="text-[7.5px] text-slate-400 leading-snug">
-          Queries only a bounded local window (&le;72 km², capped at 80 roads / 100 buildings / 40
-          facilities) on demand — never the full 5,197 km² catchment.
+          Queries a bounded local window (&le;41 km², capped at 80 roads / 100 building center
+          points / 40 facilities) inside the approved Gaborone–Notwane area — never the full 5,197
+          km² catchment. Buildings are shown at mapped center points, not surveyed footprints.
         </div>
 
         {(osmStatus === 'throttled' || osmStatus === 'timeout' || osmStatus === 'error') && (
-          <div className="p-1.5 rounded bg-rose-950/40 border border-rose-500/40 text-rose-200 text-[8px] flex items-start gap-1">
-            <AlertTriangle className="w-3 h-3 shrink-0 mt-0.5" />
-            <span>{osmMessage}</span>
+          <div className="p-1.5 rounded bg-rose-950/40 border border-rose-500/40 text-rose-200 text-[8px] space-y-1">
+            <div className="flex items-start gap-1">
+              <AlertTriangle className="w-3 h-3 shrink-0 mt-0.5" />
+              <span>{osmMessage}</span>
+            </div>
+            {osmData?.retrievedAt && (
+              <div className="text-[7px] text-rose-200/80 pl-4">
+                Attempted:{' '}
+                {new Date(osmData.retrievedAt).toISOString().replace('T', ' ').slice(0, 16)} UTC ·{' '}
+                <a
+                  href={osmData.licenseUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="underline text-rose-100"
+                >
+                  {osmData.attribution} ({osmData.licenseName})
+                </a>
+              </div>
+            )}
           </div>
         )}
 
@@ -445,6 +488,15 @@ export const GaboroneNotwanePanel: React.FC<GaboroneNotwanePanelProps> = ({
                 {new Date(osmData.retrievedAt).toISOString().replace('T', ' ').slice(0, 16)} UTC
               </span>
             </div>
+            {osmData.endpointHost && (
+              <div className="flex items-center justify-between">
+                <span className="text-slate-400">Overpass Host:</span>
+                <span className="text-slate-300">
+                  {osmData.endpointHost}
+                  {osmData.failoverUsed ? ' (failover)' : ''}
+                </span>
+              </div>
+            )}
             <div className="grid grid-cols-3 gap-1 pt-1 border-t border-white/5 text-center">
               <div className="bg-slate-900 rounded p-1">
                 <div className="text-amber-300 font-bold">{osmData.counts.roads}</div>
@@ -452,17 +504,23 @@ export const GaboroneNotwanePanel: React.FC<GaboroneNotwanePanelProps> = ({
               </div>
               <div className="bg-slate-900 rounded p-1">
                 <div className="text-slate-200 font-bold">{osmData.counts.buildings}</div>
-                <div className="text-[7px] text-slate-400">Bldgs (ctx)</div>
+                <div className="text-[7px] text-slate-400">Bldg centers (ctx)</div>
               </div>
               <div className="bg-slate-900 rounded p-1">
                 <div className="text-emerald-300 font-bold">{osmData.counts.facilities}</div>
                 <div className="text-[7px] text-slate-400">Facilities (ctx)</div>
               </div>
             </div>
+            {osmData.clampedToApprovedArea && (
+              <div className="text-[7.5px] text-sky-300/90 leading-snug">
+                Requested window extended outside the approved Gaborone–Notwane bounds and was
+                clamped inside the corridor.
+              </div>
+            )}
             {osmData.clampedToLocalWindow && (
               <div className="text-[7.5px] text-sky-300/90 leading-snug">
-                View zoomed out — clamped automatically to a bounded local window centered on the
-                visible area.
+                View zoomed out — clamped automatically to a &le;41 km² local window inside
+                Gaborone–Notwane.
               </div>
             )}
             {osmData.truncated && (
@@ -472,8 +530,8 @@ export const GaboroneNotwanePanel: React.FC<GaboroneNotwanePanelProps> = ({
               </div>
             )}
             <div className="text-[7px] text-slate-400 pt-0.5 border-t border-white/5 leading-snug">
-              Map context only — not affected roads, buildings, or people. Feature completeness
-              varies.{' '}
+              Map context only — buildings are shown at mapped center points, not surveyed
+              footprints; not affected roads, buildings, or people. Feature completeness varies.{' '}
               <a
                 href={osmData.licenseUrl}
                 target="_blank"

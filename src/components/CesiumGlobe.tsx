@@ -938,7 +938,9 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = ({
       osmData.buildings.forEach((bldg) => {
         viewer.entities.add({
           id: `osm-bldg-${bldg.id}`,
-          name: bldg.name ? `OSM Building: ${bldg.name}` : `OSM Building (${bldg.category})`,
+          name: bldg.name
+            ? `OSM Building Center: ${bldg.name}`
+            : `OSM Building Center (${bldg.category})`,
           position: Cesium.Cartesian3.fromDegrees(bldg.lon, bldg.lat, 0),
           point: {
             pixelSize: 4,

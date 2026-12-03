@@ -286,6 +286,9 @@ export interface OsmContextResponse {
   queriedBbox: [number, number, number, number];
   queriedAreaKm2: number;
   clampedToLocalWindow: boolean;
+  clampedToApprovedArea?: boolean;
+  endpointHost?: string;
+  failoverUsed?: boolean;
   truncated: boolean;
   attribution: string;
   licenseName: string;

@@ -93,19 +93,19 @@ export function useGaboroneNotwaneHydro(onActivateView?: () => void) {
 
       if (res.status === 429 || data.status === 'throttled') {
         setOsmStatus('throttled');
-        setOsmData(null);
+        setOsmData(data);
         setOsmMessage(data.message);
         return;
       }
       if (res.status === 504 || res.status === 502 || data.status === 'timeout') {
         setOsmStatus('timeout');
-        setOsmData(null);
+        setOsmData(data);
         setOsmMessage(data.message);
         return;
       }
       if (!res.ok || data.status === 'error') {
         setOsmStatus('error');
-        setOsmData(null);
+        setOsmData(data);
         setOsmMessage(data.message || `OSM query failed (HTTP ${res.status}).`);
         return;
       }
