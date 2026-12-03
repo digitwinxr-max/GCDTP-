@@ -372,8 +372,10 @@ export const LeftWorkspace: React.FC<LeftWorkspaceProps> = ({
                 <span className="text-slate-400 font-bold uppercase tracking-wider text-[8.5px]">
                   EO Imagery
                 </span>
-                <span className="text-slate-200">Sentinel / MODIS / LST</span>
-                <span className="text-[8.5px] text-amber-400 font-semibold">Sample Only (Not Connected)</span>
+                <span className="text-slate-200">Planetary Computer + Demo</span>
+                <span className="text-[8.5px] text-cyan-400 font-semibold">
+                  S2-L2A (Gaborone ADM2) · Catalog Samples
+                </span>
               </div>
               <div className="flex flex-col gap-0.5 pl-1.5">
                 <span className="text-slate-400 font-bold uppercase tracking-wider text-[8.5px]">

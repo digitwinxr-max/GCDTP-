@@ -124,3 +124,44 @@ export interface TourStep {
   targetId: string;
   position: 'top' | 'bottom' | 'left' | 'right';
 }
+
+export type GeoJsonPolygonGeometry =
+  | { type: 'Polygon'; coordinates: number[][][] }
+  | { type: 'MultiPolygon'; coordinates: number[][][][] };
+
+export interface AoiBoundaryRecord {
+  id: string;
+  name: string;
+  placeType: string;
+  source: string;
+  attribution: string;
+  sourceUrl: string;
+  license: string;
+  verificationStatus: 'verified' | 'unconfigured';
+  verificationNotes: string;
+  neededBoundarySource?: string;
+  bbox?: [number, number, number, number]; // [west, south, east, north]
+  geometry: GeoJsonPolygonGeometry | null;
+}
+
+export type Sentinel2Mode = 'visual' | 'ndvi';
+
+export type StacSearchStatus =
+  | 'idle'
+  | 'loading'
+  | 'ok'
+  | 'stale'
+  | 'no-scene'
+  | 'throttled'
+  | 'network-error';
+
+export interface Sentinel2SceneMetadata {
+  id: string;
+  collection: string;
+  datetime: string;
+  cloudCover: number;
+  bbox: [number, number, number, number];
+  aoiCoverageRatio?: number;
+  stale: boolean;
+  ageDays: number;
+}
