@@ -1,7 +1,9 @@
 import React from 'react';
 import {
   AlertTriangle,
+  Building2,
   Droplets,
+  ExternalLink,
   MapPin,
   RefreshCw,
   Waves,
@@ -13,7 +15,12 @@ import {
   NOTWANE_RIVER_METADATA,
   WOFS_OBSERVATIONS_LEGEND,
 } from '../data/gaboroneNotwaneHydro';
-import { GaboroneNotwaneHydroStatus } from '../types/gcdtp';
+import {
+  GaboroneNotwaneHydroStatus,
+  OsmContextResponse,
+  OsmContextStatus,
+  WofsAoiId,
+} from '../types/gcdtp';
 
 interface PointWeatherSummary {
   temperature_2m: number;
@@ -26,6 +33,8 @@ interface GaboroneNotwanePanelProps {
   onToggleHistoricalWaterExtent: () => void;
   showNotwaneRiverAndCatchment: boolean;
   onToggleNotwaneRiverAndCatchment: () => void;
+  wofsAoiId: WofsAoiId;
+  onSelectWofsAoi: (aoiId: WofsAoiId) => void;
   showWofsObservedWater: boolean;
   onToggleWofsObservedWater: () => void;
   wofsTileWarning: string | null;
@@ -37,7 +46,14 @@ interface GaboroneNotwanePanelProps {
   onRefresh: () => void;
   onZoomDam: () => void;
   onZoomCatchment: () => void;
+  onZoomWofsAoi: (aoiId: WofsAoiId) => void;
   onInspectInSentinel2: (aoiId: string) => void;
+  showOsmContext: boolean;
+  osmStatus: OsmContextStatus;
+  osmData: OsmContextResponse | null;
+  osmMessage: string | null;
+  onFetchOsmContext: () => void;
+  onClearOsmContext: () => void;
   onClose: () => void;
 }
 
@@ -46,6 +62,8 @@ export const GaboroneNotwanePanel: React.FC<GaboroneNotwanePanelProps> = ({
   onToggleHistoricalWaterExtent,
   showNotwaneRiverAndCatchment,
   onToggleNotwaneRiverAndCatchment,
+  wofsAoiId,
+  onSelectWofsAoi,
   showWofsObservedWater,
   onToggleWofsObservedWater,
   wofsTileWarning,
@@ -57,7 +75,14 @@ export const GaboroneNotwanePanel: React.FC<GaboroneNotwanePanelProps> = ({
   onRefresh,
   onZoomDam,
   onZoomCatchment,
+  onZoomWofsAoi,
   onInspectInSentinel2,
+  showOsmContext,
+  osmStatus,
+  osmData,
+  osmMessage,
+  onFetchOsmContext,
+  onClearOsmContext,
   onClose,
 }) => {
   const wofs = hydroStatus?.wofs;
@@ -99,7 +124,7 @@ export const GaboroneNotwanePanel: React.FC<GaboroneNotwanePanelProps> = ({
         </div>
       </div>
 
-      {/* Camera Zoom & S2 AOI Shortcuts */}
+      {/* Camera Zoom Shortcuts */}
       <div className="grid grid-cols-2 gap-1.5 text-[8px]">
         <button
           type="button"
@@ -125,7 +150,6 @@ export const GaboroneNotwanePanel: React.FC<GaboroneNotwanePanelProps> = ({
           A. Mapped Hydrological Features
         </div>
 
-        {/* DE Africa Historical Water Extent */}
         <div className="space-y-1">
           <div className="flex items-center justify-between gap-2">
             <label className="flex items-center gap-1.5 cursor-pointer text-slate-100 font-bold">
@@ -143,15 +167,18 @@ export const GaboroneNotwanePanel: React.FC<GaboroneNotwanePanelProps> = ({
           </div>
           <div className="text-[8px] text-slate-400 leading-snug pl-5 space-y-0.5">
             <div>
-              Source: <span className="text-slate-200">{DE_AFRICA_GABORONE_DAM_WATERBODY.attribution}</span>
+              Source:{' '}
+              <span className="text-slate-200">{DE_AFRICA_GABORONE_DAM_WATERBODY.attribution}</span>
             </div>
             <div>
-              UID: <span className="text-cyan-200">{DE_AFRICA_GABORONE_DAM_WATERBODY.uid}</span> · wb_id:{' '}
-              <span className="text-cyan-200">{DE_AFRICA_GABORONE_DAM_WATERBODY.wbId}</span> · Extent:{' '}
+              UID: <span className="text-cyan-200">{DE_AFRICA_GABORONE_DAM_WATERBODY.uid}</span> ·
+              wb_id: <span className="text-cyan-200">{DE_AFRICA_GABORONE_DAM_WATERBODY.wbId}</span>{' '}
+              · Extent:{' '}
               <span className="text-slate-200">~{DE_AFRICA_GABORONE_DAM_WATERBODY.areaKm2} km²</span>
             </div>
             <div className="text-amber-300/90 text-[7.5px]">
-              Historical waterbody outline only — not current water area, dam capacity, official WUC shoreline, or flood extent.
+              Historical waterbody outline only — not current water area, dam capacity, official WUC
+              shoreline, or flood extent.
             </div>
             <button
               type="button"
@@ -163,7 +190,6 @@ export const GaboroneNotwanePanel: React.FC<GaboroneNotwanePanelProps> = ({
           </div>
         </div>
 
-        {/* HydroRIVERS + HydroBASINS */}
         <div className="space-y-1 pt-1.5 border-t border-white/5">
           <div className="flex items-center justify-between gap-2">
             <label className="flex items-center gap-1.5 cursor-pointer text-slate-100 font-bold">
@@ -181,10 +207,16 @@ export const GaboroneNotwanePanel: React.FC<GaboroneNotwanePanelProps> = ({
           </div>
           <div className="text-[8px] text-slate-400 leading-snug pl-5 space-y-0.5">
             <div>
-              River: <span className="text-slate-200">HydroRIVERS MAIN_RIV {NOTWANE_RIVER_METADATA.mainRiv}</span> ({NOTWANE_RIVER_METADATA.reachCount} reaches, {NOTWANE_RIVER_METADATA.totalLengthKm} km)
+              River:{' '}
+              <span className="text-slate-200">
+                HydroRIVERS MAIN_RIV {NOTWANE_RIVER_METADATA.mainRiv}
+              </span>{' '}
+              ({NOTWANE_RIVER_METADATA.reachCount} reaches, {NOTWANE_RIVER_METADATA.totalLengthKm}{' '}
+              km)
             </div>
             <div>
-              Catchment: <span className="text-slate-200">HydroBASINS L7</span> (HYBAS_ID 1071580810, 1071585930, 1071585980 · {NOTWANE_CATCHMENT_METADATA.totalAreaKm2} km²)
+              Catchment: <span className="text-slate-200">HydroBASINS L7</span> (HYBAS_ID 1071580810,
+              1071585930, 1071585980 · {NOTWANE_CATCHMENT_METADATA.totalAreaKm2} km²)
             </div>
             <div>Attribution: {NOTWANE_CATCHMENT_METADATA.attribution}</div>
             <button
@@ -203,11 +235,47 @@ export const GaboroneNotwanePanel: React.FC<GaboroneNotwanePanelProps> = ({
         <div className="flex items-center justify-between gap-2 border-b border-white/5 pb-1">
           <span className="text-[8px] font-bold uppercase text-blue-300 tracking-wider flex items-center gap-1">
             <Droplets className="w-3 h-3 text-blue-400" />
-            <span>B. Observed Surface Water (WOfS)</span>
+            <span>B. Observed Surface Water</span>
           </span>
           <span className="px-1.5 py-0.5 rounded bg-blue-500/15 border border-blue-500/35 text-blue-300 text-[7px] uppercase font-bold">
-            Live OWS
+            DE Africa WOfS
           </span>
+        </div>
+
+        <div className="space-y-1 text-[8px]">
+          <label
+            htmlFor="wofs-aoi-select"
+            className="text-slate-400 uppercase font-bold block text-[7.5px]"
+          >
+            Observed Surface Water Clipping AOI
+          </label>
+          <div className="flex items-center gap-1">
+            <select
+              id="wofs-aoi-select"
+              value={wofsAoiId}
+              onChange={(e) => {
+                const next = e.target.value as WofsAoiId;
+                onSelectWofsAoi(next);
+                onZoomWofsAoi(next);
+              }}
+              className="flex-1 bg-slate-950 border border-slate-700 rounded px-1.5 py-1 text-[8px] text-slate-100 focus:outline-none focus:border-blue-400 cursor-pointer"
+            >
+              <option value="dea-wb-ked7m5wwuf">
+                Gaborone Dam — Historical Extent (~18.43 km²)
+              </option>
+              <option value="hydrosheds-notwane-catchment">
+                Notwane Upstream Catchment (HydroBASINS L7 · 5,197.3 km²)
+              </option>
+            </select>
+            <button
+              type="button"
+              onClick={() => onZoomWofsAoi(wofsAoiId)}
+              className="px-1.5 py-1 rounded bg-slate-950 border border-slate-700 text-slate-300 hover:text-white cursor-pointer"
+              title="Zoom to selected WOfS AOI"
+            >
+              <MapPin className="w-2.5 h-2.5" />
+            </button>
+          </div>
         </div>
 
         <label className="flex items-center gap-1.5 cursor-pointer text-slate-100 font-bold">
@@ -218,12 +286,12 @@ export const GaboroneNotwanePanel: React.FC<GaboroneNotwanePanelProps> = ({
             disabled={!renderableWofs}
             className="accent-blue-400 cursor-pointer disabled:opacity-50"
           />
-          <span>Show WOfS wofs_ls over Dam AOI</span>
+          <span>Show Observed surface water (polygon-clipped)</span>
         </label>
 
         {hydroLoading && (
           <div className="text-[8px] text-sky-300">
-            Querying DE Africa STAC &amp; OWS WMS for latest wofs_ls pass...
+            Querying DE Africa STAC &amp; OWS WMS for wofs_ls...
           </div>
         )}
 
@@ -240,7 +308,11 @@ export const GaboroneNotwanePanel: React.FC<GaboroneNotwanePanelProps> = ({
             {renderableWofs && (
               <div className="bg-slate-950/70 border border-slate-800 rounded p-1.5 space-y-0.5">
                 <div className="flex justify-between">
-                  <span className="text-slate-400">WMS Observation Date:</span>
+                  <span className="text-slate-400">Source:</span>
+                  <span className="text-slate-200">DE Africa {renderableWofs.collection}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-400">Observation Date:</span>
                   <span className="text-blue-200 font-bold">{renderableWofs.date}</span>
                 </div>
                 <div className="flex justify-between">
@@ -249,10 +321,20 @@ export const GaboroneNotwanePanel: React.FC<GaboroneNotwanePanelProps> = ({
                     {renderableWofs.platform} · {renderableWofs.cloudCover}%
                   </span>
                 </div>
+                {typeof renderableWofs.aoiCoveragePct === 'number' && (
+                  <div className="flex justify-between">
+                    <span className="text-slate-400">Scene BBox Overlap:</span>
+                    <span>{renderableWofs.aoiCoveragePct}%</span>
+                  </div>
+                )}
                 <div className="text-slate-400 break-all">
-                  Scene: <span className="text-slate-200">{renderableWofs.title}</span>
+                  Scene ID: <span className="text-slate-200">{renderableWofs.title}</span>{' '}
+                  <span className="text-slate-500">({renderableWofs.id})</span>
                 </div>
               </div>
+            )}
+            {wofs.coverageNote && (
+              <div className="text-[7.5px] text-sky-300/90 leading-snug">{wofs.coverageNote}</div>
             )}
             {wofs.wmsTimeLagNote && (
               <div className="text-[7.5px] text-amber-300/90 leading-snug">
@@ -268,10 +350,9 @@ export const GaboroneNotwanePanel: React.FC<GaboroneNotwanePanelProps> = ({
           </div>
         )}
 
-        {/* WOfS Legend */}
         <div className="pt-1 border-t border-white/5 space-y-1">
           <div className="text-[7.5px] uppercase text-slate-400 font-bold">
-            WOfS Legend (Clipped to Historical Dam Extent)
+            Observed Surface Water Legend (Polygon Clipped)
           </div>
           <div className="grid grid-cols-2 gap-1 text-[7.5px]">
             {WOFS_OBSERVATIONS_LEGEND.map((item) => (
@@ -286,19 +367,150 @@ export const GaboroneNotwanePanel: React.FC<GaboroneNotwanePanelProps> = ({
               </div>
             ))}
           </div>
-          <div className="text-[7px] text-slate-400">
-            Observed surface water on satellite overpass date only — not a flood forecast.
+          <div className="text-[7px] text-amber-300/90 leading-snug">
+            Observed surface water only — does not detect flooding beyond normal water or forecast
+            flooding; a WOfS wet classification alone does not establish a flood.
           </div>
         </div>
       </div>
 
-      {/* Stage B & C: Rainfall, Point Weather, Flood Forecast & Exposure */}
-      <div className="bg-slate-900/80 border border-slate-800 rounded-lg p-2 space-y-1.5 text-[8px]">
-        <div className="text-[8px] font-bold uppercase text-slate-300 tracking-wider border-b border-white/5 pb-1">
-          C. Climate, Flood Forecast &amp; Exposure
+      {/* Local Infrastructure Context (Bounded On-Demand OpenStreetMap) */}
+      <div className="bg-slate-900/80 border border-slate-800 rounded-lg p-2 space-y-1.5 text-[8.5px]">
+        <div className="flex items-center justify-between gap-2 border-b border-white/5 pb-1">
+          <span className="text-[8px] font-bold uppercase text-amber-300 tracking-wider flex items-center gap-1">
+            <Building2 className="w-3 h-3 text-amber-400" />
+            <span>C. Local OSM Context (On-Demand)</span>
+          </span>
+          <span className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-amber-300 text-[7px] uppercase font-bold">
+            Context Only
+          </span>
         </div>
 
-        {/* Open-Meteo Point Context */}
+        <div className="flex items-center gap-1.5 text-[8px]">
+          <button
+            type="button"
+            onClick={onFetchOsmContext}
+            disabled={osmStatus === 'loading'}
+            className="flex-1 px-2 py-1 rounded bg-amber-950/60 border border-amber-500/40 text-amber-200 hover:bg-amber-900/70 font-bold cursor-pointer disabled:opacity-50 flex items-center justify-center gap-1"
+          >
+            <RefreshCw className={`w-2.5 h-2.5 ${osmStatus === 'loading' ? 'animate-spin' : ''}`} />
+            <span>
+              {osmStatus === 'loading'
+                ? 'Querying Bounded View...'
+                : showOsmContext && osmData
+                ? 'Refresh Local OSM View'
+                : 'Query Local OSM Context'}
+            </span>
+          </button>
+          {(showOsmContext || osmStatus !== 'idle') && (
+            <button
+              type="button"
+              onClick={onClearOsmContext}
+              className="px-2 py-1 rounded bg-slate-950 border border-slate-700 text-slate-300 hover:text-white cursor-pointer"
+            >
+              Clear
+            </button>
+          )}
+        </div>
+
+        <div className="text-[7.5px] text-slate-400 leading-snug">
+          Queries only a bounded local window (&le;72 km², capped at 80 roads / 100 buildings / 40
+          facilities) on demand — never the full 5,197 km² catchment.
+        </div>
+
+        {(osmStatus === 'throttled' || osmStatus === 'timeout' || osmStatus === 'error') && (
+          <div className="p-1.5 rounded bg-rose-950/40 border border-rose-500/40 text-rose-200 text-[8px] flex items-start gap-1">
+            <AlertTriangle className="w-3 h-3 shrink-0 mt-0.5" />
+            <span>{osmMessage}</span>
+          </div>
+        )}
+
+        {osmStatus === 'empty' && osmMessage && (
+          <div className="p-1.5 rounded bg-slate-950/80 border border-slate-700 text-slate-300 text-[8px]">
+            {osmMessage}
+          </div>
+        )}
+
+        {osmData && (osmStatus === 'ok' || osmStatus === 'empty') && (
+          <div className="bg-slate-950/70 border border-slate-800 rounded p-1.5 space-y-1 text-[8px]">
+            <div className="flex items-center justify-between">
+              <span className="text-slate-400">Bounded Area:</span>
+              <span className="text-slate-200 font-bold">
+                {osmData.queriedAreaKm2} km² {osmData.cached ? '· Cached' : ''}
+              </span>
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="text-slate-400">Retrieved:</span>
+              <span className="text-slate-300">
+                {new Date(osmData.retrievedAt).toISOString().replace('T', ' ').slice(0, 16)} UTC
+              </span>
+            </div>
+            <div className="grid grid-cols-3 gap-1 pt-1 border-t border-white/5 text-center">
+              <div className="bg-slate-900 rounded p-1">
+                <div className="text-amber-300 font-bold">{osmData.counts.roads}</div>
+                <div className="text-[7px] text-slate-400">Roads (ctx)</div>
+              </div>
+              <div className="bg-slate-900 rounded p-1">
+                <div className="text-slate-200 font-bold">{osmData.counts.buildings}</div>
+                <div className="text-[7px] text-slate-400">Bldgs (ctx)</div>
+              </div>
+              <div className="bg-slate-900 rounded p-1">
+                <div className="text-emerald-300 font-bold">{osmData.counts.facilities}</div>
+                <div className="text-[7px] text-slate-400">Facilities (ctx)</div>
+              </div>
+            </div>
+            {osmData.clampedToLocalWindow && (
+              <div className="text-[7.5px] text-sky-300/90 leading-snug">
+                View zoomed out — clamped automatically to a bounded local window centered on the
+                visible area.
+              </div>
+            )}
+            {osmData.truncated && (
+              <div className="text-[7.5px] text-amber-300/90 leading-snug">
+                Result count capped at per-category safety limits (80 roads / 100 building centers /
+                40 facilities).
+              </div>
+            )}
+            <div className="text-[7px] text-slate-400 pt-0.5 border-t border-white/5 leading-snug">
+              Map context only — not affected roads, buildings, or people. Feature completeness
+              varies.{' '}
+              <a
+                href={osmData.licenseUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="text-sky-300 underline inline-flex items-center gap-0.5"
+              >
+                <span>
+                  {osmData.attribution} ({osmData.licenseName})
+                </span>
+                <ExternalLink className="w-2.5 h-2.5" />
+              </a>
+            </div>
+          </div>
+        )}
+
+        {!osmData && osmStatus === 'idle' && (
+          <div className="text-[7px] text-slate-500">
+            Attribution when loaded:{' '}
+            <a
+              href="https://www.openstreetmap.org/copyright"
+              target="_blank"
+              rel="noreferrer"
+              className="text-slate-400 underline"
+            >
+              &copy; OpenStreetMap contributors (ODbL)
+            </a>
+            . Feature completeness varies.
+          </div>
+        )}
+      </div>
+
+      {/* Stage D: Climate, Flood Forecast & Exposure */}
+      <div className="bg-slate-900/80 border border-slate-800 rounded-lg p-2 space-y-1.5 text-[8px]">
+        <div className="text-[8px] font-bold uppercase text-slate-300 tracking-wider border-b border-white/5 pb-1">
+          D. Climate, Flood Forecast &amp; Exposure
+        </div>
+
         <div className="flex items-start justify-between gap-2">
           <div>
             <div className="text-slate-200 font-bold">Open-Meteo Point Forecast</div>
@@ -308,7 +520,7 @@ export const GaboroneNotwanePanel: React.FC<GaboroneNotwanePanelProps> = ({
                 : 'Loading Gaborone point weather...'}
             </div>
             <div className="text-[7px] text-slate-500">
-              Point weather context only — not painted across catchment or used as flood risk.
+              Point weather context only — not catchment rainfall or flood risk.
             </div>
           </div>
           <span
@@ -322,13 +534,12 @@ export const GaboroneNotwanePanel: React.FC<GaboroneNotwanePanelProps> = ({
           </span>
         </div>
 
-        {/* RAMP / CHIRPS */}
         <div className="pt-1 border-t border-white/5 flex items-start justify-between gap-2">
           <div>
             <div className="text-slate-200 font-bold">RAMP / CHIRPS Rainfall</div>
             <div className="text-slate-400 leading-snug">
               {hydroStatus?.chirpsRamp.reason ||
-                'Checking direct programmatic rainfall feed availability...'}
+                'Unavailable / Not connected — no direct current programmatic feed.'}
             </div>
           </div>
           <span className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-amber-300 text-[7px] uppercase font-bold shrink-0">
@@ -336,13 +547,12 @@ export const GaboroneNotwanePanel: React.FC<GaboroneNotwanePanelProps> = ({
           </span>
         </div>
 
-        {/* Google Flood Forecasting API */}
         <div className="pt-1 border-t border-white/5 flex items-start justify-between gap-2">
           <div>
             <div className="text-slate-200 font-bold">Flood Forecast</div>
             <div className="text-slate-400 leading-snug">
               {hydroStatus?.floodForecast.reason ||
-                'Optional Google Flood Forecasting API check pending...'}
+                'Google Flood Forecasting API not configured.'}
             </div>
           </div>
           <span
@@ -356,13 +566,12 @@ export const GaboroneNotwanePanel: React.FC<GaboroneNotwanePanelProps> = ({
           </span>
         </div>
 
-        {/* Adjacent-Area Exposure */}
         <div className="pt-1 border-t border-white/5 flex items-start justify-between gap-2">
           <div>
             <div className="text-slate-200 font-bold">Adjacent-Area Exposure</div>
             <div className="text-slate-400 leading-snug">
               {hydroStatus?.exposure.reason ||
-                'Requires both a verified observed/forecast flood polygon and an attributed exposure dataset.'}
+                'Requires both a verified observed/forecast flood polygon and a suitable exposure method.'}
             </div>
           </div>
           <span className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-300 text-[7px] uppercase font-bold shrink-0">

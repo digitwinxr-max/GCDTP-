@@ -4,12 +4,15 @@ import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import { GoogleGenAI } from '@google/genai';
 import { AOI_REGISTRY, getFirstVerifiedAoi } from './src/data/aoiRegistry';
-import { DE_AFRICA_GABORONE_DAM_WATERBODY } from './src/data/gaboroneNotwaneHydro';
 import type {
   AoiBoundaryRecord,
   GaboroneNotwaneHydroStatus,
+  OsmContextResponse,
+  OsmPointFeature,
+  OsmRoadFeature,
   Sentinel2SceneMetadata,
   StacSearchStatus,
+  WofsAoiId,
   WofsSceneMetadata,
 } from './src/types/gcdtp';
 
@@ -23,6 +26,66 @@ const PC_STAC_SEARCH_URL = 'https://planetarycomputer.microsoft.com/api/stac/v1/
 const DEA_STAC_SEARCH_URL = 'https://explorer.digitalearth.africa/stac/search';
 const DEA_OWS_URL = 'https://ows.digitalearth.africa/';
 const STALE_SCENE_AGE_DAYS = 30;
+
+const OVERPASS_ENDPOINTS = [
+  'https://overpass.openstreetmap.fr/api/interpreter',
+  'https://overpass-api.de/api/interpreter',
+];
+const MAX_OSM_SPAN_DEG = 0.06; // ~6.7 km max local window per side (~41 km2 max)
+const OSM_CACHE_TTL_MS = 15 * 60 * 1000;
+const OSM_CACHE_MAX_ENTRIES = 30;
+const OSM_ROAD_LIMIT = 80;
+const OSM_BUILDING_LIMIT = 100;
+const OSM_FACILITY_LIMIT = 40;
+
+const osmContextCache = new Map<string, { expiresAt: number; payload: OsmContextResponse }>();
+
+function clampToBoundedLocalBbox(rawBbox?: number[]): {
+  bbox: [number, number, number, number];
+  clamped: boolean;
+  areaKm2: number;
+} {
+  const defaultBbox: [number, number, number, number] = [25.88, -24.74, 25.94, -24.68];
+  let [west, south, east, north] =
+    Array.isArray(rawBbox) &&
+    rawBbox.length === 4 &&
+    rawBbox.every((n) => typeof n === 'number' && Number.isFinite(n))
+      ? (rawBbox as [number, number, number, number])
+      : defaultBbox;
+
+  if (west >= east || south >= north) {
+    [west, south, east, north] = defaultBbox;
+  }
+
+  let clamped = false;
+  const lonSpan = east - west;
+  const latSpan = north - south;
+  if (lonSpan > MAX_OSM_SPAN_DEG) {
+    const midLon = (west + east) / 2;
+    west = midLon - MAX_OSM_SPAN_DEG / 2;
+    east = midLon + MAX_OSM_SPAN_DEG / 2;
+    clamped = true;
+  }
+  if (latSpan > MAX_OSM_SPAN_DEG) {
+    const midLat = (south + north) / 2;
+    south = midLat - MAX_OSM_SPAN_DEG / 2;
+    north = midLat + MAX_OSM_SPAN_DEG / 2;
+    clamped = true;
+  }
+
+  const rounded: [number, number, number, number] = [
+    Number(west.toFixed(4)),
+    Number(south.toFixed(4)),
+    Number(east.toFixed(4)),
+    Number(north.toFixed(4)),
+  ];
+  const midLatRad = (((rounded[1] + rounded[3]) / 2) * Math.PI) / 180;
+  const widthKm = (rounded[2] - rounded[0]) * 111.32 * Math.cos(midLatRad);
+  const heightKm = (rounded[3] - rounded[1]) * 110.57;
+  const areaKm2 = Number(Math.max(0.01, widthKm * heightKm).toFixed(1));
+
+  return { bbox: rounded, clamped, areaKm2 };
+}
 
 let cachedWofsOwsTimes: { times: Set<string>; latestDate: string | null; fetchedAt: number } | null =
   null;
@@ -276,63 +339,118 @@ async function startServer() {
     }
   });
 
-  app.post('/api/hydro/gaborone-notwane', async (_req, res) => {
+  app.post('/api/hydro/gaborone-notwane', async (req, res) => {
+    const requestedAoiId = (req.body as { wofsAoiId?: string } | undefined)?.wofsAoiId;
+    const wofsAoiId: WofsAoiId =
+      requestedAoiId === 'hydrosheds-notwane-catchment'
+        ? 'hydrosheds-notwane-catchment'
+        : 'dea-wb-ked7m5wwuf';
+    const targetAoi =
+      AOI_REGISTRY.find((entry) => entry.id === wofsAoiId && entry.geometry && entry.bbox) ??
+      AOI_REGISTRY.find((entry) => entry.id === 'dea-wb-ked7m5wwuf')!;
+
     const nowMs = Date.now();
     let wofsResult: GaboroneNotwaneHydroStatus['wofs'] = {
+      aoiId: wofsAoiId,
+      aoiName: targetAoi.name,
       status: 'no-scene',
-      message: 'No Digital Earth Africa WOfS (wofs_ls) scene queried yet.',
+      message: `No Digital Earth Africa WOfS (wofs_ls) scene queried yet for ${targetAoi.name}.`,
       latestStacScene: null,
       renderableWmsScene: null,
       wmsGetMapTemplate: null,
       wmsTimeLagNote: null,
+      coverageNote: null,
       legendUrl: 'https://ows.digitalearth.africa/legend/wofs_ls/observations/legend.png',
       attribution: 'Digital Earth Africa Water Observations from Space (wofs_ls)',
     };
 
     try {
-      const stacController = new AbortController();
-      const stacTimeout = setTimeout(() => stacController.abort(), 12000);
-      const [stacRes, owsDatesResult] = await Promise.allSettled([
-        fetch(DEA_STAC_SEARCH_URL, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal: stacController.signal,
-          body: JSON.stringify({
+      const owsDates = await getDeaWofsOwsAvailableDates().catch(() => ({
+        times: new Set<string>(),
+        latestDate: null,
+      }));
+      const owsTimes = owsDates.times;
+      const owsLatest = owsDates.latestDate;
+
+      const stacQuery = async (body: Record<string, unknown>) => {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 12000);
+        try {
+          const r = await fetch(DEA_STAC_SEARCH_URL, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            signal: controller.signal,
+            body: JSON.stringify(body),
+          });
+          if (!r.ok) {
+            throw new Error(`DE Africa STAC returned HTTP ${r.status}.`);
+          }
+          return (await r.json()) as {
+            features?: Array<{
+              id: string;
+              collection?: string;
+              bbox?: number[];
+              properties?: {
+                datetime?: string;
+                title?: string;
+                platform?: string;
+                'eo:cloud_cover'?: number;
+              };
+            }>;
+          };
+        } finally {
+          clearTimeout(timeout);
+        }
+      };
+
+      const stacPromises: Promise<{
+        features?: Array<{
+          id: string;
+          collection?: string;
+          bbox?: number[];
+          properties?: {
+            datetime?: string;
+            title?: string;
+            platform?: string;
+            'eo:cloud_cover'?: number;
+          };
+        }>;
+      }>[] = [
+        stacQuery({
+          collections: ['wofs_ls'],
+          intersects: targetAoi.geometry,
+          sortby: [{ field: 'properties.datetime', direction: 'desc' }],
+          limit: 8,
+        }),
+      ];
+
+      if (owsLatest) {
+        stacPromises.push(
+          stacQuery({
             collections: ['wofs_ls'],
-            intersects: DE_AFRICA_GABORONE_DAM_WATERBODY.geometry,
+            intersects: targetAoi.geometry,
+            datetime: `2025-01-01T00:00:00Z/${owsLatest}T23:59:59Z`,
             sortby: [{ field: 'properties.datetime', direction: 'desc' }],
-            limit: 12,
-          }),
-        }).finally(() => clearTimeout(stacTimeout)),
-        getDeaWofsOwsAvailableDates(),
-      ]);
+            limit: 24,
+          })
+        );
+      }
 
-      if (stacRes.status === 'fulfilled' && stacRes.value.ok) {
-        const stacJson = (await stacRes.value.json()) as {
-          features?: Array<{
-            id: string;
-            collection?: string;
-            properties?: {
-              datetime?: string;
-              title?: string;
-              platform?: string;
-              'eo:cloud_cover'?: number;
-            };
-          }>;
-        };
+      const [latestPayload, indexedPayload] = await Promise.all(stacPromises);
 
-        const owsTimes =
-          owsDatesResult.status === 'fulfilled' ? owsDatesResult.value.times : new Set<string>();
-        const owsLatest =
-          owsDatesResult.status === 'fulfilled' ? owsDatesResult.value.latestDate : null;
-
-        const mapped: WofsSceneMetadata[] = (stacJson.features || [])
-          .map((f) => {
+      const mapFeatures = (
+        feats: NonNullable<typeof latestPayload.features>
+      ): WofsSceneMetadata[] =>
+        feats
+          .map((f): WofsSceneMetadata | null => {
             const dt = f.properties?.datetime || '';
             const ms = Date.parse(dt);
             if (!f.id || !dt || Number.isNaN(ms)) return null;
             const date = dt.slice(0, 10);
             const ageDays = Math.max(0, Number(((nowMs - ms) / 86400000).toFixed(1)));
+            const coverage = targetAoi.bbox
+              ? computeBboxCoverageRatio(targetAoi.bbox, f.bbox)
+              : 1;
             return {
               id: f.id,
               title: f.properties?.title || f.id,
@@ -343,53 +461,64 @@ async function startServer() {
               cloudCover: Number((f.properties?.['eo:cloud_cover'] ?? 100).toFixed(1)),
               wmsIndexed: owsTimes.has(date),
               ageDays,
+              aoiCoveragePct: Math.round(coverage * 100),
             };
           })
           .filter((item): item is WofsSceneMetadata => item !== null);
 
-        const latestStacScene = mapped[0] ?? null;
-        const wmsCandidates = mapped.filter((m) => m.wmsIndexed);
-        const renderableWmsScene =
-          wmsCandidates.find((m) => m.cloudCover <= 35) ?? wmsCandidates[0] ?? null;
+      const latestMapped = mapFeatures(latestPayload.features || []);
+      const indexedMapped = mapFeatures(indexedPayload?.features || latestPayload.features || []);
 
-        if (renderableWmsScene) {
-          const wmsGetMapTemplate = `${DEA_OWS_URL}?service=WMS&version=1.3.0&request=GetMap&layers=wofs_ls&styles=observations&crs=EPSG:3857&bbox={bbox3857}&width=256&height=256&format=image/png&transparent=true&time=${encodeURIComponent(renderableWmsScene.date)}`;
-          const wmsTimeLagNote =
-            latestStacScene && latestStacScene.date !== renderableWmsScene.date
-              ? `Latest STAC pass is ${latestStacScene.date} (${latestStacScene.cloudCover}% cloud); DE Africa OWS WMS map service is indexed through ${owsLatest || renderableWmsScene.date}, so map tiles show ${renderableWmsScene.date} (${renderableWmsScene.cloudCover}% cloud).`
-              : null;
+      const latestPrimaryPool = latestMapped.filter((m) => (m.aoiCoveragePct ?? 0) >= 40);
+      const latestStacScene =
+        (latestPrimaryPool.length > 0 ? latestPrimaryPool : latestMapped)[0] ?? null;
 
-          wofsResult = {
-            ...wofsResult,
-            status: 'ok',
-            message: `Observed surface water pass ${renderableWmsScene.date} (${renderableWmsScene.cloudCover}% scene cloud cover).`,
-            latestStacScene,
-            renderableWmsScene,
-            wmsGetMapTemplate,
-            wmsTimeLagNote,
-          };
-        } else if (latestStacScene) {
-          wofsResult = {
-            ...wofsResult,
-            status: 'no-scene',
-            message: `Latest STAC pass (${latestStacScene.date}) is not yet indexed in DE Africa OWS WMS tiles (indexed through ${owsLatest || 'unknown'}).`,
-            latestStacScene,
-          };
-        } else {
-          wofsResult = {
-            ...wofsResult,
-            status: 'no-scene',
-            message: 'No DE Africa WOfS (wofs_ls) scenes returned for Gaborone Dam.',
-          };
-        }
+      const wmsCandidates = indexedMapped.filter((m) => m.wmsIndexed);
+      const fullCovCandidates = wmsCandidates.filter((m) => (m.aoiCoveragePct ?? 0) >= 45);
+      const wmsPool = fullCovCandidates.length > 0 ? fullCovCandidates : wmsCandidates;
+      const renderableWmsScene =
+        wmsPool.find((m) => m.cloudCover <= 35) ?? wmsPool[0] ?? null;
+
+      if (renderableWmsScene) {
+        const wmsGetMapTemplate = `${DEA_OWS_URL}?service=WMS&version=1.3.0&request=GetMap&layers=wofs_ls&styles=observations&crs=EPSG:3857&bbox={bbox3857}&width=256&height=256&format=image/png&transparent=true&time=${encodeURIComponent(
+          renderableWmsScene.date
+        )}`;
+        const wmsTimeLagNote =
+          latestStacScene && latestStacScene.date !== renderableWmsScene.date
+            ? `Latest STAC pass is ${latestStacScene.date} (${latestStacScene.cloudCover}% cloud); DE Africa OWS WMS map service is indexed through ${
+                owsLatest || renderableWmsScene.date
+              }, so map tiles show ${renderableWmsScene.date} (${renderableWmsScene.cloudCover}% cloud).`
+            : null;
+        const covPct = renderableWmsScene.aoiCoveragePct ?? 100;
+        const coverageNote =
+          covPct < 98
+            ? `Primary STAC scene (${renderableWmsScene.title}) covers ~${covPct}% of the ${targetAoi.name} bounding box; OWS WMS composites all same-date wofs_ls passes available on ${renderableWmsScene.date}.`
+            : null;
+
+        wofsResult = {
+          ...wofsResult,
+          status: 'ok',
+          message: `Observed surface water pass ${renderableWmsScene.date} (${renderableWmsScene.cloudCover}% scene cloud cover) clipped to ${targetAoi.name}.`,
+          latestStacScene,
+          renderableWmsScene,
+          wmsGetMapTemplate,
+          wmsTimeLagNote,
+          coverageNote,
+        };
+      } else if (latestStacScene) {
+        wofsResult = {
+          ...wofsResult,
+          status: 'no-scene',
+          message: `Latest STAC pass (${latestStacScene.date}) is not yet indexed in DE Africa OWS WMS tiles (indexed through ${
+            owsLatest || 'unknown'
+          }).`,
+          latestStacScene,
+        };
       } else {
         wofsResult = {
           ...wofsResult,
-          status: 'network-error',
-          message:
-            stacRes.status === 'fulfilled'
-              ? `DE Africa STAC returned HTTP ${stacRes.value.status}.`
-              : 'DE Africa STAC request failed or timed out.',
+          status: 'no-scene',
+          message: `No DE Africa WOfS (wofs_ls) scenes returned for ${targetAoi.name}.`,
         };
       }
     } catch (err) {
@@ -496,6 +625,203 @@ async function startServer() {
     };
 
     return res.json(responsePayload);
+  });
+
+  app.post('/api/osm/context', async (req, res) => {
+    const rawBbox = (req.body as { bbox?: number[] } | undefined)?.bbox;
+    const { bbox, clamped, areaKm2 } = clampToBoundedLocalBbox(rawBbox);
+    const [west, south, east, north] = bbox;
+    const cacheKey = bbox.map((n) => n.toFixed(3)).join(',');
+
+    const cached = osmContextCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return res.json({
+        ...cached.payload,
+        cached: true,
+      } satisfies OsmContextResponse);
+    }
+
+    const query = `[out:json][timeout:14];(way["highway"~"^(motorway|trunk|primary|secondary|tertiary|residential|unclassified)$"](${south},${west},${north},${east}););out geom ${OSM_ROAD_LIMIT};(way["building"](${south},${west},${north},${east}););out center ${OSM_BUILDING_LIMIT};(nw["amenity"~"^(hospital|clinic|school|college|university|fire_station|police|community_centre|townhall)$"](${south},${west},${north},${east});nw["man_made"~"^(water_works|reservoir_covered|pumping_station|water_tower|dam|wastewater_plant)$"](${south},${west},${north},${east});nw["waterway"="dam"](${south},${west},${north},${east});nw["power"~"^(substation|plant)$"](${south},${west},${north},${east}););out center ${OSM_FACILITY_LIMIT};`;
+
+    let lastStatusCode = 502;
+    let lastErrorType: 'throttled' | 'timeout' | 'error' = 'error';
+    let lastErrorMessage = 'OpenStreetMap Overpass query failed.';
+
+    for (const endpoint of OVERPASS_ENDPOINTS) {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 15000);
+      try {
+        const ovRes = await fetch(endpoint, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/x-www-form-urlencoded',
+            Accept: 'application/json',
+            'User-Agent': 'GCDTP-SpatialContext/1.0 (hydrology-context)',
+          },
+          signal: controller.signal,
+          body: `data=${encodeURIComponent(query)}`,
+        });
+        clearTimeout(timeoutId);
+
+        if (ovRes.status === 429) {
+          lastStatusCode = 429;
+          lastErrorType = 'throttled';
+          lastErrorMessage = 'Overpass API rate limited (HTTP 429). Please retry shortly.';
+          continue;
+        }
+        if (ovRes.status === 504 || ovRes.status === 502) {
+          lastStatusCode = ovRes.status;
+          lastErrorType = 'timeout';
+          lastErrorMessage = `Overpass API capacity/timeout (HTTP ${ovRes.status}).`;
+          continue;
+        }
+        if (!ovRes.ok) {
+          lastStatusCode = 502;
+          lastErrorType = 'error';
+          lastErrorMessage = `Overpass API returned HTTP ${ovRes.status}.`;
+          continue;
+        }
+
+        const rawText = await ovRes.text();
+        if (!rawText.trim().startsWith('{')) {
+          lastStatusCode = 502;
+          lastErrorType = 'error';
+          lastErrorMessage = 'Overpass mirror returned non-JSON error payload.';
+          continue;
+        }
+
+        const parsed = JSON.parse(rawText) as {
+          elements?: Array<{
+            id: number;
+            type: 'node' | 'way' | 'relation';
+            lat?: number;
+            lon?: number;
+            center?: { lat: number; lon: number };
+            geometry?: Array<{ lat: number; lon: number }>;
+            tags?: Record<string, string>;
+          }>;
+        };
+
+        const elements = Array.isArray(parsed.elements) ? parsed.elements : [];
+        const roads: OsmRoadFeature[] = [];
+        const buildings: OsmPointFeature[] = [];
+        const facilities: OsmPointFeature[] = [];
+
+        for (const el of elements) {
+          const tags = el.tags || {};
+          if (tags.highway && Array.isArray(el.geometry) && el.geometry.length >= 2) {
+            if (roads.length < OSM_ROAD_LIMIT) {
+              roads.push({
+                id: el.id,
+                highway: tags.highway,
+                name: tags.name,
+                coordinates: el.geometry.map((pt) => [
+                  Number(pt.lon.toFixed(6)),
+                  Number(pt.lat.toFixed(6)),
+                ]),
+              });
+            }
+          } else if (tags.building) {
+            const lon = el.lon ?? el.center?.lon;
+            const lat = el.lat ?? el.center?.lat;
+            if (typeof lon === 'number' && typeof lat === 'number' && buildings.length < OSM_BUILDING_LIMIT) {
+              buildings.push({
+                id: el.id,
+                kind: 'building',
+                category: tags.building,
+                name: tags.name,
+                lon: Number(lon.toFixed(6)),
+                lat: Number(lat.toFixed(6)),
+              });
+            }
+          } else {
+            const lon = el.lon ?? el.center?.lon;
+            const lat = el.lat ?? el.center?.lat;
+            const cat =
+              tags.man_made || tags.waterway || tags.power || tags.amenity || 'facility';
+            if (typeof lon === 'number' && typeof lat === 'number' && facilities.length < OSM_FACILITY_LIMIT) {
+              facilities.push({
+                id: el.id,
+                kind: 'facility',
+                category: cat,
+                name: tags.name,
+                lon: Number(lon.toFixed(6)),
+                lat: Number(lat.toFixed(6)),
+              });
+            }
+          }
+        }
+
+        const total = roads.length + buildings.length + facilities.length;
+        const truncated =
+          roads.length >= OSM_ROAD_LIMIT ||
+          buildings.length >= OSM_BUILDING_LIMIT ||
+          facilities.length >= OSM_FACILITY_LIMIT;
+
+        const payload: OsmContextResponse = {
+          status: total === 0 ? 'empty' : 'ok',
+          message:
+            total === 0
+              ? `No mapped OSM roads, buildings, or facilities returned in this ${areaKm2} km² local window.`
+              : `Loaded bounded local OSM context (${areaKm2} km² window${
+                  truncated ? ', capped at query limits' : ''
+                }). Map context only.`,
+          retrievedAt: new Date().toISOString(),
+          cached: false,
+          queriedBbox: bbox,
+          queriedAreaKm2: areaKm2,
+          clampedToLocalWindow: clamped,
+          truncated,
+          attribution: '© OpenStreetMap contributors',
+          licenseName: 'ODbL',
+          licenseUrl: 'https://www.openstreetmap.org/copyright',
+          counts: {
+            roads: roads.length,
+            buildings: buildings.length,
+            facilities: facilities.length,
+          },
+          roads,
+          buildings,
+          facilities,
+        };
+
+        if (osmContextCache.size >= OSM_CACHE_MAX_ENTRIES) {
+          const oldestKey = osmContextCache.keys().next().value;
+          if (oldestKey) osmContextCache.delete(oldestKey);
+        }
+        osmContextCache.set(cacheKey, { expiresAt: Date.now() + OSM_CACHE_TTL_MS, payload });
+
+        return res.json(payload);
+      } catch (err) {
+        clearTimeout(timeoutId);
+        const isAbort = err instanceof Error && err.name === 'AbortError';
+        lastStatusCode = 504;
+        lastErrorType = isAbort ? 'timeout' : 'error';
+        lastErrorMessage = isAbort
+          ? 'Overpass request timed out after 15s.'
+          : err instanceof Error
+          ? `Overpass network error: ${err.message}`
+          : 'Overpass network error.';
+      }
+    }
+
+    return res.status(lastStatusCode).json({
+      status: lastErrorType,
+      message: lastErrorMessage,
+      retrievedAt: new Date().toISOString(),
+      cached: false,
+      queriedBbox: bbox,
+      queriedAreaKm2: areaKm2,
+      clampedToLocalWindow: clamped,
+      truncated: false,
+      attribution: '© OpenStreetMap contributors',
+      licenseName: 'ODbL',
+      licenseUrl: 'https://www.openstreetmap.org/copyright',
+      counts: { roads: 0, buildings: 0, facilities: 0 },
+      roads: [],
+      buildings: [],
+      facilities: [],
+    } satisfies OsmContextResponse);
   });
 
   app.post('/api/recommendations', async (req, res) => {

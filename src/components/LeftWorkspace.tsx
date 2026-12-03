@@ -380,11 +380,11 @@ export const LeftWorkspace: React.FC<LeftWorkspaceProps> = ({
               </div>
               <div className="flex flex-col gap-0.5 border-r border-[#0B2545]/30 pr-1.5 pt-1.5 border-t border-slate-800/40">
                 <span className="text-slate-400 font-bold uppercase tracking-wider text-[8.5px]">
-                  Hydro &amp; Twins
+                  Hydro &amp; Context
                 </span>
-                <span className="text-slate-200">DEA Waterbodies · HydroSHEDS</span>
+                <span className="text-slate-200">DEA WB · HydroSHEDS · OSM</span>
                 <span className="text-[8.5px] text-sky-300 font-semibold">
-                  Historical/Static · 16 Demo Twins
+                  Static/On-Demand · 16 Demo Twins
                 </span>
               </div>
               <div className="flex flex-col gap-0.5 pl-1.5 pt-1.5 border-t border-slate-800/40">

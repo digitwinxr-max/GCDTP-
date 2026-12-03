@@ -203,6 +203,8 @@ export interface HydroRiverReach {
   coordinates: number[][];
 }
 
+export type WofsAoiId = 'dea-wb-ked7m5wwuf' | 'hydrosheds-notwane-catchment';
+
 export interface WofsSceneMetadata {
   id: string;
   title: string;
@@ -213,17 +215,21 @@ export interface WofsSceneMetadata {
   cloudCover: number;
   wmsIndexed: boolean;
   ageDays: number;
+  aoiCoveragePct?: number;
 }
 
 export interface GaboroneNotwaneHydroStatus {
   fetchedAt: string;
   wofs: {
+    aoiId: WofsAoiId;
+    aoiName: string;
     status: 'ok' | 'no-scene' | 'network-error';
     message: string;
     latestStacScene: WofsSceneMetadata | null;
     renderableWmsScene: WofsSceneMetadata | null;
     wmsGetMapTemplate: string | null;
     wmsTimeLagNote: string | null;
+    coverageNote: string | null;
     legendUrl: string;
     attribution: string;
   };
@@ -246,4 +252,52 @@ export interface GaboroneNotwaneHydroStatus {
     reason: string;
   };
 }
+
+export interface OsmRoadFeature {
+  id: number;
+  highway: string;
+  name?: string;
+  coordinates: [number, number][];
+}
+
+export interface OsmPointFeature {
+  id: number;
+  kind: 'building' | 'facility';
+  category: string;
+  name?: string;
+  lon: number;
+  lat: number;
+}
+
+export type OsmContextStatus =
+  | 'idle'
+  | 'loading'
+  | 'ok'
+  | 'empty'
+  | 'throttled'
+  | 'timeout'
+  | 'error';
+
+export interface OsmContextResponse {
+  status: Exclude<OsmContextStatus, 'idle' | 'loading'>;
+  message: string;
+  retrievedAt: string;
+  cached: boolean;
+  queriedBbox: [number, number, number, number];
+  queriedAreaKm2: number;
+  clampedToLocalWindow: boolean;
+  truncated: boolean;
+  attribution: string;
+  licenseName: string;
+  licenseUrl: string;
+  counts: {
+    roads: number;
+    buildings: number;
+    facilities: number;
+  };
+  roads: OsmRoadFeature[];
+  buildings: OsmPointFeature[];
+  facilities: OsmPointFeature[];
+}
+
 
