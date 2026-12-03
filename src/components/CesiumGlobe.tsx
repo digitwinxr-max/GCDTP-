@@ -12,14 +12,23 @@ import {
   Sparkles,
   ChevronRight,
   ChevronLeft,
+  Waves,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
+import { computeGeometryBbox } from '../data/aoiRegistry';
 import { COUNTRY_BOUNDARIES, SADC_ASSETS } from '../data/gcdtpData';
+import {
+  DE_AFRICA_GABORONE_DAM_WATERBODY,
+  NOTWANE_RIVER_REACHES,
+  NOTWANE_UPSTREAM_SUBBASINS,
+} from '../data/gaboroneNotwaneHydro';
 import { buildPlanetaryComputerTileUrl } from '../data/sentinel2Config';
+import { useGaboroneNotwaneHydro } from '../hooks/useGaboroneNotwaneHydro';
 import { usePlanetaryComputerSentinel2 } from '../hooks/usePlanetaryComputerSentinel2';
 import { createPolygonClippedImageryProvider } from '../utils/polygonClippedImagery';
 import { requestRecommendation } from '../utils/recommendationsApi';
 import { AssetRecord, SecurityEvent } from '../types/gcdtp';
+import { GaboroneNotwanePanel } from './GaboroneNotwanePanel';
 import { Sentinel2InspectorPanel } from './Sentinel2InspectorPanel';
 
 interface CesiumGlobeProps {
@@ -115,6 +124,8 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = ({
   const basemapLayerRef = useRef<any>(null);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const s2LayerRef = useRef<any>(null);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const wofsLayerRef = useRef<any>(null);
   const [viewerReady, setViewerReady] = useState(false);
   const [basemapMode, setBasemapMode] = useState<'satellite' | 'dark' | 'light'>('satellite');
   const [overlayOpacity, setOverlayOpacity] = useState(0.55);
@@ -152,16 +163,23 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = ({
     const viewer = viewerRef.current;
     if (!viewer || !Cesium || !bbox) return;
     const [west, south, east, north] = bbox;
+    const spanDeg = Math.max(east - west, north - south);
+    const height = spanDeg < 0.15 ? 24000 : spanDeg > 0.7 ? 185000 : 115000;
     viewer.camera.flyTo({
-      destination: Cesium.Cartesian3.fromDegrees((west + east) / 2, (south + north) / 2, 115000),
+      destination: Cesium.Cartesian3.fromDegrees((west + east) / 2, (south + north) / 2, height),
       duration: 1.6,
     });
   };
 
+  const flyToGaboroneDam = () => flyToAoiBbox(computeGeometryBbox(DE_AFRICA_GABORONE_DAM_WATERBODY.geometry));
+  const flyToNotwaneCatchment = () => flyToAoiBbox([25.24, -25.57, 26.15, -24.44]);
+
   const {
     showRealS2,
     setShowRealS2,
+    verifiedAois,
     selectedAoi,
+    selectAoi,
     unconfiguredAois,
     s2Mode,
     setS2Mode,
@@ -173,6 +191,27 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = ({
     fetchSentinel2Scene,
     toggleRealS2,
   } = usePlanetaryComputerSentinel2((aoi) => flyToAoiBbox(aoi?.bbox));
+
+  const {
+    showHydroPanel,
+    setShowHydroPanel,
+    showHistoricalWaterExtent,
+    setShowHistoricalWaterExtent,
+    showNotwaneRiverAndCatchment,
+    setShowNotwaneRiverAndCatchment,
+    showWofsObservedWater,
+    setShowWofsObservedWater,
+    wofsTileWarning,
+    setWofsTileWarning,
+    hydroStatus,
+    hydroLoading,
+    hydroError,
+    fetchHydroStatus,
+    toggleHydroPanel,
+  } = useGaboroneNotwaneHydro(() => {
+    setShowRealS2(false);
+    flyToGaboroneDam();
+  });
 
   // Orbital Sentinel-5P satellite simulation
   useEffect(() => {
@@ -403,12 +442,73 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [showRealS2, s2Scene, s2Mode, selectedAoi?.id, viewerReady]);
 
-  // Keep Sentinel-2 imagery alpha synced with opacity slider without recreating tiles
+  // Keep Sentinel-2 and WOfS imagery alpha synced with opacity slider without recreating tiles
   useEffect(() => {
     if (s2LayerRef.current) {
       s2LayerRef.current.alpha = overlayOpacity;
     }
+    if (wofsLayerRef.current) {
+      wofsLayerRef.current.alpha = Math.min(0.9, overlayOpacity + 0.15);
+    }
   }, [overlayOpacity]);
+
+  // Mount / Update Polygon-Clipped DE Africa WOfS Observed Surface Water Layer
+  useEffect(() => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const Cesium = (window as unknown as { Cesium?: any }).Cesium;
+    const viewer = viewerRef.current;
+    if (!viewer || !Cesium || !viewerReady) return;
+
+    if (wofsLayerRef.current && viewer.imageryLayers.contains(wofsLayerRef.current)) {
+      viewer.imageryLayers.remove(wofsLayerRef.current, true);
+      wofsLayerRef.current = null;
+    }
+
+    const wmsTemplate = hydroStatus?.wofs.wmsGetMapTemplate;
+    const wofsDate = hydroStatus?.wofs.renderableWmsScene?.date;
+    if (!showHydroPanel || !showWofsObservedWater || !wmsTemplate || !wofsDate) {
+      return;
+    }
+
+    const damBbox = computeGeometryBbox(DE_AFRICA_GABORONE_DAM_WATERBODY.geometry);
+    const provider = createPolygonClippedImageryProvider({
+      Cesium,
+      urlTemplate: wmsTemplate,
+      geometry: DE_AFRICA_GABORONE_DAM_WATERBODY.geometry,
+      bbox: damBbox,
+      maximumLevel: 14,
+      creditText: `Digital Earth Africa WOfS (wofs_ls · ${wofsDate})`,
+      onTileStatus: (tileStatus, detail) => {
+        if (tileStatus === 'ok') {
+          setWofsTileWarning((prev) => (prev ? null : prev));
+        } else if (detail) {
+          setWofsTileWarning(detail);
+        }
+      },
+    });
+
+    const layer = viewer.imageryLayers.addImageryProvider(provider);
+    layer.alpha = Math.min(0.9, overlayOpacity + 0.15);
+    wofsLayerRef.current = layer;
+
+    return () => {
+      if (
+        !viewer.isDestroyed() &&
+        wofsLayerRef.current &&
+        viewer.imageryLayers.contains(wofsLayerRef.current)
+      ) {
+        viewer.imageryLayers.remove(wofsLayerRef.current, true);
+        wofsLayerRef.current = null;
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    showHydroPanel,
+    showWofsObservedWater,
+    hydroStatus?.wofs.wmsGetMapTemplate,
+    hydroStatus?.wofs.renderableWmsScene?.date,
+    viewerReady,
+  ]);
 
   // Render SADC Asset Markers
   useEffect(() => {
@@ -624,6 +724,10 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = ({
       'sensor-maun',
       'sensor-kasane',
       'aoi-boundary-outline',
+      'hydro-dam-historical-outline',
+      ...[0, 1, 2, 3, 4].map((idx) => `aoi-boundary-outline-${idx}`),
+      ...NOTWANE_UPSTREAM_SUBBASINS.map((sb) => `hydro-basin-${sb.hybasId}`),
+      ...NOTWANE_RIVER_REACHES.map((r) => `hydro-river-${r.hyrivId}`),
       ...securityEvents.flatMap((s) => [s.id, `${s.id}-crowd`]),
       'story-highlight',
     ];
@@ -634,30 +738,107 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = ({
 
     // Verified AOI Polygon Outline (exact authoritative boundary, separate from demo outlines)
     if (showRealS2 && selectedAoi?.geometry) {
-      const rings =
+      const polygons =
         selectedAoi.geometry.type === 'Polygon'
-          ? selectedAoi.geometry.coordinates
-          : selectedAoi.geometry.coordinates[0] || [];
-      const outerRing = rings[0] || [];
-      if (outerRing.length >= 3) {
-        const closedRing =
-          outerRing[0][0] === outerRing[outerRing.length - 1][0] &&
-          outerRing[0][1] === outerRing[outerRing.length - 1][1]
-            ? outerRing
-            : [...outerRing, outerRing[0]];
+          ? [selectedAoi.geometry.coordinates]
+          : selectedAoi.geometry.coordinates;
+      polygons.forEach((rings, polyIdx) => {
+        const outerRing = rings[0] || [];
+        if (outerRing.length >= 3) {
+          const closedRing =
+            outerRing[0][0] === outerRing[outerRing.length - 1][0] &&
+            outerRing[0][1] === outerRing[outerRing.length - 1][1]
+              ? outerRing
+              : [...outerRing, outerRing[0]];
+          viewer.entities.add({
+            id: `aoi-boundary-outline-${polyIdx}`,
+            name: `${selectedAoi.name} Verified Boundary`,
+            polyline: {
+              positions: Cesium.Cartesian3.fromDegreesArray(
+                closedRing.flatMap(([lon, lat]) => [lon, lat])
+              ),
+              width: 2.5,
+              material: Cesium.Color.fromCssColorString('#22d3ee'),
+              clampToGround: true,
+            },
+          });
+        }
+      });
+    }
+
+    // Gaborone Dam — Historical water extent (DE Africa Waterbodies ked7m5wwuf)
+    if (showHydroPanel && showHistoricalWaterExtent) {
+      const damOuter =
+        DE_AFRICA_GABORONE_DAM_WATERBODY.geometry.type === 'Polygon'
+          ? DE_AFRICA_GABORONE_DAM_WATERBODY.geometry.coordinates[0]
+          : DE_AFRICA_GABORONE_DAM_WATERBODY.geometry.coordinates[0]?.[0] || [];
+      if (damOuter.length >= 3) {
         viewer.entities.add({
-          id: 'aoi-boundary-outline',
-          name: `${selectedAoi.name} Verified Boundary`,
+          id: 'hydro-dam-historical-outline',
+          name: 'Gaborone Dam — Historical water extent (DE Africa)',
+          polygon: {
+            hierarchy: Cesium.Cartesian3.fromDegreesArray(
+              damOuter.flatMap(([lon, lat]) => [lon, lat])
+            ),
+            material: Cesium.Color.fromCssColorString('rgba(34, 211, 238, 0.14)'),
+            outline: true,
+            outlineColor: Cesium.Color.fromCssColorString('#22d3ee'),
+            outlineWidth: 2,
+            height: 0,
+            clampToGround: true,
+          },
           polyline: {
             positions: Cesium.Cartesian3.fromDegreesArray(
-              closedRing.flatMap(([lon, lat]) => [lon, lat])
+              damOuter.flatMap(([lon, lat]) => [lon, lat])
             ),
-            width: 2.5,
+            width: 2.2,
             material: Cesium.Color.fromCssColorString('#22d3ee'),
             clampToGround: true,
           },
         });
       }
+    }
+
+    // Verified Notwane River Reach (HydroRIVERS) & Upstream Catchment (HydroBASINS L7)
+    if (showHydroPanel && showNotwaneRiverAndCatchment) {
+      NOTWANE_UPSTREAM_SUBBASINS.forEach((sb) => {
+        const ring =
+          sb.geometry.type === 'Polygon'
+            ? sb.geometry.coordinates[0]
+            : sb.geometry.coordinates[0]?.[0] || [];
+        if (ring.length >= 3) {
+          viewer.entities.add({
+            id: `hydro-basin-${sb.hybasId}`,
+            name: `HydroBASINS L7 ${sb.hybasId}`,
+            polyline: {
+              positions: Cesium.Cartesian3.fromDegreesArray(ring.flatMap(([lon, lat]) => [lon, lat])),
+              width: 1.8,
+              material: new Cesium.PolylineDashMaterialProperty({
+                color: Cesium.Color.fromCssColorString('rgba(125, 211, 252, 0.78)'),
+                dashLength: 12,
+              }),
+              clampToGround: true,
+            },
+          });
+        }
+      });
+
+      NOTWANE_RIVER_REACHES.forEach((reach) => {
+        if (reach.coordinates.length >= 2) {
+          viewer.entities.add({
+            id: `hydro-river-${reach.hyrivId}`,
+            name: `Notwane Reach HYRIV_ID ${reach.hyrivId}`,
+            polyline: {
+              positions: Cesium.Cartesian3.fromDegreesArray(
+                reach.coordinates.flatMap(([lon, lat]) => [lon, lat])
+              ),
+              width: Math.max(1.8, reach.ordStra * 0.65),
+              material: Cesium.Color.fromCssColorString('#38bdf8'),
+              clampToGround: true,
+            },
+          });
+        }
+      });
     }
 
     // Country Boundaries (Approximate Demo Outlines)
@@ -889,6 +1070,9 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = ({
     weatherStatus,
     showRealS2,
     selectedAoi?.id,
+    showHydroPanel,
+    showHistoricalWaterExtent,
+    showNotwaneRiverAndCatchment,
   ]);
 
   const handleCopilotAsk = async (query: string) => {
@@ -1021,16 +1205,33 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = ({
 
           <button
             type="button"
-            onClick={toggleRealS2}
+            onClick={() => {
+              if (!showRealS2) setShowHydroPanel(false);
+              toggleRealS2();
+            }}
             className={`px-2 py-1 rounded border flex items-center gap-1 cursor-pointer transition ${
               showRealS2
                 ? 'bg-cyan-950/70 border-cyan-400/50 text-cyan-200'
                 : 'bg-slate-900 border-slate-800 text-slate-300 hover:border-cyan-500/40'
             }`}
-            title="Toggle Microsoft Planetary Computer Sentinel-2 L2A layer clipped to verified Gaborone ADM2 polygon"
+            title="Toggle Microsoft Planetary Computer Sentinel-2 L2A layer clipped to verified AOI polygon"
           >
             <Layers className="w-3 h-3 text-cyan-400" />
             <span>Sentinel-2 L2A (PC)</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={toggleHydroPanel}
+            className={`px-2 py-1 rounded border flex items-center gap-1 cursor-pointer transition ${
+              showHydroPanel
+                ? 'bg-sky-950/70 border-sky-400/50 text-sky-200'
+                : 'bg-slate-900 border-slate-800 text-slate-300 hover:border-sky-500/40'
+            }`}
+            title="Open Gaborone Dam–Notwane hydrology view (DE Africa Waterbodies, HydroSHEDS, WOfS)"
+          >
+            <Waves className="w-3 h-3 text-sky-400" />
+            <span>Notwane Hydro</span>
           </button>
 
           <button
@@ -1077,9 +1278,11 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = ({
         <div ref={containerRef} className="w-full h-full min-h-[340px]" />
 
         {/* Real EO · Microsoft Planetary Computer Sentinel-2 L2A Panel */}
-        {showRealS2 && !showSecurityDrawer && !showCopilotDrawer && (
+        {showRealS2 && !showHydroPanel && !showSecurityDrawer && !showCopilotDrawer && (
           <Sentinel2InspectorPanel
+            verifiedAois={verifiedAois}
             selectedAoi={selectedAoi}
+            onSelectAoi={selectAoi}
             unconfiguredAois={unconfiguredAois}
             s2Mode={s2Mode}
             onChangeMode={setS2Mode}
@@ -1092,6 +1295,33 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = ({
             onRefreshStac={() => fetchSentinel2Scene(selectedAoi?.id)}
             onZoomAoi={() => flyToAoiBbox(selectedAoi?.bbox)}
             onClose={() => setShowRealS2(false)}
+          />
+        )}
+
+        {/* Gaborone Dam — Notwane Hydrology View */}
+        {showHydroPanel && !showSecurityDrawer && !showCopilotDrawer && (
+          <GaboroneNotwanePanel
+            showHistoricalWaterExtent={showHistoricalWaterExtent}
+            onToggleHistoricalWaterExtent={() => setShowHistoricalWaterExtent((v) => !v)}
+            showNotwaneRiverAndCatchment={showNotwaneRiverAndCatchment}
+            onToggleNotwaneRiverAndCatchment={() => setShowNotwaneRiverAndCatchment((v) => !v)}
+            showWofsObservedWater={showWofsObservedWater}
+            onToggleWofsObservedWater={() => setShowWofsObservedWater((v) => !v)}
+            wofsTileWarning={wofsTileWarning}
+            hydroStatus={hydroStatus}
+            hydroLoading={hydroLoading}
+            hydroError={hydroError}
+            gaboroneWeather={weatherNodes?.gaborone ?? null}
+            gaboroneWeatherStatus={weatherStatus}
+            onRefresh={fetchHydroStatus}
+            onZoomDam={flyToGaboroneDam}
+            onZoomCatchment={flyToNotwaneCatchment}
+            onInspectInSentinel2={(aoiId) => {
+              setShowHydroPanel(false);
+              setShowRealS2(true);
+              selectAoi(aoiId);
+            }}
+            onClose={() => setShowHydroPanel(false)}
           />
         )}
 

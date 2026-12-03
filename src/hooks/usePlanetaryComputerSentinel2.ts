@@ -11,15 +11,18 @@ export function usePlanetaryComputerSentinel2(
   onActivateAoi?: (aoi: AoiBoundaryRecord | null) => void
 ) {
   const [showRealS2, setShowRealS2] = useState(false);
-  const [selectedAoiId] = useState<string>(() => getFirstVerifiedAoi()?.id || '');
+  const [selectedAoiId, setSelectedAoiId] = useState<string>(() => getFirstVerifiedAoi()?.id || '');
   const [s2Mode, setS2Mode] = useState<Sentinel2Mode>('visual');
   const [s2Status, setS2Status] = useState<StacSearchStatus>('idle');
   const [s2StatusMessage, setS2StatusMessage] = useState<string | null>(null);
   const [s2Scene, setS2Scene] = useState<Sentinel2SceneMetadata | null>(null);
   const [s2TileWarning, setS2TileWarning] = useState<string | null>(null);
 
+  const verifiedAois = AOI_REGISTRY.filter(
+    (a) => a.verificationStatus === 'verified' && a.geometry !== null
+  );
   const selectedAoi =
-    AOI_REGISTRY.find((a) => a.id === selectedAoiId) ?? getFirstVerifiedAoi() ?? null;
+    verifiedAois.find((a) => a.id === selectedAoiId) ?? getFirstVerifiedAoi() ?? null;
   const unconfiguredAois = AOI_REGISTRY.filter((a) => a.verificationStatus === 'unconfigured');
 
   const fetchSentinel2Scene = async (aoiIdToQuery = selectedAoi?.id) => {
@@ -88,6 +91,20 @@ export function usePlanetaryComputerSentinel2(
     }
   };
 
+  const selectAoi = (aoiId: string) => {
+    const nextAoi = verifiedAois.find((a) => a.id === aoiId) ?? null;
+    if (!nextAoi) return;
+    setSelectedAoiId(nextAoi.id);
+    setS2TileWarning(null);
+    onActivateAoi?.(nextAoi);
+    if (showRealS2) {
+      fetchSentinel2Scene(nextAoi.id);
+    } else {
+      setS2Status('idle');
+      setS2Scene(null);
+    }
+  };
+
   const toggleRealS2 = () => {
     const next = !showRealS2;
     setShowRealS2(next);
@@ -102,7 +119,9 @@ export function usePlanetaryComputerSentinel2(
   return {
     showRealS2,
     setShowRealS2,
+    verifiedAois,
     selectedAoi,
+    selectAoi,
     unconfiguredAois,
     s2Mode,
     setS2Mode,

@@ -165,3 +165,85 @@ export interface Sentinel2SceneMetadata {
   stale: boolean;
   ageDays: number;
 }
+
+export interface HistoricalWaterbodyFeature {
+  uid: string;
+  wbId: number;
+  name: string;
+  areaM2: number;
+  areaKm2: number;
+  perimM: number;
+  lastObsDate: string;
+  lastValidObsDate: string;
+  lastValidObsPct: number;
+  lastAttrsUpdateDate: string;
+  source: string;
+  attribution: string;
+  disclaimer: string;
+  geometry: GeoJsonPolygonGeometry;
+}
+
+export interface HydroBasinSubBasin {
+  hybasId: number;
+  nextDown: number;
+  mainBas: number;
+  pfafId: number;
+  subAreaKm2: number;
+  upAreaKm2: number;
+  geometry: GeoJsonPolygonGeometry;
+}
+
+export interface HydroRiverReach {
+  hyrivId: number;
+  nextDown: number;
+  mainRiv: number;
+  lengthKm: number;
+  ordStra: number;
+  hybasL12: number;
+  coordinates: number[][];
+}
+
+export interface WofsSceneMetadata {
+  id: string;
+  title: string;
+  collection: string;
+  datetime: string;
+  date: string;
+  platform: string;
+  cloudCover: number;
+  wmsIndexed: boolean;
+  ageDays: number;
+}
+
+export interface GaboroneNotwaneHydroStatus {
+  fetchedAt: string;
+  wofs: {
+    status: 'ok' | 'no-scene' | 'network-error';
+    message: string;
+    latestStacScene: WofsSceneMetadata | null;
+    renderableWmsScene: WofsSceneMetadata | null;
+    wmsGetMapTemplate: string | null;
+    wmsTimeLagNote: string | null;
+    legendUrl: string;
+    attribution: string;
+  };
+  chirpsRamp: {
+    status: 'unavailable';
+    label: string;
+    units: string;
+    reason: string;
+  };
+  floodForecast: {
+    status: 'unavailable' | 'ok';
+    badge: string;
+    reason: string;
+    gaugeCount: number;
+    provider: string;
+  };
+  exposure: {
+    status: 'not-assessed';
+    label: string;
+    reason: string;
+  };
+}
+

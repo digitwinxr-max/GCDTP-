@@ -51,6 +51,18 @@ export function createTransparentTileCanvas(): HTMLCanvasElement {
   return canvas;
 }
 
+const WEB_MERCATOR_HALF_EXTENT = 20037508.342789244;
+
+function tileBoundsMercator3857(x: number, y: number, zoom: number): string {
+  const n = Math.pow(2, zoom);
+  const tileSpan = (2 * WEB_MERCATOR_HALF_EXTENT) / n;
+  const minX = -WEB_MERCATOR_HALF_EXTENT + x * tileSpan;
+  const maxX = minX + tileSpan;
+  const maxY = WEB_MERCATOR_HALF_EXTENT - y * tileSpan;
+  const minY = maxY - tileSpan;
+  return `${minX.toFixed(3)},${minY.toFixed(3)},${maxX.toFixed(3)},${maxY.toFixed(3)}`;
+}
+
 export function createPolygonClippedImageryProvider(options: {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   Cesium: any;
@@ -58,9 +70,18 @@ export function createPolygonClippedImageryProvider(options: {
   geometry: GeoJsonPolygonGeometry;
   bbox: [number, number, number, number];
   creditText: string;
+  maximumLevel?: number;
   onTileStatus?: (status: 'ok' | 'throttled' | 'network-error', detail?: string) => void;
 }) {
-  const { Cesium, urlTemplate, geometry, bbox, creditText, onTileStatus } = options;
+  const {
+    Cesium,
+    urlTemplate,
+    geometry,
+    bbox,
+    creditText,
+    maximumLevel = 15,
+    onTileStatus,
+  } = options;
   const [aoiWest, aoiSouth, aoiEast, aoiNorth] = bbox;
 
   const provider = new Cesium.UrlTemplateImageryProvider({
@@ -68,7 +89,7 @@ export function createPolygonClippedImageryProvider(options: {
     tilingScheme: new Cesium.WebMercatorTilingScheme(),
     rectangle: Cesium.Rectangle.fromDegrees(aoiWest, aoiSouth, aoiEast, aoiNorth),
     minimumLevel: 7,
-    maximumLevel: 15,
+    maximumLevel,
     tileWidth: TILE_SIZE,
     tileHeight: TILE_SIZE,
     hasAlphaChannel: true,
@@ -96,7 +117,8 @@ export function createPolygonClippedImageryProvider(options: {
     const tileUrl = urlTemplate
       .replace('{z}', String(level))
       .replace('{x}', String(x))
-      .replace('{y}', String(y));
+      .replace('{y}', String(y))
+      .replace('{bbox3857}', tileBoundsMercator3857(x, y, level));
 
     const controller = new AbortController();
     const timeoutId = window.setTimeout(() => controller.abort(), 12000);

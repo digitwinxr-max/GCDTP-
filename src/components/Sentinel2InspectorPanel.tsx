@@ -22,7 +22,9 @@ import {
 } from '../types/gcdtp';
 
 interface Sentinel2InspectorPanelProps {
+  verifiedAois: AoiBoundaryRecord[];
   selectedAoi: AoiBoundaryRecord | null;
+  onSelectAoi: (aoiId: string) => void;
   unconfiguredAois: AoiBoundaryRecord[];
   s2Mode: Sentinel2Mode;
   onChangeMode: (mode: Sentinel2Mode) => void;
@@ -38,7 +40,9 @@ interface Sentinel2InspectorPanelProps {
 }
 
 export const Sentinel2InspectorPanel: React.FC<Sentinel2InspectorPanelProps> = ({
+  verifiedAois,
   selectedAoi,
+  onSelectAoi,
   unconfiguredAois,
   s2Mode,
   onChangeMode,
@@ -89,6 +93,29 @@ export const Sentinel2InspectorPanel: React.FC<Sentinel2InspectorPanelProps> = (
         </div>
       </div>
 
+      {verifiedAois.length > 0 && (
+        <div className="space-y-1 text-[8.5px]">
+          <label
+            htmlFor="s2-aoi-select"
+            className="text-[8px] uppercase text-slate-400 font-bold tracking-wider block"
+          >
+            Verified AOI Boundary
+          </label>
+          <select
+            id="s2-aoi-select"
+            value={selectedAoi?.id || ''}
+            onChange={(e) => onSelectAoi(e.target.value)}
+            className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-[8.5px] text-slate-100 focus:outline-none focus:border-cyan-500 cursor-pointer"
+          >
+            {verifiedAois.map((aoi) => (
+              <option key={aoi.id} value={aoi.id}>
+                {aoi.name}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
+
       {selectedAoi && (
         <div className="bg-slate-900/80 border border-slate-800 rounded-lg p-2 space-y-1 text-[8.5px]">
           <div className="flex items-center justify-between gap-1">
@@ -105,6 +132,11 @@ export const Sentinel2InspectorPanel: React.FC<Sentinel2InspectorPanelProps> = (
             Attribution: <span className="text-slate-300">{selectedAoi.attribution}</span> (
             {selectedAoi.license})
           </div>
+          {selectedAoi.verificationNotes && (
+            <div className="text-[7.5px] text-slate-400 pt-0.5 border-t border-white/5 leading-snug">
+              {selectedAoi.verificationNotes}
+            </div>
+          )}
         </div>
       )}
 

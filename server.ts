@@ -4,10 +4,13 @@ import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import { GoogleGenAI } from '@google/genai';
 import { AOI_REGISTRY, getFirstVerifiedAoi } from './src/data/aoiRegistry';
+import { DE_AFRICA_GABORONE_DAM_WATERBODY } from './src/data/gaboroneNotwaneHydro';
 import type {
   AoiBoundaryRecord,
+  GaboroneNotwaneHydroStatus,
   Sentinel2SceneMetadata,
   StacSearchStatus,
+  WofsSceneMetadata,
 } from './src/types/gcdtp';
 
 dotenv.config();
@@ -17,7 +20,54 @@ const __dirname = path.dirname(__filename);
 
 const PORT = 3000;
 const PC_STAC_SEARCH_URL = 'https://planetarycomputer.microsoft.com/api/stac/v1/search';
+const DEA_STAC_SEARCH_URL = 'https://explorer.digitalearth.africa/stac/search';
+const DEA_OWS_URL = 'https://ows.digitalearth.africa/';
 const STALE_SCENE_AGE_DAYS = 30;
+
+let cachedWofsOwsTimes: { times: Set<string>; latestDate: string | null; fetchedAt: number } | null =
+  null;
+const OWS_CAP_CACHE_MS = 15 * 60 * 1000;
+
+async function getDeaWofsOwsAvailableDates(): Promise<{
+  times: Set<string>;
+  latestDate: string | null;
+}> {
+  if (cachedWofsOwsTimes && Date.now() - cachedWofsOwsTimes.fetchedAt < OWS_CAP_CACHE_MS) {
+    return { times: cachedWofsOwsTimes.times, latestDate: cachedWofsOwsTimes.latestDate };
+  }
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 12000);
+  try {
+    const capRes = await fetch(`${DEA_OWS_URL}?service=WMS&version=1.3.0&request=GetCapabilities`, {
+      signal: controller.signal,
+    });
+    clearTimeout(timeoutId);
+    if (!capRes.ok) {
+      throw new Error(`DE Africa OWS GetCapabilities HTTP ${capRes.status}`);
+    }
+    const xml = await capRes.text();
+    const layerIdx = xml.indexOf('<Name>wofs_ls</Name>');
+    if (layerIdx < 0) {
+      return { times: new Set(), latestDate: null };
+    }
+    const endIdx = xml.indexOf('</Layer>', layerIdx);
+    const layerXml = xml.slice(layerIdx, endIdx > layerIdx ? endIdx : layerIdx + 200000);
+    const dimMatch = layerXml.match(/<Dimension name="time"[^>]*>([\s\S]*?)<\/Dimension>/);
+    const rawTimes = (dimMatch?.[1] || '')
+      .trim()
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const times = new Set(rawTimes);
+    const latestDate = rawTimes.length > 0 ? rawTimes[rawTimes.length - 1] : null;
+    cachedWofsOwsTimes = { times, latestDate, fetchedAt: Date.now() };
+    return { times, latestDate };
+  } catch (err) {
+    clearTimeout(timeoutId);
+    throw err;
+  }
+}
 
 interface StacFeature {
   id: string;
@@ -224,6 +274,228 @@ async function startServer() {
           : 'Planetary Computer STAC network error.',
       });
     }
+  });
+
+  app.post('/api/hydro/gaborone-notwane', async (_req, res) => {
+    const nowMs = Date.now();
+    let wofsResult: GaboroneNotwaneHydroStatus['wofs'] = {
+      status: 'no-scene',
+      message: 'No Digital Earth Africa WOfS (wofs_ls) scene queried yet.',
+      latestStacScene: null,
+      renderableWmsScene: null,
+      wmsGetMapTemplate: null,
+      wmsTimeLagNote: null,
+      legendUrl: 'https://ows.digitalearth.africa/legend/wofs_ls/observations/legend.png',
+      attribution: 'Digital Earth Africa Water Observations from Space (wofs_ls)',
+    };
+
+    try {
+      const stacController = new AbortController();
+      const stacTimeout = setTimeout(() => stacController.abort(), 12000);
+      const [stacRes, owsDatesResult] = await Promise.allSettled([
+        fetch(DEA_STAC_SEARCH_URL, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: stacController.signal,
+          body: JSON.stringify({
+            collections: ['wofs_ls'],
+            intersects: DE_AFRICA_GABORONE_DAM_WATERBODY.geometry,
+            sortby: [{ field: 'properties.datetime', direction: 'desc' }],
+            limit: 12,
+          }),
+        }).finally(() => clearTimeout(stacTimeout)),
+        getDeaWofsOwsAvailableDates(),
+      ]);
+
+      if (stacRes.status === 'fulfilled' && stacRes.value.ok) {
+        const stacJson = (await stacRes.value.json()) as {
+          features?: Array<{
+            id: string;
+            collection?: string;
+            properties?: {
+              datetime?: string;
+              title?: string;
+              platform?: string;
+              'eo:cloud_cover'?: number;
+            };
+          }>;
+        };
+
+        const owsTimes =
+          owsDatesResult.status === 'fulfilled' ? owsDatesResult.value.times : new Set<string>();
+        const owsLatest =
+          owsDatesResult.status === 'fulfilled' ? owsDatesResult.value.latestDate : null;
+
+        const mapped: WofsSceneMetadata[] = (stacJson.features || [])
+          .map((f) => {
+            const dt = f.properties?.datetime || '';
+            const ms = Date.parse(dt);
+            if (!f.id || !dt || Number.isNaN(ms)) return null;
+            const date = dt.slice(0, 10);
+            const ageDays = Math.max(0, Number(((nowMs - ms) / 86400000).toFixed(1)));
+            return {
+              id: f.id,
+              title: f.properties?.title || f.id,
+              collection: f.collection || 'wofs_ls',
+              datetime: dt,
+              date,
+              platform: f.properties?.platform || 'landsat',
+              cloudCover: Number((f.properties?.['eo:cloud_cover'] ?? 100).toFixed(1)),
+              wmsIndexed: owsTimes.has(date),
+              ageDays,
+            };
+          })
+          .filter((item): item is WofsSceneMetadata => item !== null);
+
+        const latestStacScene = mapped[0] ?? null;
+        const wmsCandidates = mapped.filter((m) => m.wmsIndexed);
+        const renderableWmsScene =
+          wmsCandidates.find((m) => m.cloudCover <= 35) ?? wmsCandidates[0] ?? null;
+
+        if (renderableWmsScene) {
+          const wmsGetMapTemplate = `${DEA_OWS_URL}?service=WMS&version=1.3.0&request=GetMap&layers=wofs_ls&styles=observations&crs=EPSG:3857&bbox={bbox3857}&width=256&height=256&format=image/png&transparent=true&time=${encodeURIComponent(renderableWmsScene.date)}`;
+          const wmsTimeLagNote =
+            latestStacScene && latestStacScene.date !== renderableWmsScene.date
+              ? `Latest STAC pass is ${latestStacScene.date} (${latestStacScene.cloudCover}% cloud); DE Africa OWS WMS map service is indexed through ${owsLatest || renderableWmsScene.date}, so map tiles show ${renderableWmsScene.date} (${renderableWmsScene.cloudCover}% cloud).`
+              : null;
+
+          wofsResult = {
+            ...wofsResult,
+            status: 'ok',
+            message: `Observed surface water pass ${renderableWmsScene.date} (${renderableWmsScene.cloudCover}% scene cloud cover).`,
+            latestStacScene,
+            renderableWmsScene,
+            wmsGetMapTemplate,
+            wmsTimeLagNote,
+          };
+        } else if (latestStacScene) {
+          wofsResult = {
+            ...wofsResult,
+            status: 'no-scene',
+            message: `Latest STAC pass (${latestStacScene.date}) is not yet indexed in DE Africa OWS WMS tiles (indexed through ${owsLatest || 'unknown'}).`,
+            latestStacScene,
+          };
+        } else {
+          wofsResult = {
+            ...wofsResult,
+            status: 'no-scene',
+            message: 'No DE Africa WOfS (wofs_ls) scenes returned for Gaborone Dam.',
+          };
+        }
+      } else {
+        wofsResult = {
+          ...wofsResult,
+          status: 'network-error',
+          message:
+            stacRes.status === 'fulfilled'
+              ? `DE Africa STAC returned HTTP ${stacRes.value.status}.`
+              : 'DE Africa STAC request failed or timed out.',
+        };
+      }
+    } catch (err) {
+      wofsResult = {
+        ...wofsResult,
+        status: 'network-error',
+        message: err instanceof Error ? err.message : 'DE Africa WOfS lookup failed.',
+      };
+    }
+
+    // Optional Google Flood Forecasting API check (strictly server-side)
+    const floodApiKey = process.env.GOOGLE_FLOOD_API_KEY;
+    let floodForecast: GaboroneNotwaneHydroStatus['floodForecast'] = {
+      status: 'unavailable',
+      badge: 'Forecast unavailable',
+      reason:
+        'Google Flood Forecasting API key (GOOGLE_FLOOD_API_KEY) is not configured on the server.',
+      gaugeCount: 0,
+      provider: 'Google Flood Forecasting API (Optional)',
+    };
+
+    if (floodApiKey && floodApiKey.trim() !== '') {
+      const floodController = new AbortController();
+      const floodTimeout = setTimeout(() => floodController.abort(), 8000);
+      try {
+        const searchRes = await fetch(
+          `https://floodforecasting.googleapis.com/v1/gauges:searchGaugesByArea?key=${encodeURIComponent(
+            floodApiKey
+          )}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            signal: floodController.signal,
+            body: JSON.stringify({
+              regionCode: 'BW',
+              pageSize: 10,
+            }),
+          }
+        );
+        clearTimeout(floodTimeout);
+        if (!searchRes.ok) {
+          floodForecast = {
+            status: 'unavailable',
+            badge: 'Forecast unavailable',
+            reason: `Google Flood Forecasting API returned HTTP ${searchRes.status} (key unapproved or restricted).`,
+            gaugeCount: 0,
+            provider: 'Google Flood Forecasting API',
+          };
+        } else {
+          const gaugePayload = (await searchRes.json()) as {
+            gauges?: Array<{ gaugeId?: string }>;
+          };
+          const gauges = Array.isArray(gaugePayload.gauges) ? gaugePayload.gauges : [];
+          if (gauges.length === 0) {
+            floodForecast = {
+              status: 'unavailable',
+              badge: 'Forecast unavailable',
+              reason: 'No active Google Flood Forecasting gauges found for Botswana (BW) in query.',
+              gaugeCount: 0,
+              provider: 'Google Flood Forecasting API',
+            };
+          } else {
+            floodForecast = {
+              status: 'ok',
+              badge: `${gauges.length} gauge(s) found`,
+              reason: `Connected to Google Flood Forecasting API (${gauges.length} BW gauge(s) returned).`,
+              gaugeCount: gauges.length,
+              provider: 'Google Flood Forecasting API',
+            };
+          }
+        }
+      } catch (err) {
+        clearTimeout(floodTimeout);
+        floodForecast = {
+          status: 'unavailable',
+          badge: 'Forecast unavailable',
+          reason:
+            err instanceof Error
+              ? `Google Flood Forecasting API unreachable: ${err.message}`
+              : 'Google Flood Forecasting API unreachable.',
+          gaugeCount: 0,
+          provider: 'Google Flood Forecasting API',
+        };
+      }
+    }
+
+    const responsePayload: GaboroneNotwaneHydroStatus = {
+      fetchedAt: new Date().toISOString(),
+      wofs: wofsResult,
+      chirpsRamp: {
+        status: 'unavailable',
+        label: 'Unavailable / Not connected',
+        units: 'mm/day',
+        reason:
+          'No reliable direct current feed verified (NOAA ERDDAP chirps20GlobalDailyP05 stops at 2026-06-30; SERVIR ClimateSERV returned empty series for current window; UCSB CHC 2026 GeoTIFF path returned 404). Open-Meteo remains point forecast context only.',
+      },
+      floodForecast,
+      exposure: {
+        status: 'not-assessed',
+        label: 'Not yet assessed',
+        reason:
+          'Adjacent-area exposure (roads, buildings, settlements, population) requires both a verified observed/forecast flood inundation polygon and an attributed exposure dataset.',
+      },
+    };
+
+    return res.json(responsePayload);
   });
 
   app.post('/api/recommendations', async (req, res) => {

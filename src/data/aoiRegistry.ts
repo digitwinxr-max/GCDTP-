@@ -1,4 +1,9 @@
 import { AoiBoundaryRecord, GeoJsonPolygonGeometry } from '../types/gcdtp';
+import {
+  DE_AFRICA_GABORONE_DAM_WATERBODY,
+  NOTWANE_CATCHMENT_METADATA,
+  NOTWANE_UPSTREAM_CATCHMENT_GEOMETRY,
+} from './gaboroneNotwaneHydro';
 
 type AoiSourceDefinition = Omit<AoiBoundaryRecord, 'bbox'>;
 
@@ -30,7 +35,8 @@ export function computeGeometryBbox(
 
 // Authoritative administrative boundary from geoBoundaries BWA-ADM2-55941954
 // (RCMRD / SERVIR Botswana ADM2, Public Domain).
-// Facility-level footprints without verified authoritative boundaries remain unconfigured.
+// Hydrological features below come from verified Digital Earth Africa Waterbodies WFS
+// and HydroSHEDS HydroBASINS Level 7. Facility-level boundaries remain unconfigured.
 const AOI_BOUNDARY_DEFINITIONS: AoiSourceDefinition[] = [
   {
     id: 'bwa-adm2-gaborone',
@@ -147,18 +153,46 @@ const AOI_BOUNDARY_DEFINITIONS: AoiSourceDefinition[] = [
     },
   },
   {
+    id: 'dea-wb-ked7m5wwuf',
+    name: 'Gaborone Dam — Historical water extent',
+    placeType: 'Historical Surface Waterbody Outline',
+    source: `DE Africa Waterbodies (uid=${DE_AFRICA_GABORONE_DAM_WATERBODY.uid}, wb_id=${DE_AFRICA_GABORONE_DAM_WATERBODY.wbId})`,
+    attribution: DE_AFRICA_GABORONE_DAM_WATERBODY.attribution,
+    sourceUrl:
+      'https://geoserver.digitalearth.africa/geoserver/wfs?service=WFS&version=1.1.0&request=GetFeature&typeName=waterbodies:DEAfrica_Waterbodies',
+    license: 'CC BY 4.0',
+    verificationStatus: 'verified',
+    verificationNotes:
+      'Verified 1,161-vertex polygon (~18.43 km² historical water extent) matching Gaborone Dam location (25.9167°E, -24.7167°S). Historical water extent only — not current water area, dam capacity, official WUC shoreline, or flood extent.',
+    geometry: DE_AFRICA_GABORONE_DAM_WATERBODY.geometry,
+  },
+  {
+    id: 'hydrosheds-notwane-catchment',
+    name: 'Notwane Upstream Catchment (HydroBASINS L7)',
+    placeType: 'Upstream River Catchment (3 Sub-Basins)',
+    source:
+      'HydroBASINS Africa L7 (HYBAS_ID 1071580810, 1071585930, 1071585980; 5,197.3 km²)',
+    attribution: NOTWANE_CATCHMENT_METADATA.attribution,
+    sourceUrl: 'https://www.hydrosheds.org/products/hydrobasins',
+    license: NOTWANE_CATCHMENT_METADATA.license,
+    verificationStatus: 'verified',
+    verificationNotes:
+      'Verified HydroBASINS Level 7 catchment topology draining upstream sub-basins 1071585930 & 1071585980 into Gaborone Dam sub-basin 1071580810.',
+    geometry: NOTWANE_UPSTREAM_CATCHMENT_GEOMETRY,
+  },
+  {
     id: 'unconfigured-gaborone-dam',
-    name: 'Gaborone Water Dam Reservoir',
-    placeType: 'Bulk Hydrological Reservoir',
+    name: 'Gaborone Dam Official WUC Reservoir Shoreline',
+    placeType: 'Official Reservoir High-Water Boundary',
     source: 'Unconfigured',
-    attribution: 'Pending authoritative boundary',
+    attribution: 'Pending authoritative WUC boundary',
     sourceUrl: '',
     license: 'Pending',
     verificationStatus: 'unconfigured',
     verificationNotes:
-      'No facility/reservoir boundary configured. Demo asset uses a point marker only and is not substituted as an AOI.',
+      'DE Africa Waterbody ked7m5wwuf provides historical water extent only, not an official Water Utilities Corporation (WUC) high-water reservoir shoreline or storage curve.',
     neededBoundarySource:
-      'Water Utilities Corporation (WUC) / Dept. of Water & Sanitation reservoir high-water shoreline Polygon GeoJSON',
+      'Water Utilities Corporation (WUC) / Dept. of Water & Sanitation official reservoir high-water shoreline Polygon GeoJSON',
     geometry: null,
   },
   {

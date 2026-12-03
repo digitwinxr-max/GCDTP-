@@ -364,31 +364,37 @@ export const LeftWorkspace: React.FC<LeftWorkspaceProps> = ({
                 <span className="text-slate-400 font-bold uppercase tracking-wider text-[8.5px]">
                   EO Imagery
                 </span>
-                <span className="text-slate-200">Planetary Computer + Demo</span>
+                <span className="text-slate-200">PC S2-L2A · DE Africa WOfS</span>
                 <span className="text-[8.5px] text-cyan-400 font-semibold">
-                  S2-L2A (Gaborone ADM2) · Catalog Samples
+                  Live (Polygon Clipped) · Demo Samples
                 </span>
               </div>
               <div className="flex flex-col gap-0.5 pl-1.5">
                 <span className="text-slate-400 font-bold uppercase tracking-wider text-[8.5px]">
-                  Weather Feed
+                  Weather &amp; Rainfall
                 </span>
-                <span className="text-slate-200">Open-Meteo API</span>
-                <span className="text-[8.5px] text-[#1B7F79] font-semibold">Live (Fallback on Error)</span>
+                <span className="text-slate-200">Open-Meteo · RAMP/CHIRPS</span>
+                <span className="text-[8.5px] text-[#1B7F79] font-semibold">
+                  Live Point · CHIRPS Unavailable
+                </span>
               </div>
               <div className="flex flex-col gap-0.5 border-r border-[#0B2545]/30 pr-1.5 pt-1.5 border-t border-slate-800/40">
                 <span className="text-slate-400 font-bold uppercase tracking-wider text-[8.5px]">
-                  Infrastructure
+                  Hydro &amp; Twins
                 </span>
-                <span className="text-slate-200">SADC Asset Registry</span>
-                <span className="text-[8.5px] text-amber-400 font-semibold">Demo Dataset (16 Twins)</span>
+                <span className="text-slate-200">DEA Waterbodies · HydroSHEDS</span>
+                <span className="text-[8.5px] text-sky-300 font-semibold">
+                  Historical/Static · 16 Demo Twins
+                </span>
               </div>
               <div className="flex flex-col gap-0.5 pl-1.5 pt-1.5 border-t border-slate-800/40">
                 <span className="text-slate-400 font-bold uppercase tracking-wider text-[8.5px]">
-                  Elevation / Terrain
+                  Flood / Exposure / DEM
                 </span>
-                <span className="text-slate-200">Cesium Ellipsoid</span>
-                <span className="text-[8.5px] text-slate-400 font-semibold">Ellipsoid (No DEM Connected)</span>
+                <span className="text-slate-200">Forecast · Exposure · Terrain</span>
+                <span className="text-[8.5px] text-amber-300 font-semibold">
+                  Unavailable · Not Assessed · Ellipsoid
+                </span>
               </div>
             </div>
           </div>
