@@ -9,10 +9,32 @@ import {
   clampToApprovedBoundedOsmBbox,
   queryOverpassWithFailover,
 } from './src/utils/osmContextService';
+import {
+  getDb,
+  getOverviewPayload,
+  listAlertLogs,
+  listAssets,
+  listEra5Baselines,
+  listObservations,
+  listPolygonRiskDates,
+  listPolygonRisks,
+  listRiskScores,
+  listSimulationRuns,
+  saveSimulationRun,
+  updateAlertStatusInDb,
+  updateAssetSensitivity,
+} from './server/db';
+import { getGeoCatalog } from './server/geoCatalog';
+import { getIngestHealthSummary, runIngest, startIngestScheduler } from './server/ingest';
+import { runScenarioSimulation } from './server/riskEngine';
+import { generateGroundedBriefing } from './server/briefing';
+import { runPlatformAudit } from './server/audit';
 import type {
   AoiBoundaryRecord,
   GaboroneNotwaneHydroStatus,
   OsmContextResponse,
+  PolygonLayerId,
+  PolygonRiskRecord,
   Sentinel2SceneMetadata,
   StacSearchStatus,
   WofsAoiId,
@@ -24,7 +46,7 @@ dotenv.config();
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
 const PC_STAC_SEARCH_URL = 'https://planetarycomputer.microsoft.com/api/stac/v1/search';
 const DEA_STAC_SEARCH_URL = 'https://explorer.digitalearth.africa/stac/search';
 const DEA_OWS_URL = 'https://ows.digitalearth.africa/';
@@ -654,7 +676,7 @@ async function startServer() {
       ].join('\n');
 
       const response = await ai.models.generateContent({
-        model: 'gemini-2.5-flash',
+        model: process.env.GEMINI_MODEL || 'gemini-4-hydrogen',
         contents: prompt,
       });
 
@@ -672,6 +694,389 @@ async function startServer() {
         source: 'fallback',
       });
     }
+  });
+
+  // Initialize SQLite DB and 3h/30m auto-ingest scheduler
+  getDb();
+  startIngestScheduler();
+
+  app.get('/api/health', (_req, res) => {
+    const db = getDb();
+    const assetCount = (db.prepare('SELECT COUNT(*) as cnt FROM assets').get() as { cnt: number }).cnt;
+    const obsCount = (db.prepare('SELECT COUNT(*) as cnt FROM observations').get() as { cnt: number }).cnt;
+    const ingestSummary = getIngestHealthSummary();
+    res.json({
+      ok: true,
+      db: 'sqlite',
+      assetCount,
+      observationCount: obsCount,
+      ingest: ingestSummary,
+      serverTime: new Date().toISOString(),
+    });
+  });
+
+  app.get('/api/overview', (_req, res) => {
+    res.json(getOverviewPayload());
+  });
+
+  app.post('/api/ingest', async (req, res) => {
+    const body = (req.body ?? {}) as {
+      forceSynthetic?: boolean;
+      allowSyntheticFallback?: boolean;
+    };
+    const result = await runIngest({
+      forceSynthetic: Boolean(body.forceSynthetic),
+      allowSyntheticFallback: Boolean(body.allowSyntheticFallback),
+    });
+    const statusCode = result.status === 'failed' ? 502 : 200;
+    res.status(statusCode).json({
+      ...result,
+      overview: getOverviewPayload(),
+    });
+  });
+
+  app.patch('/api/alerts', (req, res) => {
+    const { id, status, actor, note } = (req.body ?? {}) as {
+      id?: string;
+      status?: string;
+      actor?: string;
+      note?: string;
+    };
+    if (!id || (status !== 'open' && status !== 'acknowledged' && status !== 'resolved')) {
+      return res.status(400).json({ error: 'Valid alert id and status (open|acknowledged|resolved) required.' });
+    }
+    const updated = updateAlertStatusInDb(
+      id,
+      status,
+      typeof actor === 'string' && actor.trim() ? actor.trim() : 'Operator',
+      typeof note === 'string' ? note.trim() : ''
+    );
+    if (!updated) {
+      return res.status(404).json({ error: `Alert "${id}" not found.` });
+    }
+    return res.json({ alert: updated, logs: listAlertLogs(50) });
+  });
+
+  app.get('/api/alerts/logs', (_req, res) => {
+    res.json({ logs: listAlertLogs(100) });
+  });
+
+  app.get('/api/polygons/risk', (req, res) => {
+    const rawLayer = typeof req.query.layer === 'string' ? req.query.layer : 'h3-res4';
+    const layer: PolygonLayerId =
+      rawLayer === 'h3-res5' || rawLayer === 'catchments' || rawLayer === 'adm1'
+        ? rawLayer
+        : 'h3-res4';
+    const requestedDate = typeof req.query.date === 'string' ? req.query.date : undefined;
+
+    const queryLayer: PolygonLayerId = layer === 'h3-res5' ? 'h3-res4' : layer;
+    const dates = listPolygonRiskDates(queryLayer);
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const targetDate =
+      requestedDate && dates.includes(requestedDate)
+        ? requestedDate
+        : dates.includes(todayStr)
+        ? todayStr
+        : dates[dates.length - 1] ?? todayStr;
+
+    const baseRows = dates.length > 0 ? listPolygonRisks(queryLayer, targetDate) : [];
+    let rows: PolygonRiskRecord[] = baseRows;
+    if (layer === 'h3-res5' && baseRows.length > 0) {
+      const catalog = getGeoCatalog();
+      const parentMap = new Map(baseRows.map((r) => [r.polygonId, r]));
+      rows = catalog.h3Res5
+        .map((cell): PolygonRiskRecord | null => {
+          const parentRow = cell.parentH3Res4 ? parentMap.get(cell.parentH3Res4) : undefined;
+          if (!parentRow) return null;
+          return {
+            ...parentRow,
+            polygonId: cell.polygonId,
+            layer: 'h3-res5',
+            source: `${parentRow.source} (parent H3 res-4)`,
+          };
+        })
+        .filter((r): r is PolygonRiskRecord => r !== null);
+    }
+
+    res.json({
+      layer,
+      date: targetDate,
+      availableDates: dates,
+      count: rows.length,
+      source: rows[0]?.source ?? null,
+      fetchedAt: rows[0]?.fetchedAt ?? null,
+      rows,
+    });
+  });
+
+  app.get('/api/polygons/risk-series', (req, res) => {
+    const rawLayer = typeof req.query.layer === 'string' ? req.query.layer : 'h3-res4';
+    const layer: PolygonLayerId =
+      rawLayer === 'h3-res5' || rawLayer === 'catchments' || rawLayer === 'adm1'
+        ? rawLayer
+        : 'h3-res4';
+    const queryLayer: PolygonLayerId = layer === 'h3-res5' ? 'h3-res4' : layer;
+    const dates = listPolygonRiskDates(queryLayer);
+    const allRows = dates.length > 0 ? listPolygonRisks(queryLayer) : [];
+    const byDate: Record<string, PolygonRiskRecord[]> = {};
+    for (const d of dates) byDate[d] = [];
+    for (const r of allRows) {
+      if (!byDate[r.date]) byDate[r.date] = [];
+      byDate[r.date].push(r);
+    }
+
+    res.json({
+      layer,
+      dates,
+      totalRows: allRows.length,
+      era5RegionsCached: Math.round(listEra5Baselines().length / 366),
+      source: allRows[0]?.source ?? null,
+      fetchedAt: allRows[0]?.fetchedAt ?? null,
+      byDate,
+    });
+  });
+
+  app.patch('/api/assets/:id', (req, res) => {
+    const assetId = req.params.id;
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const updated = updateAssetSensitivity(assetId, {
+      floodSensitivity: typeof body.floodSensitivity === 'number' ? body.floodSensitivity : undefined,
+      droughtSensitivity: typeof body.droughtSensitivity === 'number' ? body.droughtSensitivity : undefined,
+      heatSensitivity: typeof body.heatSensitivity === 'number' ? body.heatSensitivity : undefined,
+      soilCapacityMm: typeof body.soilCapacityMm === 'number' ? body.soilCapacityMm : undefined,
+      floodThresholdMm: typeof body.floodThresholdMm === 'number' ? body.floodThresholdMm : undefined,
+      heatThresholdC: typeof body.heatThresholdC === 'number' ? body.heatThresholdC : undefined,
+      notes: typeof body.notes === 'string' ? body.notes : undefined,
+    });
+    if (!updated) {
+      return res.status(404).json({ error: `Asset "${assetId}" not found.` });
+    }
+    return res.json({ asset: updated });
+  });
+
+  app.get('/api/simulate', (_req, res) => {
+    res.json({ runs: listSimulationRuns(20) });
+  });
+
+  app.post('/api/simulate', (req, res) => {
+    const body = (req.body ?? {}) as {
+      name?: string;
+      scope?: 'portfolio' | 'asset';
+      targetAssetId?: string;
+      rainMmPerDay?: number;
+      tempDeltaC?: number;
+      durationDays?: number;
+      horizonDays?: number;
+    };
+    const assets = listAssets();
+    const overview = getOverviewPayload();
+    const scope: 'portfolio' | 'asset' = body.scope === 'asset' ? 'asset' : 'portfolio';
+    const targetAssetId = scope === 'asset' ? body.targetAssetId || assets[0]?.id || null : null;
+    const params = {
+      name: body.name || `${scope === 'asset' ? targetAssetId : 'Portfolio'} · ${body.rainMmPerDay ?? 55}mm · ${body.durationDays ?? 3}d`,
+      scope,
+      targetAssetId: targetAssetId ?? undefined,
+      rainMmPerDay: Number(body.rainMmPerDay ?? 55),
+      tempDeltaC: Number(body.tempDeltaC ?? 1.5),
+      durationDays: Number(body.durationDays ?? 3),
+      horizonDays: Number(body.horizonDays ?? 14),
+    };
+
+    const { results, summary } = runScenarioSimulation(assets, overview.observationsByAsset, params);
+    const saved = saveSimulationRun({
+      id: `sim-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      name: params.name,
+      scope,
+      targetAssetId,
+      params,
+      summary,
+      results,
+    });
+    res.json({ run: saved });
+  });
+
+  app.post('/api/briefing', async (req, res) => {
+    const body = (req.body ?? {}) as {
+      stageId?: string;
+      stageName?: string;
+      selectedAssetId?: string;
+      activeLayers?: string[];
+      question?: string;
+    };
+    const overview = getOverviewPayload();
+    const briefing = await generateGroundedBriefing(overview, body);
+    res.json(briefing);
+  });
+
+  app.get('/api/audit', async (req, res) => {
+    const renderedLayerCount =
+      typeof req.query.renderedLayerCount === 'string'
+        ? Number(req.query.renderedLayerCount)
+        : undefined;
+    const legendCount =
+      typeof req.query.legendCount === 'string'
+        ? Number(req.query.legendCount)
+        : undefined;
+    const probeUrl = typeof req.query.probeUrl === 'string' ? req.query.probeUrl : undefined;
+    const audit = await runPlatformAudit({
+      renderedLayerCount: Number.isFinite(renderedLayerCount) ? renderedLayerCount : undefined,
+      legendCount: Number.isFinite(legendCount) ? legendCount : undefined,
+      probeUrl,
+    });
+    res.json(audit);
+  });
+
+  app.post('/api/datasets/validate', (req, res) => {
+    const body = (req.body ?? {}) as {
+      format?: string;
+      filename?: string;
+      content?: string;
+    };
+    const content = typeof body.content === 'string' ? body.content.trim() : '';
+    if (!content) {
+      return res.status(400).json({ valid: false, errors: ['File content is empty.'] });
+    }
+    if (content.length > 512 * 1024) {
+      return res.status(400).json({ valid: false, errors: ['File exceeds 512 KB upload validation limit.'] });
+    }
+
+    const fmt = body.format === 'geojson' || body.filename?.endsWith('.geojson') || body.filename?.endsWith('.json')
+      ? 'geojson'
+      : 'csv';
+
+    if (fmt === 'geojson') {
+      try {
+        const parsed = JSON.parse(content) as {
+          type?: string;
+          features?: Array<{ type?: string; geometry?: { type?: string; coordinates?: unknown }; properties?: Record<string, unknown> }>;
+        };
+        if (parsed.type !== 'FeatureCollection' || !Array.isArray(parsed.features)) {
+          return res.status(400).json({
+            valid: false,
+            errors: ['GeoJSON must be a FeatureCollection with a features array.'],
+          });
+        }
+        const errors: string[] = [];
+        parsed.features.forEach((f, idx) => {
+          if (f.type !== 'Feature' || !f.geometry || !f.geometry.type || !f.geometry.coordinates) {
+            errors.push(`Feature ${idx + 1} is missing valid geometry.`);
+          }
+        });
+        if (errors.length > 0) {
+          return res.status(400).json({ valid: false, errors: errors.slice(0, 10) });
+        }
+        return res.json({
+          valid: true,
+          format: 'geojson',
+          summary: `${parsed.features.length} valid GeoJSON feature(s) verified.`,
+          count: parsed.features.length,
+        });
+      } catch (err) {
+        return res.status(400).json({
+          valid: false,
+          errors: [err instanceof Error ? `Invalid JSON: ${err.message}` : 'Invalid GeoJSON syntax.'],
+        });
+      }
+    }
+
+    const lines = content.split(/\r?\n/).filter((l) => l.trim().length > 0);
+    if (lines.length < 2) {
+      return res.status(400).json({
+        valid: false,
+        errors: ['CSV must include a header row and at least one data row.'],
+      });
+    }
+    const headers = lines[0].split(',').map((h) => h.trim());
+    if (headers.length < 2 || !headers.some((h) => /asset|id|date|lat|name/i.test(h))) {
+      return res.status(400).json({
+        valid: false,
+        errors: ['CSV header must contain recognized columns (e.g. assetId, date, lat/lon, or name).'],
+      });
+    }
+    const rowErrors: string[] = [];
+    for (let i = 1; i < lines.length; i++) {
+      const cols = lines[i].split(',');
+      if (cols.length !== headers.length) {
+        rowErrors.push(`Row ${i + 1} has ${cols.length} column(s); expected ${headers.length}.`);
+      }
+    }
+    if (rowErrors.length > 0) {
+      return res.status(400).json({ valid: false, errors: rowErrors.slice(0, 10) });
+    }
+    return res.json({
+      valid: true,
+      format: 'csv',
+      summary: `${lines.length - 1} CSV row(s) across ${headers.length} column(s) verified.`,
+      count: lines.length - 1,
+      headers,
+    });
+  });
+
+  app.get('/api/export', (req, res) => {
+    const assetId = typeof req.query.assetId === 'string' ? req.query.assetId : undefined;
+    const format = req.query.format === 'json' ? 'json' : 'csv';
+    const observations = listObservations(assetId);
+    const scores = listRiskScores(assetId);
+
+    if (format === 'json') {
+      return res.json({ assetId: assetId ?? 'all', observations, scores });
+    }
+
+    const scoreMap = new Map<string, (typeof scores)[number]>();
+    for (const s of scores) {
+      scoreMap.set(`${s.assetId}|${s.date}`, s);
+    }
+
+    const headers = [
+      'assetId',
+      'date',
+      'isForecast',
+      'precipMm',
+      'tempMaxC',
+      'tempMinC',
+      'et0Mm',
+      'windMaxKmh',
+      'riverDischargeM3s',
+      'waterStoreMm',
+      'floodIndex',
+      'droughtIndex',
+      'heatIndex',
+      'compositeRisk',
+      'riskLevel',
+      'source',
+      'fetchedAt',
+    ];
+    const lines = [headers.join(',')];
+    for (const o of observations) {
+      const sc = scoreMap.get(`${o.assetId}|${o.date}`);
+      lines.push(
+        [
+          o.assetId,
+          o.date,
+          o.isForecast ? 'true' : 'false',
+          o.precipMm ?? '',
+          o.tempMaxC ?? '',
+          o.tempMinC ?? '',
+          o.et0Mm ?? '',
+          o.windMaxKmh ?? '',
+          o.riverDischargeM3s ?? '',
+          sc?.waterStoreMm ?? '',
+          sc?.floodIndex ?? '',
+          sc?.droughtIndex ?? '',
+          sc?.heatIndex ?? '',
+          sc?.compositeRisk ?? '',
+          sc?.riskLevel ?? '',
+          `"${String(o.source).replace(/"/g, '""')}"`,
+          o.fetchedAt,
+        ].join(',')
+      );
+    }
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="gcdtp-export-${assetId || 'portfolio'}.csv"`
+    );
+    return res.send(lines.join('\n'));
   });
 
   if (process.env.NODE_ENV !== 'production') {

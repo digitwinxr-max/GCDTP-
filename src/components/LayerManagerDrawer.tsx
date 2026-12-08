@@ -1,0 +1,1206 @@
+import React, { useState } from 'react';
+import {
+  AlertTriangle,
+  Building2,
+  ChevronDown,
+  ChevronRight,
+  CloudRain,
+  Compass,
+  ExternalLink,
+  Layers,
+  Map as MapIcon,
+  MapPin,
+  RefreshCw,
+  Satellite,
+  ShieldAlert,
+  Sparkles,
+  Waves,
+  X,
+} from 'lucide-react';
+import { CHIRPS_PRELIM_SPEC, CHIRPS_RAINFALL_RAMP } from '../data/chirpsConfig';
+import {
+  DE_AFRICA_GABORONE_DAM_WATERBODY,
+  NOTWANE_CATCHMENT_METADATA,
+  NOTWANE_RIVER_METADATA,
+  WOFS_OBSERVATIONS_LEGEND,
+} from '../data/gaboroneNotwaneHydro';
+import {
+  formatNdviRangeLabel,
+  getNdviLegendGradientCss,
+  SENTINEL2_NDVI_SPEC,
+} from '../data/sentinel2Config';
+import {
+  AoiBoundaryRecord,
+  GaboroneNotwaneHydroStatus,
+  OsmContextResponse,
+  OsmContextStatus,
+  SecurityEvent,
+  Sentinel2Mode,
+  Sentinel2SceneMetadata,
+  StacSearchStatus,
+  WofsAoiId,
+} from '../types/gcdtp';
+
+type AccordionKey =
+  | 'basemap'
+  | 'eo'
+  | 'water'
+  | 'weather'
+  | 'infrastructure'
+  | 'overlays';
+
+interface WeatherNodeSummary {
+  temperature_2m: number;
+  relative_humidity_2m: number;
+  wind_speed_10m: number;
+}
+
+export interface LayerManagerDrawerProps {
+  onClose: () => void;
+  basemapMode: 'satellite' | 'dark' | 'light';
+  onChangeBasemapMode: (mode: 'satellite' | 'dark' | 'light') => void;
+  onResetCamera: () => void;
+  onZoomDam: () => void;
+  onZoomCatchment: () => void;
+  showRealS2: boolean;
+  onToggleRealS2: () => void;
+  verifiedAois: AoiBoundaryRecord[];
+  selectedAoi: AoiBoundaryRecord | null;
+  onSelectAoi: (aoiId: string) => void;
+  unconfiguredAois: AoiBoundaryRecord[];
+  s2Mode: Sentinel2Mode;
+  onChangeS2Mode: (mode: Sentinel2Mode) => void;
+  s2Status: StacSearchStatus;
+  s2StatusMessage: string | null;
+  s2Scene: Sentinel2SceneMetadata | null;
+  s2TileWarning: string | null;
+  onRefreshStac: () => void;
+  onZoomS2Aoi: () => void;
+  showSatellite: boolean;
+  onToggleSatellite: () => void;
+  overlayOpacity: number;
+  onChangeOpacity: (alpha: number) => void;
+  showHistoricalWaterExtent: boolean;
+  onToggleHistoricalWaterExtent: () => void;
+  showNotwaneRiverAndCatchment: boolean;
+  onToggleNotwaneRiverAndCatchment: () => void;
+  wofsAoiId: WofsAoiId;
+  onSelectWofsAoi: (aoiId: WofsAoiId) => void;
+  onZoomWofsAoi: (aoiId: WofsAoiId) => void;
+  showWofsObservedWater: boolean;
+  onToggleWofsObservedWater: () => void;
+  showChirpsRainfall: boolean;
+  onToggleChirpsRainfall: () => void;
+  wofsTileWarning: string | null;
+  hydroStatus: GaboroneNotwaneHydroStatus | null;
+  hydroLoading: boolean;
+  hydroError: string | null;
+  onRefreshHydro: () => void;
+  onInspectInSentinel2: (aoiId: string) => void;
+  showWeatherNodes: boolean;
+  onToggleWeatherNodes: () => void;
+  weatherNodes: {
+    gaborone: WeatherNodeSummary;
+    maun: WeatherNodeSummary;
+    kasane: WeatherNodeSummary;
+  } | null;
+  weatherStatus: 'loading' | 'live' | 'fallback';
+  weatherUpdatedAt: string | null;
+  weatherLoading: boolean;
+  onRefreshWeather: () => void;
+  showOsmContext: boolean;
+  osmStatus: OsmContextStatus;
+  osmData: OsmContextResponse | null;
+  osmMessage: string | null;
+  onFetchOsmContext: () => void;
+  onClearOsmContext: () => void;
+  securityEvents: SecurityEvent[];
+  onFlyToSecurity: (sec: SecurityEvent) => void;
+  onToggleResolveSecurity: (secId: string) => void;
+  activeLayers: string[];
+  onToggleLayer: (layerId: string) => void;
+}
+
+export const RENDERABLE_OVERLAY_LAYERS = [
+  { id: 'flood-risk', name: 'Okavango flood zone overlay' },
+  { id: 'drought-risk', name: 'Kalahari drought envelope' },
+  { id: 'heat-stress', name: 'Surface thermal anomaly zone' },
+  { id: 'eo-fire', name: 'Chobe hotspot fire indicator' },
+  { id: 'gee-bbox', name: 'Gaborone CBD sandbox boundary' },
+];
+
+export const LayerManagerDrawer: React.FC<LayerManagerDrawerProps> = ({
+  onClose,
+  basemapMode,
+  onChangeBasemapMode,
+  onResetCamera,
+  onZoomDam,
+  onZoomCatchment,
+  showRealS2,
+  onToggleRealS2,
+  verifiedAois,
+  selectedAoi,
+  onSelectAoi,
+  unconfiguredAois,
+  s2Mode,
+  onChangeS2Mode,
+  s2Status,
+  s2StatusMessage,
+  s2Scene,
+  s2TileWarning,
+  onRefreshStac,
+  onZoomS2Aoi,
+  showSatellite,
+  onToggleSatellite,
+  overlayOpacity,
+  onChangeOpacity,
+  showHistoricalWaterExtent,
+  onToggleHistoricalWaterExtent,
+  showNotwaneRiverAndCatchment,
+  onToggleNotwaneRiverAndCatchment,
+  wofsAoiId,
+  onSelectWofsAoi,
+  onZoomWofsAoi,
+  showWofsObservedWater,
+  onToggleWofsObservedWater,
+  showChirpsRainfall,
+  onToggleChirpsRainfall,
+  wofsTileWarning,
+  hydroStatus,
+  hydroLoading,
+  hydroError,
+  onRefreshHydro,
+  onInspectInSentinel2,
+  showWeatherNodes,
+  onToggleWeatherNodes,
+  weatherNodes,
+  weatherStatus,
+  weatherUpdatedAt,
+  weatherLoading,
+  onRefreshWeather,
+  showOsmContext,
+  osmStatus,
+  osmData,
+  osmMessage,
+  onFetchOsmContext,
+  onClearOsmContext,
+  securityEvents,
+  onFlyToSecurity,
+  onToggleResolveSecurity,
+  activeLayers,
+  onToggleLayer,
+}) => {
+  const [openSection, setOpenSection] = useState<AccordionKey | null>('eo');
+  const [showUnconfiguredAois, setShowUnconfiguredAois] = useState(false);
+  const [showPerimeterEvents, setShowPerimeterEvents] = useState(false);
+
+  const toggleSection = (key: AccordionKey) => {
+    setOpenSection((prev) => (prev === key ? null : key));
+  };
+
+  const wofs = hydroStatus?.wofs;
+  const renderableWofs = wofs?.renderableWmsScene;
+  const chirps = hydroStatus?.chirpsRamp;
+
+  const waterActiveCount =
+    (showHistoricalWaterExtent ? 1 : 0) +
+    (showNotwaneRiverAndCatchment ? 1 : 0) +
+    (showWofsObservedWater && renderableWofs ? 1 : 0) +
+    (showChirpsRainfall && chirps && chirps.status !== 'unavailable' ? 1 : 0);
+
+  const eoActiveCount =
+    (showRealS2 && s2Scene ? 1 : 0) + (showSatellite ? 1 : 0);
+
+  const infraActiveCount =
+    (showOsmContext && osmData?.status === 'ok' ? 1 : 0) +
+    (activeLayers.includes('perimeter-security') ? 1 : 0);
+
+  const overlaysActiveCount = RENDERABLE_OVERLAY_LAYERS.filter((l) =>
+    activeLayers.includes(l.id)
+  ).length;
+
+  const renderToggleRow = (
+    checked: boolean,
+    onChange: () => void,
+    label: string,
+    statusLabel?: string,
+    statusTone = 'text-slate-300 border-slate-700 bg-slate-900'
+  ) => (
+    <div className="flex items-center justify-between gap-2">
+      <label className="flex items-center gap-2 cursor-pointer text-xs text-slate-100 font-medium min-w-0">
+        <input
+          type="checkbox"
+          checked={checked}
+          onChange={onChange}
+          className="accent-[#1B7F79] w-4 h-4 rounded cursor-pointer shrink-0"
+        />
+        <span className="truncate">{label}</span>
+      </label>
+      {statusLabel && (
+        <span
+          className={`px-2 py-0.5 rounded border text-xs shrink-0 ${statusTone}`}
+        >
+          {statusLabel}
+        </span>
+      )}
+    </div>
+  );
+
+  const accordionHeaderClass =
+    'w-full px-3.5 py-3 flex items-center justify-between text-left hover:bg-slate-800/40 transition cursor-pointer';
+
+  return (
+    <div className="flex flex-col w-full h-full bg-[#040e1a]/96 backdrop-blur-md border border-slate-800 rounded-xl max-md:rounded-none overflow-hidden shadow-2xl text-slate-200">
+      <div className="px-4 py-3 border-b border-slate-800 bg-slate-950/70 flex items-center justify-between gap-2 shrink-0">
+        <div className="flex items-center gap-2 min-w-0">
+          <Layers className="w-4 h-4 text-[#1B7F79] shrink-0" />
+          <div className="min-w-0">
+            <h2 className="text-sm font-display font-semibold text-white truncate">
+              Layer Manager
+            </h2>
+            <p className="text-xs text-slate-300 truncate">
+              Basemap, Earth observation, hydrology &amp; context
+            </p>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Close Layer Manager"
+          className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg bg-slate-900 border border-slate-800 text-slate-300 hover:text-white cursor-pointer shrink-0"
+        >
+          <X className="w-4 h-4" />
+        </button>
+      </div>
+
+      <div className="flex-1 overflow-y-auto divide-y divide-slate-800/80 text-xs">
+        {/* 1. Basemap */}
+        <section>
+          <button
+            type="button"
+            onClick={() => toggleSection('basemap')}
+            className={accordionHeaderClass}
+          >
+            <div className="flex items-center gap-2">
+              {openSection === 'basemap' ? (
+                <ChevronDown className="w-4 h-4 text-slate-300" />
+              ) : (
+                <ChevronRight className="w-4 h-4 text-slate-300" />
+              )}
+              <MapIcon className="w-4 h-4 text-slate-200" />
+              <span className="font-medium text-slate-100">Basemap &amp; camera</span>
+            </div>
+            <span className="text-xs text-slate-300">
+              {basemapMode === 'satellite'
+                ? 'ArcGIS'
+                : basemapMode === 'dark'
+                ? 'Carto Dark'
+                : 'Carto Light'}
+            </span>
+          </button>
+
+          {openSection === 'basemap' && (
+            <div className="px-3.5 pb-3.5 pt-1 space-y-3 bg-slate-950/35">
+              <div className="grid grid-cols-3 gap-1.5">
+                {(
+                  [
+                    { id: 'satellite', label: 'ArcGIS Imagery' },
+                    { id: 'dark', label: 'Carto Dark' },
+                    { id: 'light', label: 'Carto Light' },
+                  ] as const
+                ).map((mode) => (
+                  <button
+                    key={mode.id}
+                    type="button"
+                    onClick={() => onChangeBasemapMode(mode.id)}
+                    className={`px-2 py-1.5 rounded-lg border text-xs font-medium cursor-pointer transition ${
+                      basemapMode === mode.id
+                        ? 'bg-[#1B7F79]/20 border-[#1B7F79] text-teal-200'
+                        : 'bg-slate-900 border-slate-800 text-slate-300 hover:border-slate-700'
+                    }`}
+                  >
+                    {mode.label}
+                  </button>
+                ))}
+              </div>
+              <div className="space-y-1.5">
+                <span className="text-xs text-slate-300 block">Camera focus</span>
+                <div className="grid grid-cols-3 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={onResetCamera}
+                    className="px-2 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-200 hover:text-white cursor-pointer"
+                  >
+                    Regional
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onZoomDam}
+                    className="px-2 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-200 hover:text-white cursor-pointer"
+                  >
+                    Gaborone Dam
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onZoomCatchment}
+                    className="px-2 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-200 hover:text-white cursor-pointer"
+                  >
+                    Catchment
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+        </section>
+
+        {/* 2. EO Imagery */}
+        <section>
+          <button
+            type="button"
+            onClick={() => toggleSection('eo')}
+            className={accordionHeaderClass}
+          >
+            <div className="flex items-center gap-2">
+              {openSection === 'eo' ? (
+                <ChevronDown className="w-4 h-4 text-slate-300" />
+              ) : (
+                <ChevronRight className="w-4 h-4 text-slate-300" />
+              )}
+              <Satellite className="w-4 h-4 text-cyan-400" />
+              <span className="font-medium text-slate-100">Earth observation</span>
+            </div>
+            <span className="font-mono text-xs text-cyan-300 tabular-nums">
+              {eoActiveCount} active
+            </span>
+          </button>
+
+          {openSection === 'eo' && (
+            <div className="px-3.5 pb-3.5 pt-1 space-y-3 bg-slate-950/35">
+              <div className="p-3 rounded-xl bg-slate-900/70 border border-slate-800 space-y-2.5">
+                {renderToggleRow(
+                  showRealS2,
+                  onToggleRealS2,
+                  'Sentinel-2 L2A (Planetary Computer)',
+                  s2Status === 'ok'
+                    ? 'Live'
+                    : s2Status === 'stale'
+                    ? 'Stale'
+                    : s2Status === 'loading'
+                    ? 'Loading'
+                    : s2Status === 'throttled'
+                    ? '429'
+                    : s2Status === 'network-error'
+                    ? 'Error'
+                    : 'On-demand',
+                  s2Status === 'ok'
+                    ? 'text-cyan-300 border-cyan-500/35 bg-cyan-500/10'
+                    : s2Status === 'network-error'
+                    ? 'text-rose-300 border-rose-500/35 bg-rose-500/10'
+                    : 'text-slate-300 border-slate-700 bg-slate-900'
+                )}
+
+                {verifiedAois.length > 0 && (
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="s2-aoi-select"
+                      className="text-xs text-slate-300 block"
+                    >
+                      Verified AOI boundary
+                    </label>
+                    <div className="flex gap-1.5">
+                      <select
+                        id="s2-aoi-select"
+                        value={selectedAoi?.id || ''}
+                        onChange={(e) => onSelectAoi(e.target.value)}
+                        className="flex-1 bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-cyan-500 cursor-pointer"
+                      >
+                        {verifiedAois.map((aoi) => (
+                          <option key={aoi.id} value={aoi.id}>
+                            {aoi.name}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        onClick={onZoomS2Aoi}
+                        className="px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs text-cyan-200 hover:text-white flex items-center gap-1 cursor-pointer shrink-0"
+                        title="Zoom to verified AOI boundary"
+                      >
+                        <MapPin className="w-3.5 h-3.5" />
+                        <span>Zoom</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {selectedAoi && (
+                  <div className="text-xs text-slate-300 space-y-0.5 bg-slate-950/60 border border-slate-800/80 rounded-lg p-2">
+                    <div className="text-slate-100 font-medium">{selectedAoi.attribution}</div>
+                    <div>
+                      {selectedAoi.source} · {selectedAoi.license}
+                    </div>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => onChangeS2Mode('visual')}
+                    className={`px-2 py-1.5 rounded-lg border text-xs font-medium cursor-pointer transition ${
+                      s2Mode === 'visual'
+                        ? 'bg-cyan-500/20 border-cyan-400/50 text-cyan-200'
+                        : 'bg-slate-950 border-slate-800 text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    True color
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onChangeS2Mode('ndvi')}
+                    className={`px-2 py-1.5 rounded-lg border text-xs font-medium cursor-pointer transition ${
+                      s2Mode === 'ndvi'
+                        ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
+                        : 'bg-slate-950 border-slate-800 text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    {SENTINEL2_NDVI_SPEC.shortLabel}
+                  </button>
+                </div>
+
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-xs text-slate-300">
+                    <span>
+                      Layer opacity{' '}
+                      <span className="font-mono tabular-nums">
+                        {(overlayOpacity * 100).toFixed(0)}%
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={onRefreshStac}
+                      disabled={s2Status === 'loading'}
+                      className="px-2.5 py-1 rounded bg-slate-950 border border-slate-700 text-slate-200 hover:text-white flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                    >
+                      <RefreshCw
+                        className={`w-3.5 h-3.5 ${
+                          s2Status === 'loading' ? 'animate-spin text-cyan-400' : ''
+                        }`}
+                      />
+                      <span>Refresh STAC</span>
+                    </button>
+                  </div>
+                  <input
+                    type="range"
+                    min="0.10"
+                    max="0.95"
+                    step="0.05"
+                    value={overlayOpacity}
+                    onChange={(e) => onChangeOpacity(parseFloat(e.target.value))}
+                    className="w-full accent-cyan-400 h-1.5 bg-slate-800 rounded cursor-pointer"
+                  />
+                </div>
+
+                {(s2Status === 'no-scene' ||
+                  s2Status === 'throttled' ||
+                  s2Status === 'network-error') && (
+                  <div className="p-2.5 rounded-lg bg-amber-950/40 border border-amber-500/40 text-xs text-amber-200 flex items-start gap-1.5">
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>{s2StatusMessage}</span>
+                  </div>
+                )}
+
+                {s2TileWarning && (
+                  <div className="p-2.5 rounded-lg bg-amber-950/40 border border-amber-500/40 text-xs text-amber-200">
+                    {s2TileWarning}
+                  </div>
+                )}
+
+                {s2Scene && (
+                  <div className="bg-slate-950/70 border border-slate-800 rounded-lg p-2.5 space-y-1 text-xs">
+                    <div className="flex justify-between">
+                      <span className="text-slate-300">Acquired</span>
+                      <span className="font-mono text-slate-100 tabular-nums">
+                        {new Date(s2Scene.datetime).toISOString().replace('T', ' ').slice(0, 16)}{' '}
+                        UTC
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-300">Cloud / age</span>
+                      <span className="font-mono text-slate-100 tabular-nums">
+                        {s2Scene.cloudCover}% · {s2Scene.ageDays}d{s2Scene.stale ? ' (stale)' : ''}
+                      </span>
+                    </div>
+                    <div className="font-mono text-xs text-cyan-200 break-all">{s2Scene.id}</div>
+                  </div>
+                )}
+
+                {s2Mode === 'ndvi' && (
+                  <div className="bg-emerald-950/20 border border-emerald-500/30 rounded-lg p-2.5 space-y-1.5 text-xs">
+                    <div className="font-medium text-emerald-300">{SENTINEL2_NDVI_SPEC.name}</div>
+                    <div className="text-slate-200 font-mono">
+                      {SENTINEL2_NDVI_SPEC.displayFormula} · {SENTINEL2_NDVI_SPEC.units} (
+                      {formatNdviRangeLabel()})
+                    </div>
+                    <div
+                      className="h-2.5 w-full rounded border border-white/15"
+                      style={{ background: getNdviLegendGradientCss() }}
+                    />
+                    <div className="flex justify-between font-mono text-xs text-slate-200 tabular-nums">
+                      {SENTINEL2_NDVI_SPEC.legendStops.map((stop) => (
+                        <span key={stop.label}>{stop.label}</span>
+                      ))}
+                    </div>
+                    <div className="text-xs text-amber-200 leading-snug">
+                      {SENTINEL2_NDVI_SPEC.nonThermalDisclaimer}
+                    </div>
+                  </div>
+                )}
+
+                {unconfiguredAois.length > 0 && (
+                  <div className="border-t border-slate-800/80 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowUnconfiguredAois((v) => !v)}
+                      className="w-full flex items-center justify-between text-xs text-slate-300 hover:text-white cursor-pointer"
+                    >
+                      <span>
+                        Unconfigured sites (
+                        <span className="font-mono tabular-nums">{unconfiguredAois.length}</span>)
+                      </span>
+                      {showUnconfiguredAois ? (
+                        <ChevronDown className="w-4 h-4" />
+                      ) : (
+                        <ChevronRight className="w-4 h-4" />
+                      )}
+                    </button>
+                    {showUnconfiguredAois && (
+                      <div className="mt-2 space-y-1.5">
+                        {unconfiguredAois.map((u) => (
+                          <div
+                            key={u.id}
+                            className="p-2 rounded bg-slate-950 border border-slate-800 text-xs"
+                          >
+                            <div className="text-slate-100 font-medium">{u.name}</div>
+                            <div className="text-slate-300">Needed: {u.neededBoundarySource}</div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <div className="p-3 rounded-xl bg-slate-900/70 border border-slate-800">
+                {renderToggleRow(
+                  showSatellite,
+                  onToggleSatellite,
+                  'Sentinel-5P orbital pass',
+                  'Simulated',
+                  'text-amber-200 border-amber-500/35 bg-amber-950/40'
+                )}
+              </div>
+            </div>
+          )}
+        </section>
+
+        {/* 3. Water & Rainfall */}
+        <section>
+          <button
+            type="button"
+            onClick={() => toggleSection('water')}
+            className={accordionHeaderClass}
+          >
+            <div className="flex items-center gap-2">
+              {openSection === 'water' ? (
+                <ChevronDown className="w-4 h-4 text-slate-300" />
+              ) : (
+                <ChevronRight className="w-4 h-4 text-slate-300" />
+              )}
+              <Waves className="w-4 h-4 text-sky-400" />
+              <span className="font-medium text-slate-100">Water &amp; rainfall</span>
+            </div>
+            <span className="font-mono text-xs text-sky-300 tabular-nums">
+              {waterActiveCount} active
+            </span>
+          </button>
+
+          {openSection === 'water' && (
+            <div className="px-3.5 pb-3.5 pt-1 space-y-3 bg-slate-950/35">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs text-slate-300">Gaborone Dam — Notwane hydrology</span>
+                <button
+                  type="button"
+                  onClick={onRefreshHydro}
+                  disabled={hydroLoading}
+                  className="px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 text-xs text-slate-200 hover:text-white flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 ${hydroLoading ? 'animate-spin text-sky-400' : ''}`}
+                  />
+                  <span>Refresh hydro</span>
+                </button>
+              </div>
+
+              {hydroError && (
+                <div className="p-2.5 rounded-lg bg-rose-950/40 border border-rose-500/40 text-rose-200 text-xs">
+                  {hydroError}
+                </div>
+              )}
+
+              <div className="p-3 rounded-xl bg-slate-900/70 border border-slate-800 space-y-2">
+                {renderToggleRow(
+                  showHistoricalWaterExtent,
+                  onToggleHistoricalWaterExtent,
+                  'Historical water extent',
+                  'Historical',
+                  'text-cyan-300 border-cyan-500/30 bg-cyan-500/10'
+                )}
+                <div className="text-xs text-slate-300 space-y-1.5">
+                  <div>
+                    {DE_AFRICA_GABORONE_DAM_WATERBODY.attribution} · UID{' '}
+                    <span className="font-mono text-cyan-200">
+                      {DE_AFRICA_GABORONE_DAM_WATERBODY.uid}
+                    </span>{' '}
+                    (wb_id{' '}
+                    <span className="font-mono">{DE_AFRICA_GABORONE_DAM_WATERBODY.wbId}</span> · ~
+                    <span className="font-mono tabular-nums">
+                      {DE_AFRICA_GABORONE_DAM_WATERBODY.areaKm2}
+                    </span>{' '}
+                    km²)
+                  </div>
+                  <div className="text-amber-200">
+                    Historical waterbody outline only — not current capacity or flood extent.
+                  </div>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={onZoomDam}
+                      className="px-2.5 py-1 rounded bg-slate-950 border border-slate-700 text-xs text-slate-200 hover:text-white cursor-pointer"
+                    >
+                      Zoom dam
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onInspectInSentinel2('dea-wb-ked7m5wwuf')}
+                      className="px-2.5 py-1 rounded bg-cyan-950/60 border border-cyan-500/30 text-xs text-cyan-200 hover:text-white cursor-pointer"
+                    >
+                      Inspect in Sentinel-2
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div className="p-3 rounded-xl bg-slate-900/70 border border-slate-800 space-y-2">
+                {renderToggleRow(
+                  showNotwaneRiverAndCatchment,
+                  onToggleNotwaneRiverAndCatchment,
+                  'Notwane river & upstream catchment',
+                  'Static',
+                  'text-slate-200 border-slate-700 bg-slate-800'
+                )}
+                <div className="text-xs text-slate-300 space-y-1.5">
+                  <div>
+                    HydroRIVERS{' '}
+                    <span className="font-mono tabular-nums">
+                      {NOTWANE_RIVER_METADATA.reachCount}
+                    </span>{' '}
+                    reaches (
+                    <span className="font-mono tabular-nums">
+                      {NOTWANE_RIVER_METADATA.totalLengthKm}
+                    </span>{' '}
+                    km) · HydroBASINS L7 (
+                    <span className="font-mono tabular-nums">
+                      {NOTWANE_CATCHMENT_METADATA.totalAreaKm2}
+                    </span>{' '}
+                    km²)
+                  </div>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={onZoomCatchment}
+                      className="px-2.5 py-1 rounded bg-slate-950 border border-slate-700 text-xs text-slate-200 hover:text-white cursor-pointer"
+                    >
+                      Zoom catchment
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onInspectInSentinel2('hydrosheds-notwane-catchment')}
+                      className="px-2.5 py-1 rounded bg-slate-950 border border-slate-700 text-xs text-slate-200 hover:text-white cursor-pointer"
+                    >
+                      Inspect in Sentinel-2
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div className="p-3 rounded-xl bg-slate-900/70 border border-slate-800 space-y-2">
+                {renderToggleRow(
+                  showWofsObservedWater,
+                  onToggleWofsObservedWater,
+                  'Observed surface water',
+                  wofs?.status === 'ok' && renderableWofs
+                    ? 'DE Africa WOfS'
+                    : hydroLoading
+                    ? 'Querying'
+                    : wofs?.status === 'no-scene'
+                    ? 'No scene'
+                    : wofs?.status === 'network-error'
+                    ? 'Unavailable'
+                    : 'On-demand',
+                  wofs?.status === 'ok' && renderableWofs
+                    ? 'text-blue-300 border-blue-500/35 bg-blue-500/10'
+                    : 'text-slate-300 border-slate-700 bg-slate-900'
+                )}
+
+                <div className="space-y-1">
+                  <label htmlFor="wofs-aoi-select" className="text-xs text-slate-300 block">
+                    Clipping AOI
+                  </label>
+                  <div className="flex gap-1.5">
+                    <select
+                      id="wofs-aoi-select"
+                      value={wofsAoiId}
+                      onChange={(e) => {
+                        const next = e.target.value as WofsAoiId;
+                        onSelectWofsAoi(next);
+                        onZoomWofsAoi(next);
+                      }}
+                      className="flex-1 bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-slate-100 focus:outline-none cursor-pointer"
+                    >
+                      <option value="dea-wb-ked7m5wwuf">
+                        Gaborone Dam — Historical extent
+                      </option>
+                      <option value="hydrosheds-notwane-catchment">
+                        Notwane upstream catchment
+                      </option>
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => onZoomWofsAoi(wofsAoiId)}
+                      className="px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-slate-200 hover:text-white cursor-pointer"
+                      title="Zoom to WOfS AOI"
+                    >
+                      <MapPin className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                {renderableWofs && (
+                  <div className="bg-slate-950/70 border border-slate-800 rounded-lg p-2 space-y-1 text-xs">
+                    <div className="flex justify-between">
+                      <span className="text-slate-300">Date</span>
+                      <span className="font-mono text-blue-200 tabular-nums">
+                        {renderableWofs.date}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-300">Platform / cloud</span>
+                      <span className="font-mono tabular-nums">
+                        {renderableWofs.platform} · {renderableWofs.cloudCover}%
+                      </span>
+                    </div>
+                    <div className="font-mono text-slate-300 break-all">{renderableWofs.title}</div>
+                  </div>
+                )}
+
+                {wofs?.message && <div className="text-xs text-slate-200">{wofs.message}</div>}
+                {wofs?.wmsTimeLagNote && (
+                  <div className="text-xs text-amber-200">{wofs.wmsTimeLagNote}</div>
+                )}
+                {wofsTileWarning && (
+                  <div className="text-xs text-amber-200">{wofsTileWarning}</div>
+                )}
+
+                <div className="grid grid-cols-2 gap-1.5 text-xs pt-1 border-t border-slate-800/70">
+                  {WOFS_OBSERVATIONS_LEGEND.map((item) => (
+                    <div key={item.label} className="flex items-center gap-1.5">
+                      <span
+                        className="w-3 h-3 rounded-sm border border-white/20 shrink-0"
+                        style={{ backgroundColor: item.color }}
+                      />
+                      <span className="text-slate-200 truncate">{item.label}</span>
+                    </div>
+                  ))}
+                </div>
+                <div className="text-xs text-amber-200 leading-snug">
+                  Observed surface water only — does not establish a flood.
+                </div>
+              </div>
+
+              <div className="p-3 rounded-xl bg-slate-900/70 border border-slate-800 space-y-2">
+                {renderToggleRow(
+                  showChirpsRainfall,
+                  onToggleChirpsRainfall,
+                  'CHIRPS v3 preliminary rainfall',
+                  chirps?.status === 'ok'
+                    ? chirps.cached
+                      ? 'Cached'
+                      : 'Preliminary'
+                    : chirps?.status === 'stale'
+                    ? 'Stale'
+                    : hydroLoading
+                    ? 'Querying'
+                    : chirps
+                    ? 'Unavailable'
+                    : 'On-demand',
+                  chirps?.status === 'ok'
+                    ? 'text-sky-300 border-sky-500/35 bg-sky-500/10'
+                    : 'text-amber-300 border-amber-500/35 bg-slate-900'
+                )}
+                <div className="text-xs text-slate-300 flex items-center gap-1.5">
+                  <CloudRain className="w-4 h-4 text-sky-400 shrink-0" />
+                  <span>
+                    {chirps?.source || CHIRPS_PRELIM_SPEC.source} ·{' '}
+                    {chirps?.resolution || CHIRPS_PRELIM_SPEC.resolution}
+                  </span>
+                </div>
+
+                {chirps && chirps.status !== 'unavailable' ? (
+                  <div className="space-y-1.5">
+                    <div className="bg-slate-950/70 border border-slate-800 rounded-lg p-2 space-y-1 text-xs">
+                      <div className="flex justify-between">
+                        <span className="text-slate-300">Observation</span>
+                        <span className="font-mono text-sky-200 tabular-nums">
+                          {chirps.observationDate}
+                          {typeof chirps.ageDays === 'number' ? ` (${chirps.ageDays}d)` : ''}
+                        </span>
+                      </div>
+                      {chirps.summary && (
+                        <div className="font-mono flex justify-between pt-1 border-t border-slate-800/70 tabular-nums">
+                          <span>Mean {chirps.summary.meanMm} mm/d</span>
+                          <span>Max {chirps.summary.maxMm} mm/d</span>
+                        </div>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5 text-xs">
+                      {CHIRPS_RAINFALL_RAMP.map((bin) => (
+                        <div key={bin.label} className="flex items-center gap-1.5">
+                          <span
+                            className="w-3 h-3 rounded-sm border border-white/20 shrink-0"
+                            style={{ backgroundColor: bin.swatch }}
+                          />
+                          <span className="text-slate-200 truncate">{bin.label}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="text-xs text-slate-300">
+                    {chirps?.reason ||
+                      'Toggle on or click Refresh hydro to load CHIRPS v3 preliminary rainfall.'}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+        </section>
+
+        {/* 4. Weather */}
+        <section>
+          <button
+            type="button"
+            onClick={() => toggleSection('weather')}
+            className={accordionHeaderClass}
+          >
+            <div className="flex items-center gap-2">
+              {openSection === 'weather' ? (
+                <ChevronDown className="w-4 h-4 text-slate-300" />
+              ) : (
+                <ChevronRight className="w-4 h-4 text-slate-300" />
+              )}
+              <Compass className="w-4 h-4 text-teal-400" />
+              <span className="font-medium text-slate-100">Weather nodes</span>
+            </div>
+            <span className="text-xs text-teal-300">
+              {weatherStatus === 'live'
+                ? 'Live'
+                : weatherStatus === 'fallback'
+                ? 'Fallback'
+                : 'Loading'}
+            </span>
+          </button>
+
+          {openSection === 'weather' && (
+            <div className="px-3.5 pb-3.5 pt-1 space-y-2.5 bg-slate-950/35">
+              <div className="p-3 rounded-xl bg-slate-900/70 border border-slate-800 space-y-2">
+                {renderToggleRow(
+                  showWeatherNodes,
+                  onToggleWeatherNodes,
+                  'Open-Meteo point weather nodes',
+                  weatherStatus === 'live'
+                    ? 'Live'
+                    : weatherStatus === 'fallback'
+                    ? 'Fallback'
+                    : 'Loading',
+                  weatherStatus === 'live'
+                    ? 'text-teal-300 border-teal-500/35 bg-teal-500/10'
+                    : 'text-amber-300 border-amber-500/35 bg-amber-500/10'
+                )}
+
+                {weatherNodes && (
+                  <div className="bg-slate-950/70 border border-slate-800 rounded-lg p-2.5 space-y-1.5 text-xs">
+                    <div className="flex justify-between">
+                      <span className="text-slate-300">Gaborone</span>
+                      <span className="font-mono text-slate-100 tabular-nums">
+                        {weatherNodes.gaborone.temperature_2m}°C · RH{' '}
+                        {weatherNodes.gaborone.relative_humidity_2m}%
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-300">Okavango Maun</span>
+                      <span className="font-mono text-slate-100 tabular-nums">
+                        {weatherNodes.maun.temperature_2m}°C · RH{' '}
+                        {weatherNodes.maun.relative_humidity_2m}%
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-300">Kasane / Chobe</span>
+                      <span className="font-mono text-slate-100 tabular-nums">
+                        {weatherNodes.kasane.temperature_2m}°C · RH{' '}
+                        {weatherNodes.kasane.relative_humidity_2m}%
+                      </span>
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex items-center justify-between text-xs text-slate-300">
+                  <span>
+                    {weatherStatus === 'live' && weatherUpdatedAt
+                      ? `Synced ${weatherUpdatedAt}`
+                      : weatherStatus === 'fallback'
+                      ? 'Fallback readings active'
+                      : 'Fetching readings...'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={onRefreshWeather}
+                    disabled={weatherLoading}
+                    className="px-2.5 py-1 rounded bg-slate-950 border border-slate-700 text-slate-200 hover:text-white flex items-center gap-1 cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${weatherLoading ? 'animate-spin' : ''}`} />
+                    <span>Refresh</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+        </section>
+
+        {/* 5. Infrastructure */}
+        <section>
+          <button
+            type="button"
+            onClick={() => toggleSection('infrastructure')}
+            className={accordionHeaderClass}
+          >
+            <div className="flex items-center gap-2">
+              {openSection === 'infrastructure' ? (
+                <ChevronDown className="w-4 h-4 text-slate-300" />
+              ) : (
+                <ChevronRight className="w-4 h-4 text-slate-300" />
+              )}
+              <Building2 className="w-4 h-4 text-amber-400" />
+              <span className="font-medium text-slate-100">Infrastructure context</span>
+            </div>
+            <span className="font-mono text-xs text-amber-300 tabular-nums">
+              {infraActiveCount} active
+            </span>
+          </button>
+
+          {openSection === 'infrastructure' && (
+            <div className="px-3.5 pb-3.5 pt-1 space-y-3 bg-slate-950/35">
+              <div className="p-3 rounded-xl bg-slate-900/70 border border-slate-800 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-medium text-slate-100">Local OSM context</span>
+                  <span className="px-2 py-0.5 rounded border border-slate-700 bg-slate-950 text-xs text-amber-300">
+                    {osmStatus === 'loading'
+                      ? 'Querying'
+                      : osmStatus === 'throttled'
+                      ? 'Rate limited'
+                      : osmStatus === 'timeout'
+                      ? 'Timed out'
+                      : osmStatus === 'error'
+                      ? 'Unavailable'
+                      : osmStatus === 'empty'
+                      ? 'Empty'
+                      : osmStatus === 'ok' && osmData?.cached
+                      ? 'Cached'
+                      : osmStatus === 'ok'
+                      ? 'Loaded'
+                      : 'On-demand'}
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={onFetchOsmContext}
+                    disabled={osmStatus === 'loading'}
+                    className="flex-1 px-3 py-1.5 rounded-lg bg-amber-950/60 border border-amber-500/40 text-amber-200 hover:bg-amber-900/70 text-xs font-medium cursor-pointer disabled:opacity-50 flex items-center justify-center gap-1.5"
+                  >
+                    <RefreshCw
+                      className={`w-3.5 h-3.5 ${osmStatus === 'loading' ? 'animate-spin' : ''}`}
+                    />
+                    <span>
+                      {osmStatus === 'loading' ? 'Querying view...' : 'Query local OSM'}
+                    </span>
+                  </button>
+                  {(showOsmContext || osmStatus !== 'idle') && (
+                    <button
+                      type="button"
+                      onClick={onClearOsmContext}
+                      className="px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs text-slate-200 hover:text-white cursor-pointer"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+
+                <p className="text-xs text-slate-300 leading-snug">
+                  Bounded local window inside Gaborone–Notwane. Buildings are shown at mapped
+                  center points, not surveyed footprints.
+                </p>
+
+                {osmMessage && (osmStatus === 'throttled' || osmStatus === 'timeout' || osmStatus === 'error' || osmStatus === 'empty') && (
+                  <div className="p-2.5 rounded-lg bg-slate-950 border border-slate-700 text-slate-200 text-xs">
+                    {osmMessage}
+                  </div>
+                )}
+
+                {osmData && (osmStatus === 'ok' || osmStatus === 'empty') && (
+                  <div className="bg-slate-950/70 border border-slate-800 rounded-lg p-2.5 space-y-1.5 text-xs">
+                    <div className="grid grid-cols-3 gap-1.5 text-center font-mono tabular-nums">
+                      <div className="bg-slate-900 rounded p-1.5 text-amber-300">
+                        {osmData.counts.roads} roads
+                      </div>
+                      <div className="bg-slate-900 rounded p-1.5 text-slate-100">
+                        {osmData.counts.buildings} centers
+                      </div>
+                      <div className="bg-slate-900 rounded p-1.5 text-emerald-300">
+                        {osmData.counts.facilities} facil
+                      </div>
+                    </div>
+                    <a
+                      href={osmData.licenseUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-sky-300 underline inline-flex items-center gap-1 text-xs"
+                    >
+                      <span>
+                        {osmData.attribution} ({osmData.licenseName})
+                      </span>
+                      <ExternalLink className="w-3.5 h-3.5" />
+                    </a>
+                  </div>
+                )}
+              </div>
+
+              <div className="p-3 rounded-xl bg-slate-900/70 border border-slate-800 space-y-2">
+                {renderToggleRow(
+                  activeLayers.includes('perimeter-security'),
+                  () => onToggleLayer('perimeter-security'),
+                  'Corridor perimeter gates',
+                  'Overlay',
+                  'text-slate-200 border-slate-700 bg-slate-900'
+                )}
+                <button
+                  type="button"
+                  onClick={() => setShowPerimeterEvents((v) => !v)}
+                  className="text-xs text-slate-300 hover:text-white flex items-center gap-1.5 cursor-pointer"
+                >
+                  <ShieldAlert className="w-4 h-4 text-rose-400" />
+                  <span>
+                    {showPerimeterEvents ? 'Hide' : 'Inspect'} gate checkpoints (
+                    <span className="font-mono tabular-nums">{securityEvents.length}</span>)
+                  </span>
+                </button>
+                {showPerimeterEvents && (
+                  <div className="space-y-2 pt-1">
+                    {securityEvents.map((sec) => (
+                      <div
+                        key={sec.id}
+                        className="p-2.5 rounded-lg bg-slate-950/70 border border-slate-800 space-y-1.5 text-xs"
+                      >
+                        <div className="flex items-center justify-between">
+                          <span className="font-mono text-slate-300">{sec.id}</span>
+                          <span
+                            className={
+                              sec.resolved
+                                ? 'text-emerald-400'
+                                : sec.severity === 'critical'
+                                ? 'text-rose-400'
+                                : 'text-amber-300'
+                            }
+                          >
+                            {sec.resolved ? 'Resolved' : sec.severity}
+                          </span>
+                        </div>
+                        <div className="text-slate-100 font-medium">{sec.name}</div>
+                        <div className="flex gap-2">
+                          <button
+                            type="button"
+                            onClick={() => onFlyToSecurity(sec)}
+                            className="px-2.5 py-1 rounded bg-slate-900 border border-slate-700 text-xs text-slate-200 hover:text-white cursor-pointer"
+                          >
+                            Focus
+                          </button>
+                          {sec.severity !== 'normal' && (
+                            <button
+                              type="button"
+                              onClick={() => onToggleResolveSecurity(sec.id)}
+                              className="px-2.5 py-1 rounded bg-emerald-950/60 border border-emerald-500/35 text-xs text-emerald-300 cursor-pointer"
+                            >
+                              {sec.resolved ? 'Re-open' : 'Resolve'}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+        </section>
+
+        {/* 6. Hazard & Sandbox Overlays */}
+        <section>
+          <button
+            type="button"
+            onClick={() => toggleSection('overlays')}
+            className={accordionHeaderClass}
+          >
+            <div className="flex items-center gap-2">
+              {openSection === 'overlays' ? (
+                <ChevronDown className="w-4 h-4 text-slate-300" />
+              ) : (
+                <ChevronRight className="w-4 h-4 text-slate-300" />
+              )}
+              <Sparkles className="w-4 h-4 text-[#D9A441]" />
+              <span className="font-medium text-slate-100">Spatial overlays</span>
+            </div>
+            <span className="font-mono text-xs text-[#D9A441] tabular-nums">
+              {overlaysActiveCount} active
+            </span>
+          </button>
+
+          {openSection === 'overlays' && (
+            <div className="px-3.5 pb-3.5 pt-1 space-y-2.5 bg-slate-950/35">
+              <div className="p-3 rounded-xl bg-slate-900/70 border border-slate-800 space-y-2.5">
+                {RENDERABLE_OVERLAY_LAYERS.map((layer) => (
+                  <div key={layer.id}>
+                    {renderToggleRow(
+                      activeLayers.includes(layer.id),
+                      () => onToggleLayer(layer.id),
+                      layer.name
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </section>
+      </div>
+    </div>
+  );
+};

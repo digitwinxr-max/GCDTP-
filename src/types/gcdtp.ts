@@ -33,16 +33,178 @@ export interface SecurityEvent {
   crowdDensity?: number;
 }
 
-export interface ToastAlert {
+export type AlertSeverity = 'low' | 'moderate' | 'high' | 'critical';
+export type AlertStatus = 'open' | 'acknowledged' | 'resolved';
+
+export interface UnifiedAlert {
   id: string;
-  asset_id: string;
+  assetId: string;
   assetName: string;
-  type: 'critical' | 'warning' | 'info';
-  category?: string;
+  hazard: string;
+  severity: AlertSeverity;
+  riskIndex: number;
   message: string;
-  timestamp: string;
+  status: AlertStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type TopLevelTab =
+  | 'command-centre'
+  | 'simulation-lab'
+  | 'data-integration'
+  | 'platform-audit';
+
+export interface WorkflowStage {
+  id: string;
+  number: string;
+  shortLabel: string;
+  title: string;
+  description: string;
+  focusArea: string;
+  decisionPrompt: string;
+}
+
+export interface RenderedLayerItem {
+  id: string;
+  kind: 's2' | 'wofs' | 'chirps' | 'osm' | 'water-extent' | 'river-catchment' | 'weather' | 'satellite' | 'overlay';
+  name: string;
+  category: string;
+  statusLabel: string;
+}
+
+export interface ProviderSummarySnapshot {
+  weatherStatus: 'loading' | 'live' | 'fallback';
+  weatherUpdatedAt: string | null;
+  s2Status: StacSearchStatus;
+  s2Scene: Sentinel2SceneMetadata | null;
+  hydroStatus: GaboroneNotwaneHydroStatus | null;
+  hydroLoading: boolean;
+  osmStatus: OsmContextStatus;
+  osmData: OsmContextResponse | null;
+}
+
+export type RiskLevel = 'low' | 'moderate' | 'high' | 'critical';
+
+export interface TwinAsset {
+  id: string;
+  name: string;
+  sector: string;
+  type: string;
   location: string;
-  health: number;
+  lat: number;
+  lon: number;
+  coordApprox: boolean;
+  floodSensitivity: number;
+  droughtSensitivity: number;
+  heatSensitivity: number;
+  soilCapacityMm: number;
+  floodThresholdMm: number;
+  heatThresholdC: number;
+  sensitivityIsPlaceholder: boolean;
+  notes: string;
+  updatedAt: string;
+}
+
+export interface AssetObservation {
+  id?: number;
+  assetId: string;
+  date: string;
+  isForecast: boolean;
+  precipMm: number | null;
+  tempMaxC: number | null;
+  tempMinC: number | null;
+  et0Mm: number | null;
+  windMaxKmh: number | null;
+  riverDischargeM3s: number | null;
+  source: string;
+  fetchedAt: string;
+}
+
+export interface AssetRiskScore {
+  id?: number;
+  assetId: string;
+  date: string;
+  isForecast: boolean;
+  waterStoreMm: number;
+  floodIndex: number;
+  droughtIndex: number;
+  heatIndex: number;
+  compositeRisk: number;
+  riskLevel: RiskLevel;
+  computedAt: string;
+}
+
+export interface SimulationParams {
+  name?: string;
+  scope: 'portfolio' | 'asset';
+  targetAssetId?: string;
+  rainMmPerDay: number;
+  tempDeltaC: number;
+  durationDays: number;
+  horizonDays: number;
+}
+
+export interface SimulationDayAssetPoint {
+  assetId: string;
+  assetName: string;
+  sector: string;
+  day: number;
+  date: string;
+  waterStoreMm: number;
+  floodIndex: number;
+  droughtIndex: number;
+  heatIndex: number;
+  compositeRisk: number;
+  riskLevel: RiskLevel;
+}
+
+export interface SimulationRunRecord {
+  id: string;
+  name: string;
+  scope: 'portfolio' | 'asset';
+  targetAssetId: string | null;
+  params: SimulationParams;
+  summary: {
+    peakCompositeRisk: number;
+    peakAssetId: string;
+    peakAssetName: string;
+    highRiskAssetCount: number;
+  };
+  results: SimulationDayAssetPoint[];
+  createdAt: string;
+}
+
+export interface ConnectorStatusItem {
+  id: string;
+  name: string;
+  category: string;
+  status: 'live' | 'mixed' | 'synthetic' | 'unavailable' | 'planned';
+  lastSync: string | null;
+  url: string;
+  detail: string;
+}
+
+export interface IngestRunRecord {
+  id: number;
+  status: 'running' | 'ok' | 'partial' | 'failed';
+  sources: Record<string, string>;
+  rowsUpserted: number;
+  error: string | null;
+  startedAt: string;
+  finishedAt: string | null;
+}
+
+export interface OverviewPayload {
+  syncMode: 'live' | 'mixed' | 'synthetic' | 'no-data';
+  lastSyncAt: string | null;
+  assets: TwinAsset[];
+  latestScores: Record<string, AssetRiskScore>;
+  observationsByAsset: Record<string, AssetObservation[]>;
+  scoresByAsset: Record<string, AssetRiskScore[]>;
+  alerts: UnifiedAlert[];
+  lastIngest: IngestRunRecord | null;
+  connectors: ConnectorStatusItem[];
 }
 
 export interface CatalogNode {
@@ -337,4 +499,66 @@ export interface OsmContextResponse {
   facilities: OsmPointFeature[];
 }
 
+export type PolygonLayerId = 'h3-res4' | 'h3-res5' | 'catchments' | 'adm1';
+
+export interface PolygonRiskRecord {
+  polygonId: string;
+  layer: PolygonLayerId;
+  date: string;
+  flood: number;
+  drought: number;
+  heat: number;
+  composite: number;
+  precipMm: number | null;
+  tempMaxC: number | null;
+  et0Mm: number | null;
+  soilMoisture: number | null;
+  dischargeM3s: number | null;
+  anomalyC: number | null;
+  spi: number | null;
+  inflowM3s: number | null;
+  waterStoreMm: number | null;
+  source: string;
+  fetchedAt: string;
+}
+
+export interface Era5BaselinePoint {
+  regionKey: string;
+  doy: number;
+  tempMaxMeanC: number;
+  tempMaxStdC: number;
+  precip30dMeanMm: number;
+  precip30dStdMm: number;
+  source: string;
+  fetchedAt: string;
+}
+
+export interface AlertLogRecord {
+  id: number;
+  alertId: string;
+  assetId: string;
+  action: 'open' | 'acknowledged' | 'resolved' | 'auto-resolved';
+  actor: string;
+  note: string;
+  createdAt: string;
+}
+
+export interface EnsembleDayPoint {
+  date: string;
+  precipP10: number;
+  precipP50: number;
+  precipP90: number;
+  tempMaxP10: number;
+  tempMaxP50: number;
+  tempMaxP90: number;
+}
+
+export interface EnsembleForecastPayload {
+  assetId: string;
+  lat: number;
+  lon: number;
+  source: string;
+  fetchedAt: string;
+  days: EnsembleDayPoint[];
+}
 

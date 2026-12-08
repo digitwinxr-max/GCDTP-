@@ -9,7 +9,7 @@ interface DigiTwinLogoProps {
 
 export const DigiTwinLogo: React.FC<DigiTwinLogoProps> = ({
   layout = 'horizontal',
-  size = 36,
+  size = 32,
   className = '',
 }) => {
   return (
@@ -20,23 +20,18 @@ export const DigiTwinLogo: React.FC<DigiTwinLogoProps> = ({
       >
         <img
           src={DIGITWIN_LOGO_URL}
-          alt="DigiTwin XR Hexagon Emblem"
+          alt="DigiTwin XR emblem"
           referrerPolicy="no-referrer"
-          className="h-full w-full object-contain drop-shadow-[0_0_10px_rgba(27,127,121,0.35)] transition-transform duration-300 hover:scale-105"
+          className="h-full w-full object-contain"
         />
       </div>
       {layout !== 'graphic-only' && (
-        <div className="flex flex-col text-left justify-center">
-          <div className="flex items-center gap-1.5 leading-none">
-            <span className="font-display text-sm font-extrabold tracking-tight text-white">
-              DigiTwin XR
-            </span>
-            <span className="rounded border border-[#D9A441]/40 bg-[#D9A441]/10 px-1 py-0.5 font-mono text-[8px] font-bold text-[#D9A441]">
-              GCDTP
-            </span>
-          </div>
-          <span className="mt-0.5 font-mono text-[9px] text-slate-400 tracking-wider">
-            GeoClimate Digital Twin · Botswana
+        <div className="flex flex-col text-left justify-center leading-tight">
+          <span className="font-display text-sm font-bold tracking-tight text-white whitespace-nowrap">
+            DigiTwin XR — GCDTP
+          </span>
+          <span className="text-xs text-slate-300 whitespace-nowrap">
+            Botswana &amp; SADC Climate Twin
           </span>
         </div>
       )}

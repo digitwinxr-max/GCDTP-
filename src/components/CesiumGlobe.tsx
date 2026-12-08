@@ -1,18 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  Globe,
+  Activity,
   Compass,
-  Satellite,
-  RefreshCw,
   Layers,
-  Clock,
-  ShieldAlert,
   RotateCcw,
-  Send,
-  Sparkles,
-  ChevronRight,
-  ChevronLeft,
-  Waves,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { AOI_REGISTRY, computeGeometryBbox } from '../data/aoiRegistry';
@@ -29,25 +20,42 @@ import {
   createPolygonClippedImageryProvider,
   createPolygonClippedRasterGridProvider,
 } from '../utils/polygonClippedImagery';
-import { requestRecommendation } from '../utils/recommendationsApi';
-import { AssetRecord, SecurityEvent, WofsAoiId } from '../types/gcdtp';
-import { GaboroneNotwanePanel } from './GaboroneNotwanePanel';
-import { Sentinel2InspectorPanel } from './Sentinel2InspectorPanel';
+import {
+  AssetRecord,
+  ProviderSummarySnapshot,
+  RenderedLayerItem,
+  SecurityEvent,
+  WofsAoiId,
+} from '../types/gcdtp';
+import { ActiveLayerLegend } from './ActiveLayerLegend';
+import {
+  LayerManagerDrawer,
+  RENDERABLE_OVERLAY_LAYERS,
+} from './LayerManagerDrawer';
 
 interface CesiumGlobeProps {
+  assets: AssetRecord[];
   activeLayers: string[];
+  onToggleLayer: (layerId: string) => void;
   selectedAsset: AssetRecord | null;
   onSelectAsset: (asset: AssetRecord | null) => void;
   currentStepId: string;
   currentYear: number;
-  onChangeYear?: (year: number) => void;
-  isPresentationMode: boolean;
-  onSetPresentationMode?: (active: boolean) => void;
-  storyIndex: number;
-  onStoryIndexChange?: (idx: number) => void;
-  activeControlTab?: 'map' | 'simulation' | 'analytics';
-  onActiveControlTabChange?: (tab: 'map' | 'simulation' | 'analytics') => void;
-  selectedRegion: string;
+  activeLeftDrawer: 'layers' | 'advisor' | null;
+  onToggleLeftDrawer: (drawer: 'layers' | 'advisor') => void;
+  onCloseLeftDrawer: () => void;
+  rightDrawerOpen: boolean;
+  onToggleRightDrawer: () => void;
+  leftDrawerContent?: React.ReactNode;
+  rightDrawerContent?: React.ReactNode;
+  onProviderSnapshot?: (snapshot: ProviderSummarySnapshot, refreshWeather: () => void) => void;
+  onRenderedLayersChange?: (layers: RenderedLayerItem[]) => void;
+  simulationOverlay?: {
+    runName: string;
+    dayNumber: number;
+    scoresByAsset: Record<string, number>;
+  } | null;
+  onClearSimulationOverlay?: () => void;
 }
 
 interface WeatherNodeData {
@@ -108,17 +116,23 @@ const INITIAL_SECURITY_EVENTS: SecurityEvent[] = [
 ];
 
 export const CesiumGlobe: React.FC<CesiumGlobeProps> = ({
+  assets,
   activeLayers,
+  onToggleLayer,
   selectedAsset,
   onSelectAsset,
-  currentStepId,
   currentYear,
-  onChangeYear,
-  isPresentationMode,
-  storyIndex,
-  activeControlTab,
-  onActiveControlTabChange,
-  selectedRegion,
+  activeLeftDrawer,
+  onToggleLeftDrawer,
+  onCloseLeftDrawer,
+  rightDrawerOpen,
+  onToggleRightDrawer,
+  leftDrawerContent,
+  rightDrawerContent,
+  onProviderSnapshot,
+  onRenderedLayersChange,
+  simulationOverlay,
+  onClearSimulationOverlay,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -134,12 +148,10 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = ({
   const [viewerReady, setViewerReady] = useState(false);
   const [basemapMode, setBasemapMode] = useState<'satellite' | 'dark' | 'light'>('satellite');
   const [overlayOpacity, setOverlayOpacity] = useState(0.55);
-  const [showSatellite, setShowSatellite] = useState(true);
-  const [showWeatherNodes, setShowWeatherNodes] = useState(false);
-  const [showSecurityDrawer, setShowSecurityDrawer] = useState(false);
-  const [showCopilotDrawer, setShowCopilotDrawer] = useState(false);
+  const [showSatellite, setShowSatellite] = useState(false);
+  const [showWeatherNodes, setShowWeatherNodes] = useState(true);
   const [cursorCoords, setCursorCoords] = useState<{ lat: number; lon: number } | null>(null);
-  const [altitudeKm, setAltitudeKm] = useState(3100);
+  const [altitudeKm, setAltitudeKm] = useState(1800);
   const [hoveredAsset, setHoveredAsset] = useState<AssetRecord | null>(null);
   const [hoverPos, setHoverPos] = useState<{ x: number; y: number } | null>(null);
   const [selectedSecurity, setSelectedSecurity] = useState<SecurityEvent | null>(null);
@@ -153,14 +165,6 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = ({
   const [weatherStatus, setWeatherStatus] = useState<'loading' | 'live' | 'fallback'>('loading');
   const [weatherUpdatedAt, setWeatherUpdatedAt] = useState<string | null>(null);
   const [weatherLoading, setWeatherLoading] = useState(false);
-  const [copilotInput, setCopilotInput] = useState('');
-  const [copilotHistory, setCopilotHistory] = useState<
-    { q: string; a: string; isLoading: boolean; source?: 'gemini' | 'fallback' }[]
-  >([]);
-  const [internalTab, setInternalTab] = useState<'map' | 'simulation' | 'analytics'>('map');
-
-  const currentTab = activeControlTab ?? internalTab;
-  const setTab = onActiveControlTabChange ?? setInternalTab;
 
   const flyToAoiBbox = (bbox?: [number, number, number, number]) => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -176,7 +180,8 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = ({
     });
   };
 
-  const flyToGaboroneDam = () => flyToAoiBbox(computeGeometryBbox(DE_AFRICA_GABORONE_DAM_WATERBODY.geometry));
+  const flyToGaboroneDam = () =>
+    flyToAoiBbox(computeGeometryBbox(DE_AFRICA_GABORONE_DAM_WATERBODY.geometry));
   const flyToNotwaneCatchment = () => flyToAoiBbox([25.24, -25.57, 26.15, -24.44]);
   const flyToWofsAoi = (targetAoiId: WofsAoiId) => {
     const aoi = AOI_REGISTRY.find((item) => item.id === targetAoiId);
@@ -204,7 +209,6 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = ({
         const north = Cesium.Math.toDegrees(rect.north);
         const lonSpan = east - west;
         const latSpan = north - south;
-        // Use visible viewport when zoomed to a local/city scale; otherwise clamp to dam-outlet local window
         if (
           Number.isFinite(lonSpan) &&
           Number.isFinite(latSpan) &&
@@ -251,8 +255,6 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = ({
   } = usePlanetaryComputerSentinel2((aoi) => flyToAoiBbox(aoi?.bbox));
 
   const {
-    showHydroPanel,
-    setShowHydroPanel,
     showHistoricalWaterExtent,
     setShowHistoricalWaterExtent,
     showNotwaneRiverAndCatchment,
@@ -269,17 +271,13 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = ({
     hydroLoading,
     hydroError,
     fetchHydroStatus,
-    toggleHydroPanel,
     showOsmContext,
     osmStatus,
     osmData,
     osmMessage,
     fetchOsmContext,
     clearOsmContext,
-  } = useGaboroneNotwaneHydro(() => {
-    setShowRealS2(false);
-    flyToGaboroneDam();
-  });
+  } = useGaboroneNotwaneHydro();
 
   // Orbital Sentinel-5P satellite simulation
   useEffect(() => {
@@ -302,7 +300,13 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = ({
       );
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
-      if (Array.isArray(data) && data.length >= 3 && data[0]?.current && data[1]?.current && data[2]?.current) {
+      if (
+        Array.isArray(data) &&
+        data.length >= 3 &&
+        data[0]?.current &&
+        data[1]?.current &&
+        data[2]?.current
+      ) {
         setWeatherNodes({
           gaborone: data[0].current,
           maun: data[1].current,
@@ -337,6 +341,33 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = ({
     const timer = setInterval(fetchWeather, 60000);
     return () => clearInterval(timer);
   }, []);
+
+  // Keep Sources & Ops header popover informed of provider states
+  useEffect(() => {
+    onProviderSnapshot?.(
+      {
+        weatherStatus,
+        weatherUpdatedAt,
+        s2Status,
+        s2Scene,
+        hydroStatus,
+        hydroLoading,
+        osmStatus,
+        osmData,
+      },
+      fetchWeather
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    weatherStatus,
+    weatherUpdatedAt,
+    s2Status,
+    s2Scene,
+    hydroStatus,
+    hydroLoading,
+    osmStatus,
+    osmData,
+  ]);
 
   // Initialize CesiumJS 3D Viewer
   useEffect(() => {
@@ -434,7 +465,7 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Switch Basemap Imagery (preserve overlay imagery layers such as Planetary Computer Sentinel-2)
+  // Switch Basemap Imagery
   useEffect(() => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const Cesium = (window as unknown as { Cesium?: any }).Cesium;
@@ -502,7 +533,11 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = ({
     s2LayerRef.current = layer;
 
     return () => {
-      if (!viewer.isDestroyed() && s2LayerRef.current && viewer.imageryLayers.contains(s2LayerRef.current)) {
+      if (
+        !viewer.isDestroyed() &&
+        s2LayerRef.current &&
+        viewer.imageryLayers.contains(s2LayerRef.current)
+      ) {
         viewer.imageryLayers.remove(s2LayerRef.current, true);
         s2LayerRef.current = null;
       }
@@ -510,7 +545,7 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [showRealS2, s2Scene, s2Mode, selectedAoi?.id, viewerReady]);
 
-  // Keep Sentinel-2, CHIRPS, and WOfS imagery alpha synced with opacity slider without recreating tiles
+  // Keep Sentinel-2, CHIRPS, and WOfS imagery alpha synced with opacity slider
   useEffect(() => {
     if (s2LayerRef.current) {
       s2LayerRef.current.alpha = overlayOpacity;
@@ -523,7 +558,7 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = ({
     }
   }, [overlayOpacity]);
 
-  // Mount / Update Polygon-Clipped CHIRPS v3 Preliminary Catchment Rainfall Layer
+  // Mount / Update Polygon-Clipped CHIRPS v3 Preliminary Catchment Rainfall Layer (decoupled from drawer state)
   useEffect(() => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const Cesium = (window as unknown as { Cesium?: any }).Cesium;
@@ -537,7 +572,6 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = ({
 
     const chirps = hydroStatus?.chirpsRamp;
     if (
-      !showHydroPanel ||
       !showChirpsRainfall ||
       !chirps ||
       chirps.status === 'unavailable' ||
@@ -574,7 +608,6 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = ({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
-    showHydroPanel,
     showChirpsRainfall,
     hydroStatus?.chirpsRamp?.observationDate,
     hydroStatus?.chirpsRamp?.status,
@@ -582,7 +615,7 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = ({
     viewerReady,
   ]);
 
-  // Mount / Update Polygon-Clipped DE Africa WOfS Observed Surface Water Layer
+  // Mount / Update Polygon-Clipped DE Africa WOfS Observed Surface Water Layer (decoupled from drawer state)
   useEffect(() => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const Cesium = (window as unknown as { Cesium?: any }).Cesium;
@@ -596,7 +629,7 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = ({
 
     const wmsTemplate = hydroStatus?.wofs.wmsGetMapTemplate;
     const wofsDate = hydroStatus?.wofs.renderableWmsScene?.date;
-    if (!showHydroPanel || !showWofsObservedWater || !wmsTemplate || !wofsDate) {
+    if (!showWofsObservedWater || !wmsTemplate || !wofsDate) {
       return;
     }
 
@@ -639,7 +672,6 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = ({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
-    showHydroPanel,
     showWofsObservedWater,
     wofsAoiId,
     hydroStatus?.wofs.aoiId,
@@ -648,60 +680,86 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = ({
     viewerReady,
   ]);
 
-  // Render SADC Asset Markers
+  // Render DB / Live Asset Markers colored by live or simulation risk level
   useEffect(() => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const Cesium = (window as unknown as { Cesium?: any }).Cesium;
     const viewer = viewerRef.current;
     if (!viewer || !Cesium || !viewerReady) return;
 
-    SADC_ASSETS.forEach((asset) => {
+    const list = assets.length > 0 ? assets : SADC_ASSETS;
+    const validIds = new Set(list.map((a) => `asset-${a.asset_id}`));
+
+    // Remove stale asset entities no longer in DB
+    const toRemove: unknown[] = [];
+    viewer.entities.values.forEach((ent: { id?: string }) => {
+      if (ent.id?.startsWith('asset-') && !validIds.has(ent.id)) {
+        toRemove.push(ent);
+      }
+    });
+    toRemove.forEach((ent) => viewer.entities.remove(ent));
+
+    list.forEach((asset) => {
       const isSelected = selectedAsset?.asset_id === asset.asset_id;
       const entityId = `asset-${asset.asset_id}`;
       const existing = viewer.entities.getById(entityId);
       if (existing) viewer.entities.remove(existing);
 
+      const effectiveRisk =
+        simulationOverlay?.scoresByAsset?.[asset.asset_id] ?? asset.climate_exposure;
+
       const colorHex =
-        asset.health > 80 ? '#10b981' : asset.health > 70 ? '#eab308' : '#ef4444';
+        effectiveRisk >= 75
+          ? '#ef4444'
+          : effectiveRisk >= 55
+          ? '#f59e0b'
+          : effectiveRisk >= 30
+          ? '#38bdf8'
+          : '#10b981';
 
       viewer.entities.add({
         id: entityId,
         name: asset.name,
         position: Cesium.Cartesian3.fromDegrees(asset.longitude, asset.latitude, 0),
         point: {
-          pixelSize: isSelected ? 14 : 7.5,
+          pixelSize: isSelected ? 14 : 9,
           color: Cesium.Color.fromCssColorString(colorHex),
           outlineColor: Cesium.Color.fromCssColorString(isSelected ? '#ffffff' : '#020617'),
           outlineWidth: isSelected ? 3.5 : 1.5,
           disableDepthTestDistance: Number.POSITIVE_INFINITY,
         },
         label: {
-          text: asset.name,
-          font: isSelected ? 'bold 11px sans-serif' : '9px monospace',
+          text: `${asset.name} (${effectiveRisk})`,
+          font: isSelected ? 'bold 12px sans-serif' : '11px sans-serif',
           style: Cesium.LabelStyle.FILL_AND_OUTLINE,
           outlineColor: Cesium.Color.fromCssColorString('#020617'),
           outlineWidth: 3.5,
-          fillColor: Cesium.Color.fromCssColorString(isSelected ? '#3b82f6' : '#cbd5e1'),
+          fillColor: Cesium.Color.fromCssColorString(isSelected ? '#38bdf8' : '#e2e8f0'),
           verticalOrigin: Cesium.VerticalOrigin.BOTTOM,
-          pixelOffset: new Cesium.Cartesian2(0, -11),
+          pixelOffset: new Cesium.Cartesian2(0, -12),
           disableDepthTestDistance: Number.POSITIVE_INFINITY,
         },
-        properties: { assetData: asset },
+        properties: { assetData: { ...asset, climate_exposure: effectiveRisk } },
       });
     });
-  }, [selectedAsset, viewerReady]);
+  }, [assets, selectedAsset?.asset_id, simulationOverlay, viewerReady]);
 
-  // Camera flight to selected asset
+  // Camera flight keyed on selectedAsset.asset_id so 60s polls never reset user pan/zoom
+  const selectedId = selectedAsset?.asset_id ?? null;
   useEffect(() => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const Cesium = (window as unknown as { Cesium?: any }).Cesium;
     const viewer = viewerRef.current;
-    if (!viewer || !Cesium || !selectedAsset || !viewerReady) return;
+    if (!viewer || !Cesium || !selectedId || !viewerReady) return;
+    const target = (assets.length > 0 ? assets : SADC_ASSETS).find(
+      (a) => a.asset_id === selectedId
+    );
+    if (!target) return;
 
     viewer.camera.flyTo({
       destination: Cesium.Cartesian3.fromDegrees(
-        selectedAsset.longitude,
-        selectedAsset.latitude - 0.95,
+        target.longitude,
+        target.latitude - 0.95,
         140000
       ),
       duration: 1.8,
@@ -711,37 +769,8 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = ({
         roll: 0,
       },
     });
-  }, [selectedAsset, viewerReady]);
-
-  // Camera flight to selected region
-  useEffect(() => {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const Cesium = (window as unknown as { Cesium?: any }).Cesium;
-    const viewer = viewerRef.current;
-    if (!viewer || !Cesium || !viewerReady || !selectedRegion) return;
-
-    if (selectedRegion === 'SADC REGIONAL') {
-      viewer.camera.flyTo({
-        destination: Cesium.Cartesian3.fromDegrees(22, -18, 3100000),
-        duration: 2.0,
-      });
-    } else if (selectedRegion === 'BOTSWANA SADC') {
-      viewer.camera.flyTo({
-        destination: Cesium.Cartesian3.fromDegrees(23.8, -22.3, 1100000),
-        duration: 1.8,
-      });
-    } else if (selectedRegion === 'SOUTH AFRICA SADC') {
-      viewer.camera.flyTo({
-        destination: Cesium.Cartesian3.fromDegrees(25, -28.5, 1200000),
-        duration: 1.8,
-      });
-    } else if (selectedRegion === 'ZIMBABWE SADC') {
-      viewer.camera.flyTo({
-        destination: Cesium.Cartesian3.fromDegrees(30, -19, 1100000),
-        duration: 1.8,
-      });
-    }
-  }, [selectedRegion, viewerReady]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedId, viewerReady]);
 
   // GEE Gaborone CBD flight when active
   useEffect(() => {
@@ -788,7 +817,7 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = ({
             disableDepthTestDistance: Number.POSITIVE_INFINITY,
           },
           label: {
-            text: '🛰️ SENTINEL-5P (SIMULATED)',
+            text: 'SENTINEL-5P (SIMULATED)',
             font: 'bold 8px monospace',
             style: Cesium.LabelStyle.FILL_AND_OUTLINE,
             outlineColor: Cesium.Color.fromCssColorString('#090d16'),
@@ -828,7 +857,9 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = ({
     }
   }, [showSatellite, satPos, viewerReady]);
 
-  // Render Borders, EO Grids, GEE Overlays, Security Nodes & Story Highlights
+  const weatherActive = showWeatherNodes;
+
+  // Render Borders, Hydro, OSM, EO Grids, GEE Overlays, Weather & Security Nodes
   useEffect(() => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const Cesium = (window as unknown as { Cesium?: any }).Cesium;
@@ -881,7 +912,7 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = ({
       if (e) viewer.entities.remove(e);
     });
 
-    // Verified AOI Polygon Outline (exact authoritative boundary, separate from demo outlines)
+    // Verified AOI Polygon Outline
     if (showRealS2 && selectedAoi?.geometry) {
       const polygons =
         selectedAoi.geometry.type === 'Polygon'
@@ -911,8 +942,8 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = ({
       });
     }
 
-    // Gaborone Dam — Historical water extent (DE Africa Waterbodies ked7m5wwuf)
-    if (showHydroPanel && showHistoricalWaterExtent) {
+    // Gaborone Dam — Historical water extent (decoupled from drawer state)
+    if (showHistoricalWaterExtent) {
       const damOuter =
         DE_AFRICA_GABORONE_DAM_WATERBODY.geometry.type === 'Polygon'
           ? DE_AFRICA_GABORONE_DAM_WATERBODY.geometry.coordinates[0]
@@ -944,8 +975,8 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = ({
       }
     }
 
-    // Verified Notwane River Reach (HydroRIVERS) & Upstream Catchment (HydroBASINS L7)
-    if (showHydroPanel && showNotwaneRiverAndCatchment) {
+    // Verified Notwane River Reach & Upstream Catchment (decoupled from drawer state)
+    if (showNotwaneRiverAndCatchment) {
       NOTWANE_UPSTREAM_SUBBASINS.forEach((sb) => {
         const ring =
           sb.geometry.type === 'Polygon'
@@ -986,8 +1017,8 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = ({
       });
     }
 
-    // Optional Bounded Local OSM Context Overlay (Roads, Buildings, Facilities — map context only)
-    if (showHydroPanel && showOsmContext && osmData?.status === 'ok') {
+    // Bounded Local OSM Context Overlay (decoupled from drawer state)
+    if (showOsmContext && osmData?.status === 'ok') {
       osmData.roads.forEach((road) => {
         if (road.coordinates.length < 2) return;
         viewer.entities.add({
@@ -1055,7 +1086,7 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = ({
       });
     }
 
-    // Country Boundaries (Approximate Demo Outlines)
+    // Country Boundaries
     [
       { id: 'boundary-bw', name: 'Botswana', pts: COUNTRY_BOUNDARIES.botswana, color: 'rgba(59, 130, 246, 0.75)' },
       { id: 'boundary-na', name: 'Namibia', pts: COUNTRY_BOUNDARIES.namibia, color: 'rgba(148, 163, 184, 0.35)' },
@@ -1099,7 +1130,7 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = ({
       });
     }
 
-    if (activeLayers.includes('flood-risk') || currentStepId === 'STEP-002' || activeLayers.includes('investment-pipeline')) {
+    if (activeLayers.includes('flood-risk')) {
       viewer.entities.add({
         id: 'hazard-flood-1',
         position: Cesium.Cartesian3.fromDegrees(22.8, -19.2),
@@ -1144,7 +1175,7 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = ({
           disableDepthTestDistance: Number.POSITIVE_INFINITY,
         },
         label: {
-          text: '🔥 FIRE DEVIATION SENSE',
+          text: 'FIRE DEVIATION SENSE',
           font: 'bold 8px monospace',
           style: Cesium.LabelStyle.FILL_AND_OUTLINE,
           outlineColor: Cesium.Color.fromCssColorString('#020617'),
@@ -1172,7 +1203,7 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = ({
       });
     }
 
-    if ((showWeatherNodes || activeLayers.includes('predictive-maint')) && weatherNodes) {
+    if (weatherActive && weatherNodes) {
       [
         { id: 'sensor-gaborone', name: 'Gaborone Weather Node', lon: 25.91, lat: -24.65, data: weatherNodes.gaborone },
         { id: 'sensor-maun', name: 'Maun Hydrologic Node', lon: 23.42, lat: -19.98, data: weatherNodes.maun },
@@ -1222,7 +1253,7 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = ({
             disableDepthTestDistance: Number.POSITIVE_INFINITY,
           },
           label: {
-            text: `${sec.resolved ? '🟢 SECURED' : '🚨 ALERT'} ${sec.id} · ${sec.name}`,
+            text: `${sec.resolved ? 'SECURED' : 'ALERT'} ${sec.id} · ${sec.name}`,
             font: '9px monospace',
             style: Cesium.LabelStyle.FILL_AND_OUTLINE,
             outlineColor: Cesium.Color.fromCssColorString('#020617'),
@@ -1237,91 +1268,22 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = ({
       });
     }
 
-    if (isPresentationMode) {
-      const targetCoords =
-        storyIndex === 1
-          ? { lon: 27.1167, lat: -22.5167, label: '🔋 MORUPULE B SYNC (ENG-001)', color: '#ef4444' }
-          : storyIndex === 2
-          ? { lon: 25.9, lat: -24.66, label: '🛰️ GEE GABORONE SCANNER', color: '#22c55e' }
-          : { lon: 25.9167, lat: -24.7167, label: '💧 GABORONE DAM ADAPTATION BUFFER', color: '#06b6d4' };
-
-      viewer.entities.add({
-        id: 'story-highlight',
-        position: Cesium.Cartesian3.fromDegrees(targetCoords.lon, targetCoords.lat, 0),
-        ellipse: {
-          semiMajorAxis: 28000,
-          semiMinorAxis: 28000,
-          material: Cesium.Color.fromCssColorString('rgba(6, 182, 212, 0.22)'),
-          outline: true,
-          outlineColor: Cesium.Color.fromCssColorString(targetCoords.color),
-          outlineWidth: 2.5,
-          clampToGround: true,
-        },
-        label: {
-          text: targetCoords.label,
-          font: 'bold 10px monospace',
-          style: Cesium.LabelStyle.FILL_AND_OUTLINE,
-          outlineColor: Cesium.Color.fromCssColorString('#020617'),
-          outlineWidth: 3.5,
-          fillColor: Cesium.Color.fromCssColorString(targetCoords.color),
-          verticalOrigin: Cesium.VerticalOrigin.BOTTOM,
-          pixelOffset: new Cesium.Cartesian2(0, -18),
-          disableDepthTestDistance: Number.POSITIVE_INFINITY,
-        },
-      });
-    }
   }, [
     activeLayers,
-    currentStepId,
     currentYear,
     overlayOpacity,
-    showWeatherNodes,
+    weatherActive,
     weatherNodes,
     securityEvents,
-    isPresentationMode,
-    storyIndex,
     viewerReady,
     weatherStatus,
     showRealS2,
     selectedAoi?.id,
-    showHydroPanel,
     showHistoricalWaterExtent,
     showNotwaneRiverAndCatchment,
     showOsmContext,
     osmData,
   ]);
-
-  const handleCopilotAsk = async (query: string) => {
-    const q = query.trim();
-    if (!q) return;
-    setCopilotInput('');
-    const idx = copilotHistory.length;
-    setCopilotHistory((prev) => [...prev, { q, a: '', isLoading: true }]);
-    try {
-      const data = await requestRecommendation({
-        stepId: 'COPILOT-PROMPT',
-        stepName: `Quick Map Query: ${q}`,
-        activeLayer: activeLayers.join(', ') || 'Baseline',
-        extraContext: {
-          userQuery: q,
-          selected_asset_id: selectedAsset?.asset_id || 'None',
-          selected_asset_name: selectedAsset?.name || 'None',
-          selected_timeline_year: currentYear.toString(),
-        },
-      });
-      setCopilotHistory((prev) =>
-        prev.map((m, i) =>
-          i === idx ? { q, a: data.report, isLoading: false, source: data.source } : m
-        )
-      );
-    } catch (err) {
-      setCopilotHistory((prev) =>
-        prev.map((m, i) =>
-          i === idx ? { q, a: err instanceof Error ? err.message : 'Error', isLoading: false } : m
-        )
-      );
-    }
-  };
 
   const flyToSecurity = (sec: SecurityEvent) => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -1347,525 +1309,382 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = ({
     });
   };
 
-  const eoDeckItems = activeLayers
-    .filter((id) =>
-      ['eo-drought', 'flood-risk', 'heat-stress', 'gee-gaborone-ndvi', 'gee-gaborone-lst'].includes(id)
-    )
-    .map((id) => ({
-      id,
-      name: id.replace(/-/g, ' ').toUpperCase(),
-      gradient:
-        id.includes('flood')
-          ? 'from-sky-900 via-blue-500 to-cyan-300'
-          : id.includes('ndvi')
-          ? 'from-amber-800 via-emerald-600 to-teal-300'
-          : 'from-amber-400 via-orange-500 to-red-600',
-      labelLeft: 'Low',
-      labelRight: 'Severe',
-    }));
+  const handleToggleWeatherUnified = () => {
+    setShowWeatherNodes((prev) => !prev);
+  };
+
+  const handleToggleWofs = () => {
+    const next = !showWofsObservedWater;
+    setShowWofsObservedWater(next);
+    if (next && !hydroStatus && !hydroLoading) {
+      fetchHydroStatus(wofsAoiId);
+    }
+  };
+
+  const handleToggleChirps = () => {
+    const next = !showChirpsRainfall;
+    setShowChirpsRainfall(next);
+    if (next && !hydroStatus && !hydroLoading) {
+      fetchHydroStatus(wofsAoiId);
+    }
+  };
+
+  // Unified array of layers ACTUALLY rendered on the globe (used by BOTH counter and legend)
+  const renderedLayers: RenderedLayerItem[] = [];
+  if (showRealS2 && s2Scene && selectedAoi?.geometry) {
+    renderedLayers.push({
+      id: 'sentinel-2-l2a',
+      kind: 's2',
+      name: 'Sentinel-2 L2A',
+      category: 'Earth observation',
+      statusLabel: s2Mode === 'ndvi' ? 'NDVI' : 'True Color',
+    });
+  }
+  if (
+    showWofsObservedWater &&
+    hydroStatus?.wofs.wmsGetMapTemplate &&
+    hydroStatus?.wofs.renderableWmsScene
+  ) {
+    renderedLayers.push({
+      id: 'wofs-observed-water',
+      kind: 'wofs',
+      name: 'Observed surface water',
+      category: 'Hydrology',
+      statusLabel: hydroStatus.wofs.renderableWmsScene.date,
+    });
+  }
+  if (
+    showChirpsRainfall &&
+    hydroStatus?.chirpsRamp &&
+    hydroStatus.chirpsRamp.status !== 'unavailable' &&
+    (hydroStatus.chirpsRamp.cells?.length ?? 0) > 0
+  ) {
+    renderedLayers.push({
+      id: 'chirps-rainfall',
+      kind: 'chirps',
+      name: 'CHIRPS rainfall',
+      category: 'Rainfall',
+      statusLabel: hydroStatus.chirpsRamp.observationDate || 'Catchment',
+    });
+  }
+  if (showOsmContext && osmData?.status === 'ok') {
+    renderedLayers.push({
+      id: 'osm-context',
+      kind: 'osm',
+      name: 'Local OSM context',
+      category: 'Infrastructure',
+      statusLabel: osmData.cached ? 'Cached' : 'Loaded',
+    });
+  }
+  if (showHistoricalWaterExtent) {
+    renderedLayers.push({
+      id: 'historical-water-extent',
+      kind: 'water-extent',
+      name: 'Dam historical extent',
+      category: 'Hydrology',
+      statusLabel: 'Historical',
+    });
+  }
+  if (showNotwaneRiverAndCatchment) {
+    renderedLayers.push({
+      id: 'notwane-river-catchment',
+      kind: 'river-catchment',
+      name: 'Notwane catchment',
+      category: 'Hydrology',
+      statusLabel: 'Static',
+    });
+  }
+  if (weatherActive && weatherNodes) {
+    renderedLayers.push({
+      id: 'open-meteo-weather',
+      kind: 'weather',
+      name: 'Weather nodes',
+      category: 'Weather',
+      statusLabel: weatherStatus === 'live' ? 'Live' : 'Fallback',
+    });
+  }
+  if (showSatellite) {
+    renderedLayers.push({
+      id: 'sentinel-5p-sim',
+      kind: 'satellite',
+      name: 'Sentinel-5P pass',
+      category: 'Simulated',
+      statusLabel: 'Simulated',
+    });
+  }
+  if (activeLayers.includes('perimeter-security')) {
+    renderedLayers.push({
+      id: 'perimeter-security',
+      kind: 'overlay',
+      name: 'Perimeter gates',
+      category: 'Infrastructure',
+      statusLabel: 'Overlay',
+    });
+  }
+  RENDERABLE_OVERLAY_LAYERS.forEach((overlay) => {
+    if (activeLayers.includes(overlay.id)) {
+      renderedLayers.push({
+        id: overlay.id,
+        kind: 'overlay',
+        name: overlay.name,
+        category: 'Spatial overlay',
+        statusLabel: 'Overlay',
+      });
+    }
+  });
+
+  useEffect(() => {
+    onRenderedLayersChange?.(renderedLayers);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [renderedLayers.map((l) => `${l.id}:${l.statusLabel}`).join('|')]);
 
   return (
-    <div
-      id="gis-map-canvas"
-      className="relative flex flex-col w-full h-full min-h-[420px] bg-slate-900 border border-slate-800 rounded-xl overflow-hidden shadow-2xl"
-    >
-      {/* Top Globe Control Strip */}
-      <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 border-b border-slate-800 bg-slate-950/80 z-20 text-3xs font-mono">
-        <div className="flex items-center gap-1.5">
-          {(
-            [
-              { key: 'map', label: '3D Globe' },
-              { key: 'simulation', label: 'Time Simulation' },
-              { key: 'analytics', label: 'EO Analytics' },
-            ] as const
-          ).map((t) => (
-            <button
-              key={t.key}
-              type="button"
-              onClick={() => setTab(t.key)}
-              className={`px-2.5 py-1 rounded uppercase font-bold transition cursor-pointer ${
-                currentTab === t.key
-                  ? 'bg-[#1B7F79] text-white'
-                  : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
-              }`}
-            >
-              {t.label}
-            </button>
-          ))}
+    <div id="gis-map-canvas" className="relative flex flex-col w-full h-full bg-slate-950 overflow-hidden">
+      {/* Clean Map Control Strip */}
+      <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-b border-slate-800/80 bg-[#020a14]/95 z-20 text-xs">
+        <div className="flex items-center gap-2 flex-wrap">
+          <button
+            id="layers-drawer-btn"
+            type="button"
+            onClick={() => onToggleLeftDrawer('layers')}
+            className={`px-3 py-1.5 rounded-lg border text-xs font-medium flex items-center gap-1.5 cursor-pointer transition whitespace-nowrap ${
+              activeLeftDrawer === 'layers'
+                ? 'bg-[#1B7F79] text-white border-[#1B7F79]'
+                : 'bg-slate-900 border-slate-800 text-slate-200 hover:border-slate-700'
+            }`}
+          >
+            <Layers className="w-4 h-4" />
+            <span>Layers</span>
+            <span className="font-mono text-xs opacity-90 tabular-nums">
+              {renderedLayers.length} active
+            </span>
+          </button>
+
+          <button
+            id="telemetry-drawer-btn"
+            type="button"
+            onClick={onToggleRightDrawer}
+            className={`px-3 py-1.5 rounded-lg border text-xs font-medium flex items-center gap-1.5 cursor-pointer transition whitespace-nowrap ${
+              rightDrawerOpen
+                ? 'bg-[#1B7F79] text-white border-[#1B7F79]'
+                : 'bg-slate-900 border-slate-800 text-slate-200 hover:border-slate-700'
+            }`}
+          >
+            <Activity className="w-4 h-4" />
+            <span>Telemetry</span>
+          </button>
+
+          <button
+            id="advisor-drawer-btn"
+            type="button"
+            onClick={() => onToggleLeftDrawer('advisor')}
+            className={`px-3 py-1.5 rounded-lg border text-xs font-medium flex items-center gap-1.5 cursor-pointer transition whitespace-nowrap ${
+              activeLeftDrawer === 'advisor'
+                ? 'bg-[#1B7F79] text-white border-[#1B7F79]'
+                : 'bg-slate-900 border-slate-800 text-slate-200 hover:border-slate-700'
+            }`}
+          >
+            <Compass className="w-4 h-4" />
+            <span>AI Advisor</span>
+          </button>
         </div>
 
-        <div className="flex items-center gap-1.5 flex-wrap">
-          <select
-            value={basemapMode}
-            onChange={(e) => setBasemapMode(e.target.value as 'satellite' | 'dark' | 'light')}
-            className="bg-slate-900 border border-slate-800 rounded px-2 py-1 text-slate-300 focus:outline-none cursor-pointer"
-          >
-            <option value="satellite">ArcGIS Imagery</option>
-            <option value="dark">Carto Dark</option>
-            <option value="light">Carto Light</option>
-          </select>
-
-          <button
-            type="button"
-            onClick={() => setShowSatellite((s) => !s)}
-            className={`px-2 py-1 rounded border flex items-center gap-1 cursor-pointer transition ${
-              showSatellite
-                ? 'bg-purple-950/60 border-purple-500/40 text-purple-300'
-                : 'bg-slate-900 border-slate-800 text-slate-400'
-            }`}
-            title="Toggle simulated Sentinel-5P orbital pass"
-          >
-            <Satellite className="w-3 h-3" />
-            <span>Sentinel-5P (Sim)</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              if (!showRealS2) setShowHydroPanel(false);
-              toggleRealS2();
-            }}
-            className={`px-2 py-1 rounded border flex items-center gap-1 cursor-pointer transition ${
-              showRealS2
-                ? 'bg-cyan-950/70 border-cyan-400/50 text-cyan-200'
-                : 'bg-slate-900 border-slate-800 text-slate-300 hover:border-cyan-500/40'
-            }`}
-            title="Toggle Microsoft Planetary Computer Sentinel-2 L2A layer clipped to verified AOI polygon"
-          >
-            <Layers className="w-3 h-3 text-cyan-400" />
-            <span>Sentinel-2 L2A (PC)</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={toggleHydroPanel}
-            className={`px-2 py-1 rounded border flex items-center gap-1 cursor-pointer transition ${
-              showHydroPanel
-                ? 'bg-sky-950/70 border-sky-400/50 text-sky-200'
-                : 'bg-slate-900 border-slate-800 text-slate-300 hover:border-sky-500/40'
-            }`}
-            title="Open Gaborone Dam–Notwane hydrology view (DE Africa Waterbodies, HydroSHEDS, WOfS)"
-          >
-            <Waves className="w-3 h-3 text-sky-400" />
-            <span>Notwane Hydro</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setShowWeatherNodes((w) => !w)}
-            className={`px-2 py-1 rounded border flex items-center gap-1 cursor-pointer transition ${
-              showWeatherNodes
-                ? 'bg-teal-950/60 border-teal-500/40 text-teal-300'
-                : 'bg-slate-900 border-slate-800 text-slate-400'
-            }`}
-            title="Toggle live Open-Meteo weather telemetry nodes"
-          >
-            <Compass className="w-3 h-3" />
-            <span>Open-Meteo</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setShowSecurityDrawer((s) => !s)}
-            className={`px-2 py-1 rounded border flex items-center gap-1 cursor-pointer transition ${
-              showSecurityDrawer
-                ? 'bg-rose-950/60 border-rose-500/40 text-rose-300'
-                : 'bg-slate-900 border-slate-800 text-slate-400'
-            }`}
-          >
-            <ShieldAlert className="w-3 h-3" />
-            <span>Perimeter</span>
-          </button>
-
+        <div className="flex items-center gap-2">
+          {simulationOverlay && (
+            <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-950/70 border border-amber-500/40 text-amber-200 text-xs">
+              <span>
+                Sim day <span className="font-mono tabular-nums">{simulationOverlay.dayNumber}</span>
+              </span>
+              {onClearSimulationOverlay && (
+                <button
+                  type="button"
+                  onClick={onClearSimulationOverlay}
+                  className="text-amber-100 hover:text-white underline cursor-pointer ml-1"
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+          )}
           <button
             type="button"
             onClick={resetCamera}
-            className="px-2 py-1 rounded border border-slate-800 bg-slate-900 text-slate-300 hover:text-white flex items-center gap-1 cursor-pointer"
-            title="Reset camera to Botswana"
+            className="px-3 py-1.5 rounded-lg border border-slate-800 bg-slate-900 text-slate-200 hover:text-white flex items-center gap-1.5 text-xs font-medium cursor-pointer whitespace-nowrap"
+            title="Reset camera view"
           >
-            <RotateCcw className="w-3 h-3" />
-            <span>Botswana</span>
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>Reset view</span>
           </button>
         </div>
       </div>
 
       {/* Main 3D Cesium Viewport */}
-      <div className="relative flex-1 min-h-[340px]">
-        <div ref={containerRef} className="w-full h-full min-h-[340px]" />
+      <div className="relative flex-1 min-h-0">
+        <div ref={containerRef} className="w-full h-full" />
 
-        {/* Real EO · Microsoft Planetary Computer Sentinel-2 L2A Panel */}
-        {showRealS2 && !showHydroPanel && !showSecurityDrawer && !showCopilotDrawer && (
-          <Sentinel2InspectorPanel
-            verifiedAois={verifiedAois}
-            selectedAoi={selectedAoi}
-            onSelectAoi={selectAoi}
-            unconfiguredAois={unconfiguredAois}
-            s2Mode={s2Mode}
-            onChangeMode={setS2Mode}
-            overlayOpacity={overlayOpacity}
-            onChangeOpacity={setOverlayOpacity}
-            s2Status={s2Status}
-            s2StatusMessage={s2StatusMessage}
-            s2Scene={s2Scene}
-            s2TileWarning={s2TileWarning}
-            onRefreshStac={() => fetchSentinel2Scene(selectedAoi?.id)}
-            onZoomAoi={() => flyToAoiBbox(selectedAoi?.bbox)}
-            onClose={() => setShowRealS2(false)}
-          />
-        )}
+        {/* Slide-Out Left Drawer (Layers or Consolidated AI Advisor) */}
+        <AnimatePresence>
+          {activeLeftDrawer && (
+            <motion.div
+              key={activeLeftDrawer}
+              initial={{ x: -24, opacity: 0 }}
+              animate={{ x: 0, opacity: 1 }}
+              exit={{ x: -24, opacity: 0 }}
+              transition={{ duration: 0.16 }}
+              className="fixed inset-0 z-50 md:inset-auto md:absolute md:top-3 md:bottom-3 md:left-3 md:w-[376px] md:max-w-[calc(100%-24px)] md:z-30"
+            >
+              {activeLeftDrawer === 'layers' ? (
+                <LayerManagerDrawer
+                  onClose={onCloseLeftDrawer}
+                  basemapMode={basemapMode}
+                  onChangeBasemapMode={setBasemapMode}
+                  onResetCamera={resetCamera}
+                  onZoomDam={flyToGaboroneDam}
+                  onZoomCatchment={flyToNotwaneCatchment}
+                  showRealS2={showRealS2}
+                  onToggleRealS2={toggleRealS2}
+                  verifiedAois={verifiedAois}
+                  selectedAoi={selectedAoi}
+                  onSelectAoi={selectAoi}
+                  unconfiguredAois={unconfiguredAois}
+                  s2Mode={s2Mode}
+                  onChangeS2Mode={setS2Mode}
+                  s2Status={s2Status}
+                  s2StatusMessage={s2StatusMessage}
+                  s2Scene={s2Scene}
+                  s2TileWarning={s2TileWarning}
+                  onRefreshStac={() => fetchSentinel2Scene(selectedAoi?.id)}
+                  onZoomS2Aoi={() => flyToAoiBbox(selectedAoi?.bbox)}
+                  showSatellite={showSatellite}
+                  onToggleSatellite={() => setShowSatellite((s) => !s)}
+                  overlayOpacity={overlayOpacity}
+                  onChangeOpacity={setOverlayOpacity}
+                  showHistoricalWaterExtent={showHistoricalWaterExtent}
+                  onToggleHistoricalWaterExtent={() => setShowHistoricalWaterExtent((v) => !v)}
+                  showNotwaneRiverAndCatchment={showNotwaneRiverAndCatchment}
+                  onToggleNotwaneRiverAndCatchment={() =>
+                    setShowNotwaneRiverAndCatchment((v) => !v)
+                  }
+                  wofsAoiId={wofsAoiId}
+                  onSelectWofsAoi={selectWofsAoi}
+                  onZoomWofsAoi={flyToWofsAoi}
+                  showWofsObservedWater={showWofsObservedWater}
+                  onToggleWofsObservedWater={handleToggleWofs}
+                  showChirpsRainfall={showChirpsRainfall}
+                  onToggleChirpsRainfall={handleToggleChirps}
+                  wofsTileWarning={wofsTileWarning}
+                  hydroStatus={hydroStatus}
+                  hydroLoading={hydroLoading}
+                  hydroError={hydroError}
+                  onRefreshHydro={() => fetchHydroStatus(wofsAoiId)}
+                  onInspectInSentinel2={(aoiId) => {
+                    setShowRealS2(true);
+                    selectAoi(aoiId);
+                  }}
+                  showWeatherNodes={weatherActive}
+                  onToggleWeatherNodes={handleToggleWeatherUnified}
+                  weatherNodes={weatherNodes}
+                  weatherStatus={weatherStatus}
+                  weatherUpdatedAt={weatherUpdatedAt}
+                  weatherLoading={weatherLoading}
+                  onRefreshWeather={fetchWeather}
+                  showOsmContext={showOsmContext}
+                  osmStatus={osmStatus}
+                  osmData={osmData}
+                  osmMessage={osmMessage}
+                  onFetchOsmContext={() => fetchOsmContext(getBoundedOsmBbox())}
+                  onClearOsmContext={clearOsmContext}
+                  securityEvents={securityEvents}
+                  onFlyToSecurity={flyToSecurity}
+                  onToggleResolveSecurity={(secId) =>
+                    setSecurityEvents((prev) =>
+                      prev.map((item) =>
+                        item.id === secId ? { ...item, resolved: !item.resolved } : item
+                      )
+                    )
+                  }
+                  activeLayers={activeLayers}
+                  onToggleLayer={onToggleLayer}
+                />
+              ) : (
+                leftDrawerContent
+              )}
+            </motion.div>
+          )}
+        </AnimatePresence>
 
-        {/* Gaborone Dam — Notwane Hydrology View */}
-        {showHydroPanel && !showSecurityDrawer && !showCopilotDrawer && (
-          <GaboroneNotwanePanel
-            showHistoricalWaterExtent={showHistoricalWaterExtent}
-            onToggleHistoricalWaterExtent={() => setShowHistoricalWaterExtent((v) => !v)}
-            showNotwaneRiverAndCatchment={showNotwaneRiverAndCatchment}
-            onToggleNotwaneRiverAndCatchment={() => setShowNotwaneRiverAndCatchment((v) => !v)}
-            wofsAoiId={wofsAoiId}
-            onSelectWofsAoi={selectWofsAoi}
-            showWofsObservedWater={showWofsObservedWater}
-            onToggleWofsObservedWater={() => setShowWofsObservedWater((v) => !v)}
-            showChirpsRainfall={showChirpsRainfall}
-            onToggleChirpsRainfall={() => setShowChirpsRainfall((v) => !v)}
-            wofsTileWarning={wofsTileWarning}
-            hydroStatus={hydroStatus}
-            hydroLoading={hydroLoading}
-            hydroError={hydroError}
-            gaboroneWeather={weatherNodes?.gaborone ?? null}
-            gaboroneWeatherStatus={weatherStatus}
-            onRefresh={() => fetchHydroStatus(wofsAoiId)}
-            onZoomDam={flyToGaboroneDam}
-            onZoomCatchment={flyToNotwaneCatchment}
-            onZoomWofsAoi={flyToWofsAoi}
-            onInspectInSentinel2={(aoiId) => {
-              setShowHydroPanel(false);
-              setShowRealS2(true);
-              selectAoi(aoiId);
-            }}
-            showOsmContext={showOsmContext}
-            osmStatus={osmStatus}
-            osmData={osmData}
-            osmMessage={osmMessage}
-            onFetchOsmContext={() => fetchOsmContext(getBoundedOsmBbox())}
-            onClearOsmContext={clearOsmContext}
-            onClose={() => setShowHydroPanel(false)}
-          />
-        )}
+        {/* Slide-Out Right Drawer (Telemetry & Insights) */}
+        <AnimatePresence>
+          {rightDrawerOpen && rightDrawerContent && (
+            <motion.div
+              initial={{ x: 24, opacity: 0 }}
+              animate={{ x: 0, opacity: 1 }}
+              exit={{ x: 24, opacity: 0 }}
+              transition={{ duration: 0.16 }}
+              className="fixed inset-0 z-50 md:inset-auto md:absolute md:top-3 md:bottom-3 md:right-3 md:w-[376px] md:max-w-[calc(100%-24px)] md:z-30"
+            >
+              {rightDrawerContent}
+            </motion.div>
+          )}
+        </AnimatePresence>
 
-        {/* Top-Right Altitude & Weather Telemetry Card */}
-        <div className="absolute top-3 right-3 z-10 flex flex-col gap-2 w-56">
-          <div className="bg-slate-950/90 backdrop-blur-md border border-slate-800/80 rounded-xl p-2.5 text-3xs font-mono text-slate-300 space-y-1.5 shadow-xl">
-            <div className="flex items-center justify-between border-b border-white/5 pb-1">
-              <span className="text-slate-400 flex items-center gap-1">
-                <Globe className="w-3 h-3 text-[#1B7F79]" />
-                ALTITUDE
-              </span>
-              <span className="font-bold text-white tabular-nums">{altitudeKm} km</span>
-            </div>
-            <div className="flex items-center justify-between text-[9px] text-slate-400">
-              <span>Terrain Mode:</span>
-              <span className="text-slate-300">Ellipsoid (No DEM)</span>
-            </div>
-            {(showWeatherNodes || activeLayers.includes('predictive-maint')) && weatherNodes ? (
-              <div className="bg-teal-950/20 border border-teal-500/25 rounded-lg p-2 space-y-1 text-[9px]">
-                <div className="flex items-center justify-between border-b border-teal-500/10 pb-1">
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-teal-300 font-bold uppercase">Open-Meteo</span>
-                    <span
-                      className={`px-1 py-0.2 rounded text-[8px] font-bold uppercase ${
-                        weatherStatus === 'live'
-                          ? 'bg-teal-500/20 text-teal-300 border border-teal-500/35'
-                          : 'bg-amber-500/20 text-amber-300 border border-amber-500/35'
-                      }`}
-                    >
-                      {weatherStatus === 'live' ? 'Live' : 'Fallback'}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={fetchWeather}
-                    title="Refresh Open-Meteo readings"
-                    className="p-0.5 hover:bg-teal-400/15 rounded cursor-pointer"
-                  >
-                    <RefreshCw
-                      className={`w-2.5 h-2.5 ${
-                        weatherLoading ? 'animate-spin text-teal-400' : 'text-slate-400'
-                      }`}
-                    />
-                  </button>
-                </div>
-                <div className="flex justify-between">
-                  <span>Gaborone:</span>
-                  <span className="font-bold text-slate-200">{weatherNodes.gaborone.temperature_2m}°C</span>
-                </div>
-                <div className="flex justify-between">
-                  <span>Okavango Maun:</span>
-                  <span className="font-bold text-slate-200">{weatherNodes.maun.temperature_2m}°C</span>
-                </div>
-                <div className="flex justify-between">
-                  <span>Kasane / Chobe:</span>
-                  <span className="font-bold text-slate-200">{weatherNodes.kasane.temperature_2m}°C</span>
-                </div>
-                <div className="text-[8px] text-slate-400 pt-0.5 border-t border-white/5">
-                  {weatherStatus === 'live' && weatherUpdatedAt
-                    ? `Live sync @ ${weatherUpdatedAt}`
-                    : weatherStatus === 'fallback'
-                    ? 'API unreachable — showing fallback values'
-                    : 'Fetching live readings...'}
-                </div>
-              </div>
-            ) : (
-              <div className="text-[8.5px] text-slate-400 flex items-center justify-between">
-                <span>Open-Meteo Weather:</span>
-                <span className="text-slate-500">Hidden (use toolbar)</span>
-              </div>
-            )}
-          </div>
-        </div>
-
-        {/* EO Sensing Data Deck Legend */}
-        {eoDeckItems.length > 0 && (
-          <div className="absolute bottom-14 right-4 z-10 w-56 bg-slate-950/95 backdrop-blur-md border border-slate-800/80 rounded-xl p-3 text-white flex flex-col gap-2.5 shadow-2xl font-mono">
-            <div className="flex items-center justify-between font-bold text-[9px] border-b border-white/5 pb-1">
-              <span className="text-emerald-400 flex items-center gap-1.5">
-                <Layers className="w-3.5 h-3.5" />
-                <span>EO SENSING DATA DECK</span>
-              </span>
-              <span className="text-[8px] text-slate-500 uppercase">Legend</span>
-            </div>
-            <div className="space-y-1 border-b border-white/5 pb-2">
-              <div className="flex items-center justify-between text-[8px] text-slate-400">
-                <span>Overlay Opacity:</span>
-                <span className="font-bold text-slate-300">{(overlayOpacity * 100).toFixed(0)}%</span>
-              </div>
-              <input
-                type="range"
-                min="0.10"
-                max="0.95"
-                step="0.05"
-                value={overlayOpacity}
-                onChange={(e) => setOverlayOpacity(parseFloat(e.target.value))}
-                className="w-full accent-emerald-500 h-1 bg-slate-800 rounded cursor-pointer"
-              />
-            </div>
-            <div className="space-y-2 text-4xs text-slate-300">
-              {eoDeckItems.map((item) => (
-                <div key={item.id} className="space-y-1">
-                  <div className="font-semibold text-slate-200 truncate">{item.name}</div>
-                  <div className={`h-1.5 w-full bg-gradient-to-r ${item.gradient} rounded`} />
-                  <div className="flex justify-between text-slate-500">
-                    <span>{item.labelLeft}</span>
-                    <span>{item.labelRight}</span>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {/* Simulation Time Machine Slider */}
-        {currentTab === 'simulation' && (
-          <div className="absolute bottom-14 left-1/2 -translate-x-1/2 z-20 w-[90%] md:w-[65%] bg-slate-950/95 backdrop-blur-md border border-slate-800/80 rounded-xl px-4 py-2 flex flex-col gap-1 shadow-2xl">
-            <div className="flex justify-between items-center text-3xs font-mono text-slate-400 pb-1.5 border-b border-white/5">
-              <span className="text-blue-400 font-bold tracking-wider flex items-center gap-1">
-                <Clock className="w-3 h-3 text-blue-400" />
-                <span>TIME MACHINE DECISIVE SLIDER</span>
-              </span>
-              <span>
-                Active Chrono focus: <strong className="text-blue-300 text-xs">{currentYear}</strong>
-              </span>
-            </div>
-            <div className="flex items-center gap-4 py-1.5">
-              <input
-                type="range"
-                min={2020}
-                max={2026}
-                step={1}
-                value={currentYear}
-                onChange={(e) => onChangeYear?.(parseInt(e.target.value, 10))}
-                className="flex-1 accent-blue-500 h-1 bg-slate-800 rounded-lg cursor-pointer"
-              />
-            </div>
-            <div className="flex justify-between text-[9px] font-mono text-slate-500 font-semibold px-1">
-              {[2020, 2021, 2022, 2023, 2024, 2025, 2026].map((yr) => (
-                <button
-                  key={yr}
-                  type="button"
-                  onClick={() => onChangeYear?.(yr)}
-                  className={`cursor-pointer hover:text-slate-300 transition ${
-                    currentYear === yr ? 'text-blue-400 font-extrabold text-[10px]' : ''
-                  }`}
-                >
-                  {yr}
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {/* Perimeter Threat Timeline Drawer */}
-        {showSecurityDrawer && (
-          <div className="absolute top-3 left-3 bottom-14 z-20 w-72 bg-slate-950/95 border border-slate-800 rounded-xl p-3 flex flex-col gap-2 shadow-2xl backdrop-blur-md">
-            <div className="flex items-center justify-between border-b border-white/5 pb-2 text-3xs font-mono">
-              <span className="text-rose-400 font-bold uppercase">Demo Threat Timeline</span>
-              <button
-                type="button"
-                onClick={() => setShowSecurityDrawer(false)}
-                className="text-slate-400 hover:text-white cursor-pointer"
-              >
-                CLOSE
-              </button>
-            </div>
-            <div className="flex-1 overflow-y-auto space-y-2.5 pr-1">
-              {securityEvents.map((sec) => (
-                <div
-                  key={sec.id}
-                  className={`p-2 rounded-lg border text-left space-y-1 ${
-                    sec.resolved
-                      ? 'border-emerald-500/30 bg-emerald-950/10'
-                      : sec.severity === 'critical'
-                      ? 'border-red-500/40 bg-red-950/15'
-                      : 'border-amber-500/40 bg-amber-950/15'
-                  }`}
-                >
-                  <div className="flex items-center justify-between font-mono text-[8.5px]">
-                    <span className="text-slate-300 font-bold">[{sec.id}] @{sec.time}</span>
-                    <span
-                      className={`font-bold uppercase ${
-                        sec.resolved
-                          ? 'text-emerald-400'
-                          : sec.severity === 'critical'
-                          ? 'text-red-400'
-                          : 'text-amber-400'
-                      }`}
-                    >
-                      {sec.resolved ? 'RESOLVED' : sec.severity}
-                    </span>
-                  </div>
-                  <div className="text-[10px] font-semibold text-slate-200">{sec.name}</div>
-                  <p className="text-[9.5px] text-slate-400 leading-relaxed">{sec.event}</p>
-                  <div className="flex gap-1.5 pt-1">
-                    <button
-                      type="button"
-                      onClick={() => flyToSecurity(sec)}
-                      className="px-2 py-0.5 text-[8px] font-mono font-bold uppercase rounded bg-slate-900 border border-slate-700 text-slate-200 hover:text-white cursor-pointer"
-                    >
-                      Fly To Coordinates
-                    </button>
-                    {sec.severity !== 'normal' && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setSecurityEvents((prev) =>
-                            prev.map((item) =>
-                              item.id === sec.id ? { ...item, resolved: !item.resolved } : item
-                            )
-                          )
-                        }
-                        className="px-2 py-0.5 text-[8px] font-mono font-bold uppercase rounded bg-emerald-950/70 border border-emerald-500/40 text-emerald-300 cursor-pointer"
-                      >
-                        {sec.resolved ? 'Re-Arm' : 'Secure Threat'}
-                      </button>
-                    )}
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {/* Selected Security Alert Popup */}
-        {selectedSecurity && (
-          <div className="absolute bottom-14 right-4 z-30 w-72 bg-slate-950/95 border border-slate-800 rounded-xl p-3 shadow-2xl backdrop-blur-md text-xs">
-            <div className="flex items-center justify-between border-b border-white/5 pb-2 mb-2 font-mono text-[9px]">
-              <span className="text-rose-400 font-bold uppercase">
-                {selectedSecurity.resolved ? 'RESOLVED' : `${selectedSecurity.severity} ALERT`} ·{' '}
-                {selectedSecurity.id}
+        {/* Selected Security Gate Popup */}
+        {selectedSecurity && !rightDrawerOpen && (
+          <div className="absolute top-3 right-3 z-20 w-72 max-w-[calc(100%-24px)] bg-slate-950/95 border border-slate-800 rounded-xl p-3.5 shadow-2xl backdrop-blur-md text-xs">
+            <div className="flex items-center justify-between border-b border-white/10 pb-2 mb-2 text-xs">
+              <span className="text-rose-300 font-medium">
+                {selectedSecurity.resolved ? 'Resolved' : `${selectedSecurity.severity} gate`} ·{' '}
+                <span className="font-mono">{selectedSecurity.id}</span>
               </span>
               <button
                 type="button"
                 onClick={() => setSelectedSecurity(null)}
-                className="text-slate-400 hover:text-white cursor-pointer"
+                className="text-slate-300 hover:text-white cursor-pointer"
               >
-                CLOSE
+                Close
               </button>
             </div>
-            <h4 className="font-display font-bold text-slate-100 text-sm">{selectedSecurity.name}</h4>
-            <p className="text-slate-300 text-[11px] mt-1 leading-relaxed">{selectedSecurity.event}</p>
+            <h4 className="font-display font-semibold text-slate-100 text-sm">
+              {selectedSecurity.name}
+            </h4>
+            <p className="text-slate-200 text-xs mt-1 leading-relaxed">{selectedSecurity.event}</p>
           </div>
         )}
 
-        {/* Slide-Out Quick Map Query Drawer */}
-        <div
-          className={`absolute top-10 bottom-14 left-0 z-30 w-72 bg-slate-950/95 border-r border-slate-800 shadow-2xl backdrop-blur-md flex transition-transform duration-300 rounded-r-xl overflow-hidden ${
-            showCopilotDrawer ? 'translate-x-0' : '-translate-x-[256px]'
-          }`}
-        >
-          <div className="flex-1 flex flex-col p-3 overflow-hidden">
-            <div className="flex items-center gap-1.5 border-b border-white/5 pb-2">
-              <Sparkles className="w-4 h-4 text-[#D9A441]" />
-              <div>
-                <div className="text-[10px] font-bold text-slate-100 uppercase">Quick Map Query</div>
-                <div className="text-[8.5px] text-slate-400">Globe Context Assistant</div>
-              </div>
-            </div>
-            <div className="flex-1 overflow-y-auto py-2 space-y-2 text-[10px]">
-              {copilotHistory.map((item, idx) => (
-                <div key={idx} className="space-y-1">
-                  <div className="text-teal-300 font-semibold">{item.q}</div>
-                  <div className="text-slate-300 bg-slate-900/80 p-2 rounded border border-slate-800 whitespace-pre-wrap space-y-1">
-                    {item.source && (
-                      <div className="font-mono text-[8px] uppercase text-slate-400">
-                        Source: {item.source === 'gemini' ? 'Gemini API (Live)' : 'Static Fallback'}
-                      </div>
-                    )}
-                    <div>{item.isLoading ? 'Compiling...' : item.a}</div>
-                  </div>
-                </div>
-              ))}
-            </div>
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                handleCopilotAsk(copilotInput);
-              }}
-              className="flex gap-1 pt-2 border-t border-slate-800"
-            >
-              <input
-                type="text"
-                value={copilotInput}
-                onChange={(e) => setCopilotInput(e.target.value)}
-                placeholder="Quick query for current map..."
-                className="flex-1 bg-slate-900 border border-slate-800 rounded px-2 py-1 text-[10px] text-slate-200 focus:outline-none"
-              />
-              <button
-                type="submit"
-                className="px-2 py-1 rounded bg-[#1B7F79] text-white cursor-pointer"
-              >
-                <Send className="w-3 h-3" />
-              </button>
-            </form>
+        {/* Unified Legend Card (1:1 synced with renderedLayers) */}
+        {!rightDrawerOpen && (
+          <div className="absolute right-3 bottom-3 z-20">
+            <ActiveLayerLegend
+              renderedLayers={renderedLayers}
+              s2Mode={s2Mode}
+              s2Scene={s2Scene}
+              s2Status={s2Status}
+              selectedAoi={selectedAoi}
+              hydroStatus={hydroStatus}
+              osmData={osmData}
+              overlayOpacity={overlayOpacity}
+              onChangeOpacity={setOverlayOpacity}
+            />
           </div>
-          <button
-            type="button"
-            onClick={() => setShowCopilotDrawer((v) => !v)}
-            className="w-7 bg-slate-900/90 border-l border-slate-800 flex items-center justify-center text-slate-400 hover:text-white cursor-pointer"
-            title="Toggle Quick Map Query Drawer"
-          >
-            {showCopilotDrawer ? <ChevronLeft className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
-          </button>
-        </div>
+        )}
 
-        {/* Bottom-Left Cursor Coordinates */}
-        <div className="absolute bottom-3 left-3 bg-slate-950/85 backdrop-blur-md border border-slate-800 rounded px-2.5 py-1 font-mono text-3xs text-slate-400 select-none z-10">
-          {cursorCoords ? (
-            <span className="text-[#3b82f6] font-bold">
-              LAT: {cursorCoords.lat}° | LON: {cursorCoords.lon}° E
+        {/* Quiet Bottom-Left Cursor Coordinates & Ellipsoid Elevation Note */}
+        {!activeLeftDrawer && (
+          <div className="hidden sm:flex items-center gap-2.5 absolute bottom-3 left-3 bg-slate-950/88 backdrop-blur-md border border-slate-800 rounded-lg px-3 py-1.5 text-xs text-slate-200 select-none z-10">
+            {cursorCoords && (
+              <>
+                <span className="font-mono tabular-nums">
+                  {cursorCoords.lat}°, {cursorCoords.lon}° E
+                </span>
+                <span className="text-slate-400">|</span>
+              </>
+            )}
+            <span>
+              <span className="font-mono tabular-nums">{altitudeKm.toLocaleString()}</span> km ·
+              Ellipsoid (No DEM)
             </span>
-          ) : (
-            <span className="text-slate-400">HOVER GLOBE FOR COORDINATES</span>
-          )}
-        </div>
+          </div>
+        )}
 
         {/* Hover Asset Card */}
         <AnimatePresence>
@@ -1879,60 +1698,43 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = ({
                 left: Math.min(hoverPos.x + 15, 360),
                 top: Math.max(hoverPos.y - 100, 12),
               }}
-              className="z-50 w-52 bg-[#0b121f]/95 border border-blue-500/25 rounded-lg p-2.5 shadow-2xl backdrop-blur-md pointer-events-none"
+              className="z-40 w-56 bg-[#0b121f]/95 border border-slate-700 rounded-lg p-3 shadow-2xl backdrop-blur-md pointer-events-none"
             >
-              <div className="flex items-center justify-between border-b border-slate-800 pb-1 mb-1.5 font-mono text-4xs">
-                <span className="font-bold text-slate-500">{hoveredAsset.asset_id}</span>
+              <div className="flex items-center justify-between border-b border-slate-800 pb-1.5 mb-1.5 text-xs">
+                <span className="font-mono font-semibold text-slate-300">
+                  {hoveredAsset.asset_id}
+                </span>
                 <span
-                  className={`uppercase px-1 rounded ${
+                  className={`px-1.5 py-0.5 rounded text-xs ${
                     hoveredAsset.health > 80
-                      ? 'bg-emerald-500/10 text-emerald-400'
+                      ? 'bg-emerald-500/10 text-emerald-300'
                       : hoveredAsset.health > 70
-                      ? 'bg-amber-500/10 text-amber-400'
-                      : 'bg-red-500/10 text-red-400'
+                      ? 'bg-amber-500/10 text-amber-300'
+                      : 'bg-red-500/10 text-red-300'
                   }`}
                 >
                   {hoveredAsset.status}
                 </span>
               </div>
-              <h4 className="font-display font-medium text-slate-100 text-xs leading-tight mb-1">
+              <h4 className="font-display font-semibold text-slate-100 text-xs leading-tight mb-1">
                 {hoveredAsset.name}
               </h4>
-              <p className="text-slate-400 text-3xs truncate mb-2">{hoveredAsset.location}</p>
-              <div className="grid grid-cols-2 gap-x-2 border-t border-slate-800/80 pt-1.5 font-mono text-4xs text-slate-400">
+              <p className="text-slate-300 text-xs truncate mb-2">{hoveredAsset.location}</p>
+              <div className="grid grid-cols-2 gap-x-2 border-t border-slate-800 pt-1.5 text-xs text-slate-300">
                 <div>
-                  Health: <span className="text-emerald-400 font-bold">{hoveredAsset.health}%</span>
+                  Health:{' '}
+                  <span className="font-mono text-emerald-300 font-semibold tabular-nums">
+                    {hoveredAsset.health}%
+                  </span>
                 </div>
                 <div>
-                  Crit: <span className="text-amber-400 font-semibold">{hoveredAsset.criticality}</span>
+                  Crit:{' '}
+                  <span className="text-amber-300 font-semibold">{hoveredAsset.criticality}</span>
                 </div>
               </div>
             </motion.div>
           )}
         </AnimatePresence>
-      </div>
-
-      {/* Bottom Spatial Legend Strip */}
-      <div className="h-9 bg-slate-950 border-t border-slate-800 px-4 flex items-center justify-between text-4xs font-mono text-slate-500 select-none z-10 overflow-x-auto gap-4">
-        <span className="whitespace-nowrap">ACTIVE 3D MAP SPATIAL LEGEND:</span>
-        <div className="flex gap-4 whitespace-nowrap">
-          <div className="flex items-center gap-1.5">
-            <span className="w-2 h-2 rounded bg-blue-500/35 ring-1 ring-blue-500/50" />
-            <span>Flooding Zone</span>
-          </div>
-          <div className="flex items-center gap-1.5">
-            <span className="w-2 h-2 rounded bg-amber-500/35 ring-1 ring-amber-500/50" />
-            <span>Drought Index</span>
-          </div>
-          <div className="flex items-center gap-1.5">
-            <span className="w-2 h-2 rounded bg-emerald-500/35 ring-1 ring-emerald-500/50" />
-            <span>NDVI / Carbon</span>
-          </div>
-          <div className="flex items-center gap-1.5">
-            <span className="w-2 h-2 rounded bg-red-500 ring-1 ring-red-400" />
-            <span>MODIS Fire Hotspot</span>
-          </div>
-        </div>
       </div>
     </div>
   );

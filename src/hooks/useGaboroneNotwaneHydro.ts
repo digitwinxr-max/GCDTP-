@@ -8,11 +8,11 @@ import {
 
 export function useGaboroneNotwaneHydro(onActivateView?: () => void) {
   const [showHydroPanel, setShowHydroPanel] = useState(false);
-  const [showHistoricalWaterExtent, setShowHistoricalWaterExtent] = useState(true);
-  const [showNotwaneRiverAndCatchment, setShowNotwaneRiverAndCatchment] = useState(true);
+  const [showHistoricalWaterExtent, setShowHistoricalWaterExtent] = useState(false);
+  const [showNotwaneRiverAndCatchment, setShowNotwaneRiverAndCatchment] = useState(false);
   const [wofsAoiId, setWofsAoiId] = useState<WofsAoiId>('dea-wb-ked7m5wwuf');
   const [showWofsObservedWater, setShowWofsObservedWater] = useState(false);
-  const [showChirpsRainfall, setShowChirpsRainfall] = useState(true);
+  const [showChirpsRainfall, setShowChirpsRainfall] = useState(false);
   const [wofsTileWarning, setWofsTileWarning] = useState<string | null>(null);
   const [hydroStatus, setHydroStatus] = useState<GaboroneNotwaneHydroStatus | null>(null);
   const [hydroLoading, setHydroLoading] = useState(false);

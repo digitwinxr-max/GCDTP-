@@ -1,33 +1,40 @@
-export type RecommendationSource = 'gemini' | 'fallback';
+export type BriefingSource = 'gemini' | 'rules';
 
-export interface RecommendationRequest {
-  stepId: string;
-  stepName: string;
-  activeLayer: string;
-  extraContext: Record<string, unknown>;
+export interface GroundedBriefingRequest {
+  stageId: string;
+  stageName: string;
+  selectedAssetId?: string;
+  activeLayers: string[];
+  question?: string;
 }
 
-export interface RecommendationResponse {
+export interface GroundedBriefingResponse {
   report: string;
-  source: RecommendationSource;
+  source: BriefingSource;
+  model: string;
+  facts: string[];
+  generatedAt: string;
 }
 
-export async function requestRecommendation(
-  payload: RecommendationRequest
-): Promise<RecommendationResponse> {
-  const res = await fetch('/api/recommendations', {
+export async function requestGroundedBriefing(
+  payload: GroundedBriefingRequest
+): Promise<GroundedBriefingResponse> {
+  const res = await fetch('/api/briefing', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
 
   if (!res.ok) {
-    throw new Error(`Advisor service returned HTTP ${res.status}.`);
+    throw new Error(`Briefing service returned HTTP ${res.status}.`);
   }
 
-  const data = (await res.json()) as { report?: string; source?: string };
+  const data = (await res.json()) as Partial<GroundedBriefingResponse>;
   return {
     report: data.report || 'No briefing compiled.',
-    source: data.source === 'gemini' ? 'gemini' : 'fallback',
+    source: data.source === 'gemini' ? 'gemini' : 'rules',
+    model: data.model || 'deterministic-rules',
+    facts: Array.isArray(data.facts) ? data.facts : [],
+    generatedAt: data.generatedAt || new Date().toISOString(),
   };
 }
