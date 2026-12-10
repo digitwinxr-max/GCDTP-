@@ -2,8 +2,8 @@ FROM node:22-slim
 
 WORKDIR /app
 
-COPY package.json bun.lock* ./
-RUN npm install --legacy-peer-deps
+COPY package.json package-lock.json ./
+RUN npm ci
 
 COPY . .
 RUN npm run build
@@ -17,4 +17,4 @@ ENV GCDTP_DB_PATH=/app/data/gcdtp.db
 EXPOSE 3000
 VOLUME ["/app/data"]
 
-CMD ["npx", "tsx", "server.ts"]
+CMD ["node", "server.ts"]

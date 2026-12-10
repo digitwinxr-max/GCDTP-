@@ -5,29 +5,51 @@ import type {
   PolygonRiskRecord,
   TwinAsset,
 } from '../src/types/gcdtp.ts';
-import {
-  countEra5Baselines,
-  getLastIngestRun,
-  getPolygonRiskStats,
-  insertIngestRun,
-  listAssets,
-  listEra5Baselines,
-  listObservations,
-  syncAlertsFromRiskScores,
-  upsertEra5Baselines,
-  upsertObservationsAndScores,
-  upsertPolygonRisks,
-} from './db.ts';
+import { getDbAdapter, type AssetObservationWithSoil } from './db.ts';
 import { getGeoCatalog, type GeoPolygonCentroid } from './geoCatalog.ts';
 import {
+  buildBaselineLookupByRegion,
   computePolygonRiskSeries,
+  findNearestAdm1Name,
   getDayOfYear,
   observationsToRiskScores,
   type PolygonDailyStepInput,
 } from './riskEngine.ts';
 
 const THREE_HOURS_MS = 3 * 60 * 60 * 1000;
+const INITIAL_BACKOFF_MS = 30 * 60 * 1000;
+const MAX_BACKOFF_MS = 6 * 60 * 60 * 1000;
 export const OPEN_METEO_MAX_BATCH = 90; // Strictly <= 100 locations per Open-Meteo request
+
+let consecutiveFailures = 0;
+let nextRetryAtMs = 0;
+
+export function getIngestBackoffDelayMs(failures: number): number {
+  if (failures <= 0) return 0;
+  return Math.min(MAX_BACKOFF_MS, INITIAL_BACKOFF_MS * 2 ** (failures - 1));
+}
+
+export function recordIngestOutcome(ok: boolean, nowMs: number = Date.now()): void {
+  if (ok) {
+    consecutiveFailures = 0;
+    nextRetryAtMs = 0;
+  } else {
+    consecutiveFailures += 1;
+    nextRetryAtMs = nowMs + getIngestBackoffDelayMs(consecutiveFailures);
+  }
+}
+
+export function getIngestBackoffState() {
+  return {
+    consecutiveFailures,
+    nextRetryAt: nextRetryAtMs > 0 ? new Date(nextRetryAtMs).toISOString() : null,
+  };
+}
+
+export function resetIngestBackoff(): void {
+  consecutiveFailures = 0;
+  nextRetryAtMs = 0;
+}
 
 export function chunkArray<T>(items: T[], size: number = OPEN_METEO_MAX_BATCH): T[][] {
   const safeSize = Math.max(1, Math.min(100, size));
@@ -145,34 +167,13 @@ function aggregateHourlySoilMoistureToDaily(
   return out;
 }
 
-function buildBaselineLookupByRegion(
-  baselines: Era5BaselinePoint[]
-): Map<string, Map<number, { tempMaxMeanC: number; tempMaxStdC: number; precip30dMeanMm: number; precip30dStdMm: number }>> {
-  const map = new Map<
-    string,
-    Map<number, { tempMaxMeanC: number; tempMaxStdC: number; precip30dMeanMm: number; precip30dStdMm: number }>
-  >();
-  for (const b of baselines) {
-    let inner = map.get(b.regionKey);
-    if (!inner) {
-      inner = new Map();
-      map.set(b.regionKey, inner);
-    }
-    inner.set(b.doy, {
-      tempMaxMeanC: b.tempMaxMeanC,
-      tempMaxStdC: b.tempMaxStdC,
-      precip30dMeanMm: b.precip30dMeanMm,
-      precip30dStdMm: b.precip30dStdMm,
-    });
-  }
-  return map;
-}
-
 export async function ensureEra5Baselines(options?: {
   archiveBaseUrl?: string;
 }): Promise<{ ok: boolean; regionsLoaded: number; error?: string }> {
-  if (countEra5Baselines() >= 365) {
-    return { ok: true, regionsLoaded: Math.round(countEra5Baselines() / 366) };
+  const db = getDbAdapter();
+  const baselineCount = await db.countEra5Baselines();
+  if (baselineCount >= 365) {
+    return { ok: true, regionsLoaded: Math.round(baselineCount / 366) };
   }
 
   const catalog = getGeoCatalog();
@@ -294,7 +295,7 @@ export async function ensureEra5Baselines(options?: {
       }
     }
 
-    upsertEra5Baselines(rows);
+    await db.upsertEra5Baselines(rows);
     return { ok: rows.length > 0, regionsLoaded: regions.length };
   } catch (err) {
     return {
@@ -340,7 +341,8 @@ export async function ingestPolygonRisks(options?: {
     };
   }
 
-  const baselines = listEra5Baselines();
+  const db = getDbAdapter();
+  const baselines = await db.listEra5Baselines();
   const baselineMap = buildBaselineLookupByRegion(baselines);
   const hasEra5Baseline = baselines.length > 0;
   const fallbackBaseline = baselineMap.values().next().value;
@@ -451,7 +453,7 @@ export async function ingestPolygonRisks(options?: {
     allRecords.push(...rows);
   });
 
-  const rowsUpserted = upsertPolygonRisks(allRecords);
+  const rowsUpserted = await db.upsertPolygonRisks(allRecords);
   return {
     rowsUpserted,
     h3Count: catalog.h3Res4.length,
@@ -484,8 +486,10 @@ export async function runIngest(options?: {
   }
 
   ingestPromise = (async () => {
+    const db = getDbAdapter();
+    await db.init();
     const startedAt = new Date().toISOString();
-    const assets = listAssets();
+    const assets = await db.listAssets();
     const fetchedAt = new Date().toISOString();
     const todayStr = fetchedAt.slice(0, 10);
     const sources: Record<string, string> = {};
@@ -499,11 +503,12 @@ export async function runIngest(options?: {
         obsAll.push(...list);
         scoresAll.push(...observationsToRiskScores(a, list, fetchedAt));
       }
-      const rowsUpserted = upsertObservationsAndScores(obsAll, scoresAll);
-      syncAlertsFromRiskScores(assets, scoresAll);
+      const rowsUpserted = await db.upsertObservationsAndScores(obsAll, scoresAll);
+      await db.syncAlertsFromRiskScores(assets, scoresAll);
       sources['open-meteo-forecast'] = 'synthetic';
       sources['open-meteo-flood'] = 'unavailable';
-      insertIngestRun('ok', sources, rowsUpserted, null, startedAt, new Date().toISOString());
+      await db.insertIngestRun('ok', sources, rowsUpserted, null, startedAt, new Date().toISOString());
+      recordIngestOutcome(true);
       return {
         skipped: false,
         status: 'ok' as const,
@@ -518,7 +523,7 @@ export async function runIngest(options?: {
     const forecastHost = options?.forecastBaseUrl || 'https://api.open-meteo.com/v1/forecast';
     const floodHost = options?.floodBaseUrl || 'https://flood-api.open-meteo.com/v1/flood';
 
-    const forecastUrl = `${forecastHost}?latitude=${lats}&longitude=${lons}&daily=precipitation_sum,temperature_2m_max,temperature_2m_min,et0_fao_evapotranspiration,wind_speed_10m_max&past_days=14&forecast_days=8&timezone=Africa%2FGaborone`;
+    const forecastUrl = `${forecastHost}?latitude=${lats}&longitude=${lons}&daily=precipitation_sum,temperature_2m_max,temperature_2m_min,et0_fao_evapotranspiration,wind_speed_10m_max&hourly=soil_moisture_0_to_7cm&past_days=14&forecast_days=8&timezone=Africa%2FGaborone`;
     const floodUrl = `${floodHost}?latitude=${lats}&longitude=${lons}&daily=river_discharge&past_days=14&forecast_days=8`;
 
     let forecastPayloads: OpenMeteoDailyPayload[] | null = null;
@@ -561,14 +566,15 @@ export async function runIngest(options?: {
 
     // Never silently fabricate data if live forecast fails!
     if (!forecastPayloads || forecastPayloads.length === 0) {
-      const existingObs = listObservations();
+      const existingObs = await db.listObservations();
       const finishedAt = new Date().toISOString();
 
       if (existingObs.length > 0 || !options?.allowSyntheticFallback) {
         const msg =
           errors.join('; ') ||
           'Live Open-Meteo Forecast unavailable; preserving last stored observations.';
-        insertIngestRun('failed', sources, 0, msg, startedAt, finishedAt);
+        await db.insertIngestRun('failed', sources, 0, msg, startedAt, finishedAt);
+        recordIngestOutcome(false);
         return {
           skipped: false,
           status: 'failed' as const,
@@ -585,10 +591,11 @@ export async function runIngest(options?: {
         obsAll.push(...list);
         scoresAll.push(...observationsToRiskScores(a, list, fetchedAt));
       }
-      const rowsUpserted = upsertObservationsAndScores(obsAll, scoresAll);
-      syncAlertsFromRiskScores(assets, scoresAll);
+      const rowsUpserted = await db.upsertObservationsAndScores(obsAll, scoresAll);
+      await db.syncAlertsFromRiskScores(assets, scoresAll);
       sources['open-meteo-forecast'] = 'synthetic';
-      insertIngestRun('partial', sources, rowsUpserted, errors.join('; '), startedAt, finishedAt);
+      await db.insertIngestRun('partial', sources, rowsUpserted, errors.join('; '), startedAt, finishedAt);
+      recordIngestOutcome(true);
       return {
         skipped: false,
         status: 'partial' as const,
@@ -598,7 +605,27 @@ export async function runIngest(options?: {
       };
     }
 
-    const allObservations: AssetObservation[] = [];
+    const hadEra5Before = (await db.countEra5Baselines()) >= 365;
+    if (!options?.skipPolygons) {
+      try {
+        const era5Res = await ensureEra5Baselines({
+          archiveBaseUrl: options?.archiveBaseUrl,
+        });
+        sources['open-meteo-era5'] = era5Res.ok ? 'live' : 'unavailable';
+        if (!era5Res.ok && era5Res.error) {
+          errors.push(`ERA5 baseline: ${era5Res.error}`);
+        }
+      } catch (err) {
+        sources['open-meteo-era5'] = 'unavailable';
+        errors.push(err instanceof Error ? err.message : 'ERA5 baseline failed');
+      }
+    }
+    const era5NewlyLoaded = !hadEra5Before && (await db.countEra5Baselines()) >= 365;
+    const baselines = await db.listEra5Baselines();
+    const baselineMap = buildBaselineLookupByRegion(baselines);
+    const fallbackBaseline = baselineMap.values().next().value;
+
+    const allObservations: AssetObservationWithSoil[] = [];
     const allScores: AssetRiskScore[] = [];
 
     assets.forEach((asset, idx) => {
@@ -607,6 +634,7 @@ export async function runIngest(options?: {
       const dates = daily?.time ?? [];
       if (dates.length === 0) return;
 
+      const smByDay = aggregateHourlySoilMoistureToDaily(fPayload?.hourly);
       const floodDaily = floodPayloads?.[idx]?.daily;
       const dischargeByDate = new Map<string, number | null>();
       if (floodDaily?.time && floodDaily?.river_discharge) {
@@ -616,7 +644,7 @@ export async function runIngest(options?: {
         });
       }
 
-      const assetObs: AssetObservation[] = [];
+      const assetObs: AssetObservationWithSoil[] = [];
       dates.forEach((date, i) => {
         const precip = daily?.precipitation_sum?.[i];
         const tmax = daily?.temperature_2m_max?.[i];
@@ -639,36 +667,24 @@ export async function runIngest(options?: {
           windMaxKmh:
             typeof wind === 'number' && Number.isFinite(wind) ? Number(wind.toFixed(1)) : null,
           riverDischargeM3s: discharge !== null ? Number(discharge.toFixed(2)) : null,
+          soilMoisture: smByDay.get(date) ?? null,
           source: discharge !== null ? 'open-meteo-forecast+flood' : 'open-meteo-forecast',
           fetchedAt,
         });
       });
 
+      const regionKey = findNearestAdm1Name(asset.lat, asset.lon);
+      const assetBaseline = baselineMap.get(regionKey) ?? fallbackBaseline;
       allObservations.push(...assetObs);
-      allScores.push(...observationsToRiskScores(asset, assetObs, fetchedAt));
+      allScores.push(...observationsToRiskScores(asset, assetObs, fetchedAt, assetBaseline));
     });
 
-    const rowsUpserted = upsertObservationsAndScores(allObservations, allScores);
-    syncAlertsFromRiskScores(assets, allScores);
+    const rowsUpserted = await db.upsertObservationsAndScores(allObservations, allScores);
+    await db.syncAlertsFromRiskScores(assets, allScores);
 
     let polygonRowsUpserted = 0;
     if (!options?.skipPolygons) {
-      const hadEra5Before = countEra5Baselines() >= 365;
-      try {
-        const era5Res = await ensureEra5Baselines({
-          archiveBaseUrl: options?.archiveBaseUrl,
-        });
-        sources['open-meteo-era5'] = era5Res.ok ? 'live' : 'unavailable';
-        if (!era5Res.ok && era5Res.error) {
-          errors.push(`ERA5 baseline: ${era5Res.error}`);
-        }
-      } catch (err) {
-        sources['open-meteo-era5'] = 'unavailable';
-        errors.push(err instanceof Error ? err.message : 'ERA5 baseline failed');
-      }
-      const era5NewlyLoaded = !hadEra5Before && countEra5Baselines() >= 365;
-
-      const polyStats = getPolygonRiskStats();
+      const polyStats = await db.getPolygonRiskStats();
       const polyAgeMs = polyStats.latestFetchedAt
         ? Date.now() - Date.parse(polyStats.latestFetchedAt)
         : Infinity;
@@ -697,7 +713,7 @@ export async function runIngest(options?: {
     const status = sources['open-meteo-flood'] === 'live' ? 'ok' : 'partial';
     const finishedAt = new Date().toISOString();
     const errorMsg = errors.length > 0 ? errors.join('; ') : null;
-    insertIngestRun(
+    await db.insertIngestRun(
       status,
       sources,
       rowsUpserted + polygonRowsUpserted,
@@ -705,6 +721,7 @@ export async function runIngest(options?: {
       startedAt,
       finishedAt
     );
+    recordIngestOutcome(true);
 
     return {
       skipped: false,
@@ -723,29 +740,33 @@ export async function runIngest(options?: {
   }
 }
 
-export function shouldAutoIngest(): boolean {
-  const last = getLastIngestRun();
+export async function shouldAutoIngest(nowMs: number = Date.now()): Promise<boolean> {
+  if (consecutiveFailures > 0 && nowMs < nextRetryAtMs) {
+    return false;
+  }
+  const last = await getDbAdapter().getLastIngestRun();
   if (!last || last.status === 'failed' || !last.finishedAt) return true;
   if (last.sources?.['open-meteo-forecast'] === 'synthetic') return true;
   if (last.sources?.['polygon-risk'] !== 'live') return true;
-  const age = Date.now() - Date.parse(last.finishedAt);
+  const age = nowMs - Date.parse(last.finishedAt);
   return Number.isNaN(age) || age >= THREE_HOURS_MS;
 }
 
 export function startIngestScheduler(): NodeJS.Timeout {
-  if (shouldAutoIngest()) {
-    void runIngest();
-  }
+  void shouldAutoIngest().then((due) => {
+    if (due) void runIngest();
+  });
   return setInterval(() => {
-    if (shouldAutoIngest()) {
-      void runIngest();
-    }
+    void shouldAutoIngest().then((due) => {
+      if (due) void runIngest();
+    });
   }, 30 * 60 * 1000);
 }
 
-export function getIngestHealthSummary() {
+export async function getIngestHealthSummary() {
   return {
     running: isIngestRunning(),
-    lastRun: getLastIngestRun(),
+    lastRun: await getDbAdapter().getLastIngestRun(),
+    ...getIngestBackoffState(),
   };
 }

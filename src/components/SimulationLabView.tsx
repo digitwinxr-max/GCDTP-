@@ -55,7 +55,7 @@ export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
 }) => {
   const [targetScope, setTargetScope] = useState<'portfolio' | 'asset'>('portfolio');
   const [targetAssetId, setTargetAssetId] = useState<string>(
-    selectedAsset?.asset_id ?? assets[0]?.id ?? 'WAT-002'
+    selectedAsset?.asset.id ?? assets[0]?.id ?? 'WAT-002'
   );
   const [rainMm, setRainMm] = useState(55);
   const [tempDelta, setTempDelta] = useState(0);

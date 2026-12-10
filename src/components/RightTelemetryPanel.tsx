@@ -30,6 +30,7 @@ interface RightTelemetryPanelProps {
   onClearAsset: () => void;
   onSelectAssetById?: (assetId: string) => void;
   onClose?: () => void;
+  sectionMode?: 'full' | 'timeline' | 'actions';
 }
 
 export const RightTelemetryPanel: React.FC<RightTelemetryPanelProps> = ({
@@ -41,6 +42,7 @@ export const RightTelemetryPanel: React.FC<RightTelemetryPanelProps> = ({
   onClearAsset,
   onSelectAssetById,
   onClose,
+  sectionMode = 'full',
 }) => {
   const activeAlerts = alerts.filter((a) => a.status !== 'resolved');
   const todayStr = new Date().toISOString().slice(0, 10);
@@ -53,7 +55,7 @@ export const RightTelemetryPanel: React.FC<RightTelemetryPanelProps> = ({
   const [noteInput, setNoteInput] = useState('');
 
   const chartAssetId = useMemo(() => {
-    if (selectedAsset) return selectedAsset.asset_id;
+    if (selectedAsset) return selectedAsset.asset.id;
     if (!overview?.assets?.length) return 'WAT-002';
     const sorted = [...overview.assets].sort(
       (a, b) =>
@@ -146,128 +148,144 @@ export const RightTelemetryPanel: React.FC<RightTelemetryPanelProps> = ({
     return (overview?.scoresByAsset?.[first] ?? []).map((s) => s.date);
   }, [overview]);
 
-  return (
-    <div className="flex flex-col w-full h-full bg-[#040e1a]/96 backdrop-blur-md border border-slate-800 rounded-xl max-md:rounded-none overflow-hidden shadow-2xl text-slate-200">
-      <div className="px-4 py-3 border-b border-slate-800 bg-slate-950/70 flex items-center justify-between gap-2 shrink-0">
-        <div className="flex items-center gap-2 min-w-0">
-          <Sparkles className="w-4 h-4 text-[#D9A441] shrink-0" />
-          <div className="min-w-0">
-            <h2 className="text-sm font-display font-semibold text-white truncate">
-              Telemetry &amp; Insights
-            </h2>
-            <p className="text-xs text-slate-300 truncate">
-              {latestObs
-                ? `Source: ${latestObs.source} · ${latestObs.fetchedAt.slice(0, 16).replace('T', ' ')}`
-                : 'Awaiting synced observations'}
-            </p>
-          </div>
-        </div>
-        {onClose && (
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close Telemetry Panel"
-            className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg bg-slate-900 border border-slate-800 text-slate-300 hover:text-white cursor-pointer shrink-0"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        )}
-      </div>
+  const showFullChrome = sectionMode === 'full';
+  const showCharts = sectionMode === 'full' || sectionMode === 'timeline';
+  const showAlerts = sectionMode === 'full' || sectionMode === 'actions';
 
-      <div className="flex-1 overflow-y-auto p-4 space-y-4 text-xs">
-        {/* Selected or Lead Asset Live Risk Summary */}
-        <div className="bg-slate-900/70 border border-slate-800 p-4 rounded-xl space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-xs min-w-0">
-              <span className="text-sky-300 font-semibold shrink-0">
-                {selectedAsset ? 'Selected asset' : 'Highest-risk focus'}
-              </span>
-              <span className="text-slate-400">·</span>
-              <span className="font-mono text-slate-300 shrink-0">{chartAssetId}</span>
+  return (
+    <div
+      className={`flex flex-col w-full ${
+        showFullChrome
+          ? 'h-full bg-[#040e1a]/96 backdrop-blur-md border border-slate-800 rounded-xl max-md:rounded-none overflow-hidden shadow-2xl'
+          : ''
+      } text-slate-200`}
+    >
+      {showFullChrome && (
+        <div className="px-4 py-3 border-b border-slate-800 bg-slate-950/70 flex items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <Sparkles className="w-4 h-4 text-[#D9A441] shrink-0" />
+            <div className="min-w-0">
+              <h2 className="text-sm font-display font-semibold text-white truncate">
+                Telemetry &amp; Insights
+              </h2>
+              <p className="text-xs text-slate-300 truncate">
+                {latestObs
+                  ? `Source: ${latestObs.source} · ${latestObs.fetchedAt.slice(0, 16).replace('T', ' ')}`
+                  : 'Awaiting synced observations'}
+              </p>
             </div>
-            {selectedAsset && (
-              <button
-                type="button"
-                onClick={onClearAsset}
-                className="text-slate-200 hover:text-white text-xs hover:bg-slate-800 border border-slate-700 px-2.5 py-1 rounded-lg transition cursor-pointer shrink-0"
-              >
-                Clear focus
-              </button>
+          </div>
+          {onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close Telemetry Panel"
+              className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg bg-slate-900 border border-slate-800 text-slate-300 hover:text-white cursor-pointer shrink-0"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
+        </div>
+      )}
+
+      <div className={showFullChrome ? 'flex-1 overflow-y-auto p-4 space-y-4 text-xs' : 'p-4 space-y-4 text-xs'}>
+        {/* Selected or Lead Asset Live Risk Summary */}
+        {showFullChrome && (
+          <div className="bg-slate-900/70 border border-slate-800 p-4 rounded-xl space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs min-w-0">
+                <span className="text-sky-300 font-semibold shrink-0">
+                  {selectedAsset ? 'Selected asset' : 'Highest-risk focus'}
+                </span>
+                <span className="text-slate-400">·</span>
+                <span className="font-mono text-slate-300 shrink-0">{chartAssetId}</span>
+              </div>
+              {selectedAsset && (
+                <button
+                  type="button"
+                  onClick={onClearAsset}
+                  className="text-slate-200 hover:text-white text-xs hover:bg-slate-800 border border-slate-700 px-2.5 py-1 rounded-lg transition cursor-pointer shrink-0"
+                >
+                  Clear focus
+                </button>
+              )}
+            </div>
+
+            <div>
+              <h3 className="font-display font-semibold text-slate-100 text-base leading-tight">
+                {twinAsset?.name ?? selectedAsset?.asset.name ?? chartAssetId}
+              </h3>
+              <p className="text-slate-300 text-xs mt-1">
+                {twinAsset?.sector ?? selectedAsset?.asset.sector} ·{' '}
+                {twinAsset?.location ?? selectedAsset?.asset.location}
+                {twinAsset?.coordApprox ? ' (approx. coords)' : ''}
+              </p>
+            </div>
+
+            {latestScore ? (
+              <div className="grid grid-cols-4 gap-2 border-y border-slate-800 py-3 font-mono text-center tabular-nums">
+                <div>
+                  <div className="font-sans text-xs text-slate-300">Composite</div>
+                  <div
+                    className={`text-sm font-semibold mt-1 ${
+                      latestScore.compositeRisk >= 75
+                        ? 'text-rose-400'
+                        : latestScore.compositeRisk >= 55
+                        ? 'text-amber-400'
+                        : 'text-emerald-400'
+                    }`}
+                  >
+                    {latestScore.compositeRisk}/100
+                  </div>
+                </div>
+                <div className="border-l border-slate-800">
+                  <div className="font-sans text-xs text-slate-300">Flood</div>
+                  <div className="text-sm font-semibold text-sky-300 mt-1">
+                    {latestScore.floodIndex}
+                  </div>
+                </div>
+                <div className="border-l border-slate-800">
+                  <div className="font-sans text-xs text-slate-300">Drought</div>
+                  <div className="text-sm font-semibold text-amber-300 mt-1">
+                    {latestScore.droughtIndex}
+                  </div>
+                </div>
+                <div className="border-l border-slate-800">
+                  <div className="font-sans text-xs text-slate-300">Heat</div>
+                  <div className="text-sm font-semibold text-rose-300 mt-1">
+                    {latestScore.heatIndex}
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="p-3 rounded-lg bg-slate-950/70 border border-slate-800 text-slate-300">
+                No computed risk scores in database yet.
+              </div>
+            )}
+
+            {latestObs && (
+              <div className="grid grid-cols-3 gap-2 text-xs font-mono tabular-nums bg-slate-950/60 border border-slate-800 rounded-lg p-2.5">
+                <div>
+                  <span className="font-sans text-slate-400 block">Rain ({latestObs.date.slice(5)})</span>
+                  <span className="text-slate-100">{latestObs.precipMm ?? 'n/a'} mm</span>
+                </div>
+                <div>
+                  <span className="font-sans text-slate-400 block">Max temp</span>
+                  <span className="text-slate-100">{latestObs.tempMaxC ?? 'n/a'} °C</span>
+                </div>
+                <div>
+                  <span className="font-sans text-slate-400 block">Water store</span>
+                  <span className="text-slate-100">{latestScore?.waterStoreMm ?? 'n/a'} mm</span>
+                </div>
+              </div>
             )}
           </div>
-
-          <div>
-            <h3 className="font-display font-semibold text-slate-100 text-base leading-tight">
-              {twinAsset?.name ?? selectedAsset?.name ?? chartAssetId}
-            </h3>
-            <p className="text-slate-300 text-xs mt-1">
-              {twinAsset?.sector ?? selectedAsset?.category} ·{' '}
-              {twinAsset?.location ?? selectedAsset?.location}
-              {twinAsset?.coordApprox ? ' (approx. coords)' : ''}
-            </p>
-          </div>
-
-          {latestScore ? (
-            <div className="grid grid-cols-4 gap-2 border-y border-slate-800 py-3 font-mono text-center tabular-nums">
-              <div>
-                <div className="font-sans text-xs text-slate-300">Composite</div>
-                <div
-                  className={`text-sm font-semibold mt-1 ${
-                    latestScore.compositeRisk >= 75
-                      ? 'text-rose-400'
-                      : latestScore.compositeRisk >= 55
-                      ? 'text-amber-400'
-                      : 'text-emerald-400'
-                  }`}
-                >
-                  {latestScore.compositeRisk}/100
-                </div>
-              </div>
-              <div className="border-l border-slate-800">
-                <div className="font-sans text-xs text-slate-300">Flood</div>
-                <div className="text-sm font-semibold text-sky-300 mt-1">
-                  {latestScore.floodIndex}
-                </div>
-              </div>
-              <div className="border-l border-slate-800">
-                <div className="font-sans text-xs text-slate-300">Drought</div>
-                <div className="text-sm font-semibold text-amber-300 mt-1">
-                  {latestScore.droughtIndex}
-                </div>
-              </div>
-              <div className="border-l border-slate-800">
-                <div className="font-sans text-xs text-slate-300">Heat</div>
-                <div className="text-sm font-semibold text-rose-300 mt-1">
-                  {latestScore.heatIndex}
-                </div>
-              </div>
-            </div>
-          ) : (
-            <div className="p-3 rounded-lg bg-slate-950/70 border border-slate-800 text-slate-300">
-              No computed risk scores in database yet.
-            </div>
-          )}
-
-          {latestObs && (
-            <div className="grid grid-cols-3 gap-2 text-xs font-mono tabular-nums bg-slate-950/60 border border-slate-800 rounded-lg p-2.5">
-              <div>
-                <span className="font-sans text-slate-400 block">Rain ({latestObs.date.slice(5)})</span>
-                <span className="text-slate-100">{latestObs.precipMm ?? 'n/a'} mm</span>
-              </div>
-              <div>
-                <span className="font-sans text-slate-400 block">Max temp</span>
-                <span className="text-slate-100">{latestObs.tempMaxC ?? 'n/a'} °C</span>
-              </div>
-              <div>
-                <span className="font-sans text-slate-400 block">Water store</span>
-                <span className="text-slate-100">{latestScore?.waterStoreMm ?? 'n/a'} mm</span>
-              </div>
-            </div>
-          )}
-        </div>
+        )}
 
         {/* Live 14-day History + 7-day Forecast Chart */}
-        <div className="bg-slate-900/60 border border-slate-800 p-3.5 rounded-xl space-y-2.5">
+        {showCharts && (
+          <>
+            <div className="bg-slate-900/60 border border-slate-800 p-3.5 rounded-xl space-y-2.5">
           <div className="flex items-center justify-between gap-2">
             <div>
               <h3 className="font-display font-semibold text-slate-100 text-xs">
@@ -337,7 +355,7 @@ export const RightTelemetryPanel: React.FC<RightTelemetryPanelProps> = ({
               <h3 className="font-display font-semibold text-slate-100 text-xs truncate">
                 Ensemble Spread (P10–P90 · {chartAssetId})
               </h3>
-              <p className="text-slate-400 text-[11px] truncate">
+              <p className="text-slate-400 text-xs truncate">
                 {ensemble ? `${ensemble.source}` : 'Open-Meteo multi-member forecast'}
               </p>
             </div>
@@ -345,7 +363,7 @@ export const RightTelemetryPanel: React.FC<RightTelemetryPanelProps> = ({
               <button
                 type="button"
                 onClick={() => setEnsembleMetric('precip')}
-                className={`px-2 py-0.5 rounded text-[11px] font-medium cursor-pointer ${
+                className={`px-2 py-0.5 rounded text-xs font-medium cursor-pointer ${
                   ensembleMetric === 'precip' ? 'bg-sky-600 text-white' : 'bg-slate-950 text-slate-300 border border-slate-800'
                 }`}
               >
@@ -354,7 +372,7 @@ export const RightTelemetryPanel: React.FC<RightTelemetryPanelProps> = ({
               <button
                 type="button"
                 onClick={() => setEnsembleMetric('temp')}
-                className={`px-2 py-0.5 rounded text-[11px] font-medium cursor-pointer ${
+                className={`px-2 py-0.5 rounded text-xs font-medium cursor-pointer ${
                   ensembleMetric === 'temp' ? 'bg-rose-600 text-white' : 'bg-slate-950 text-slate-300 border border-slate-800'
                 }`}
               >
@@ -416,7 +434,7 @@ export const RightTelemetryPanel: React.FC<RightTelemetryPanelProps> = ({
               <h3 className="font-display font-semibold text-slate-100 text-xs">
                 Asset × 21-Day Risk Matrix
               </h3>
-              <span className="text-[11px] font-mono text-slate-400">
+              <span className="text-xs font-mono text-slate-400">
                 {heatmapDates.length}d · Click row
               </span>
             </div>
@@ -433,7 +451,7 @@ export const RightTelemetryPanel: React.FC<RightTelemetryPanelProps> = ({
                       active ? 'bg-slate-800/80 ring-1 ring-[#1B7F79]' : 'hover:bg-slate-900'
                     }`}
                   >
-                    <span className="font-mono text-[10px] text-slate-300 w-14 shrink-0 truncate">
+                    <span className="font-mono text-xs text-slate-300 w-16 shrink-0 truncate">
                       {asset.id}
                     </span>
                     <div className="flex-1 grid gap-0.5" style={{ gridTemplateColumns: `repeat(${Math.max(1, rows.length)}, minmax(0, 1fr))` }}>
@@ -461,8 +479,12 @@ export const RightTelemetryPanel: React.FC<RightTelemetryPanelProps> = ({
             </div>
           </div>
         )}
+          </>
+        )}
 
         {/* Unified Active Alerts with Actor/Note Audit */}
+        {showAlerts && (
+          <>
         <div className="space-y-2.5">
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold text-slate-100 flex items-center gap-1.5">
@@ -582,11 +604,11 @@ export const RightTelemetryPanel: React.FC<RightTelemetryPanelProps> = ({
                 <History className="w-3.5 h-3.5 text-teal-300" />
                 <span>Persisted Alert Timeline</span>
               </span>
-              <span className="font-mono text-[11px] text-slate-400">{alertLogs.length} entries</span>
+              <span className="font-mono text-xs text-slate-400">{alertLogs.length} entries</span>
             </div>
             <div className="space-y-1.5 max-h-36 overflow-y-auto pr-1">
               {alertLogs.slice(0, 8).map((log) => (
-                <div key={log.id} className="text-[11px] text-slate-300 border-l-2 border-slate-700 pl-2">
+                <div key={log.id} className="text-xs text-slate-300 border-l-2 border-slate-700 pl-2">
                   <span className="font-mono text-teal-300">{log.assetId}</span> ·{' '}
                   <span className="capitalize text-white">{log.action}</span> by{' '}
                   <span className="text-slate-200">{log.actor}</span>
@@ -595,6 +617,8 @@ export const RightTelemetryPanel: React.FC<RightTelemetryPanelProps> = ({
               ))}
             </div>
           </div>
+        )}
+          </>
         )}
       </div>
     </div>

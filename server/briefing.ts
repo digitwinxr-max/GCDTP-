@@ -1,10 +1,18 @@
 import { GoogleGenAI, Type, type FunctionDeclaration } from '@google/genai';
-import type { OverviewPayload } from '../src/types/gcdtp.ts';
+import { listPolygonRiskDates, listPolygonRisks } from './db.ts';
+import { getGeoCatalog } from './geoCatalog.ts';
+import type { OverviewPayload, PolygonLayerId, PolygonRiskRecord } from '../src/types/gcdtp.ts';
+
+export interface BriefingPolygonContext {
+  layer: PolygonLayerId | 'asset-footprints';
+  polygonId: string;
+  title?: string;
+  date?: string;
+}
 
 export interface BriefingRequestInput {
-  stageId?: string;
-  stageName?: string;
   selectedAssetId?: string;
+  polygon?: BriefingPolygonContext;
   activeLayers?: string[];
   question?: string;
 }
@@ -92,9 +100,39 @@ const ADVISOR_FUNCTION_DECLARATIONS: FunctionDeclaration[] = [
   },
 ];
 
+function resolvePolygonRow(polygon: BriefingPolygonContext): PolygonRiskRecord | null {
+  if (polygon.layer === 'asset-footprints') return null;
+  const queryLayer: PolygonLayerId = polygon.layer === 'h3-res5' ? 'h3-res4' : polygon.layer;
+  const dates = listPolygonRiskDates(queryLayer);
+  if (dates.length === 0) return null;
+
+  const todayStr = new Date().toISOString().slice(0, 10);
+  const targetDate =
+    polygon.date && dates.includes(polygon.date)
+      ? polygon.date
+      : dates.includes(todayStr)
+      ? todayStr
+      : dates[dates.length - 1];
+
+  const rows = listPolygonRisks(queryLayer, targetDate);
+  if (polygon.layer === 'h3-res5') {
+    const cell = getGeoCatalog().h3Res5.find((c) => c.polygonId === polygon.polygonId);
+    const parentRow = cell?.parentH3Res4 ? rows.find((r) => r.polygonId === cell.parentH3Res4) : null;
+    if (!parentRow) return null;
+    return {
+      ...parentRow,
+      polygonId: polygon.polygonId,
+      layer: 'h3-res5',
+      source: `${parentRow.source} (parent H3 res-4)`,
+    };
+  }
+  return rows.find((r) => r.polygonId === polygon.polygonId) ?? null;
+}
+
 export function buildGroundedFacts(
   overview: OverviewPayload,
-  selectedAssetId?: string
+  selectedAssetId?: string,
+  polygon?: BriefingPolygonContext
 ): string[] {
   const facts: string[] = [];
   facts.push(
@@ -118,9 +156,37 @@ export function buildGroundedFacts(
     );
   }
 
-  const target = selectedAssetId
-    ? overview.assets.find((a) => a.id === selectedAssetId)
-    : scoredAssets[0]?.asset;
+  if (polygon) {
+    if (polygon.layer === 'asset-footprints') {
+      const fpAsset = overview.assets.find((a) => a.id === polygon.polygonId);
+      const fpScore = fpAsset ? overview.latestScores[fpAsset.id] : undefined;
+      if (fpAsset && fpScore) {
+        facts.push(
+          `Focused footprint ${fpAsset.id} (${fpAsset.name}): composite risk ${fpScore.compositeRisk}/100 (${fpScore.riskLevel}), flood ${fpScore.floodIndex}, drought ${fpScore.droughtIndex}, heat ${fpScore.heatIndex}.`
+        );
+      }
+    } else {
+      const row = resolvePolygonRow(polygon);
+      if (row) {
+        const label = polygon.title && polygon.title !== polygon.polygonId ? `${polygon.title} (${polygon.polygonId})` : polygon.polygonId;
+        facts.push(
+          `Focused ${polygon.layer} polygon ${label} on ${row.date}: composite ${row.composite}/100, flood ${row.flood}, drought ${row.drought}, heat ${row.heat}, rain ${row.precipMm ?? 'n/a'} mm, max temp ${row.tempMaxC ?? 'n/a'} °C, ERA5 anomaly ${row.anomalyC ?? 'n/a'} °C, SPI ${row.spi ?? 'n/a'}, soil moisture ${row.soilMoisture ?? 'n/a'}, source ${row.source} (fetched ${row.fetchedAt}).`
+        );
+      } else {
+        facts.push(
+          `Focused ${polygon.layer} polygon ${polygon.title || polygon.polygonId}: no polygon_risk DB row found for this footprint.`
+        );
+      }
+    }
+  }
+
+  const effectiveAssetId =
+    selectedAssetId ?? (polygon?.layer === 'asset-footprints' ? polygon.polygonId : undefined);
+  const target = effectiveAssetId
+    ? overview.assets.find((a) => a.id === effectiveAssetId)
+    : !polygon
+    ? scoredAssets[0]?.asset
+    : undefined;
 
   if (target) {
     const sc = overview.latestScores[target.id];
@@ -134,7 +200,7 @@ export function buildGroundedFacts(
     }
     if (latestObs) {
       facts.push(
-        `Latest observation (${latestObs.date}, source ${latestObs.source}): precip ${latestObs.precipMm ?? 'n/a'} mm, max temp ${latestObs.tempMaxC ?? 'n/a'} °C, ET0 ${latestObs.et0Mm ?? 'n/a'} mm.`
+        `Latest observation (${latestObs.date}, source ${latestObs.source}, fetched ${latestObs.fetchedAt}): precip ${latestObs.precipMm ?? 'n/a'} mm, max temp ${latestObs.tempMaxC ?? 'n/a'} °C, ET0 ${latestObs.et0Mm ?? 'n/a'} mm.`
       );
     }
   }
@@ -189,13 +255,23 @@ function inferToolActionsFromQuestion(question?: string): BriefingToolAction[] {
   return actions;
 }
 
+function formatBriefingFocus(input: BriefingRequestInput): string {
+  if (input.selectedAssetId) return `Asset ${input.selectedAssetId}`;
+  if (input.polygon) {
+    const title = input.polygon.title && input.polygon.title !== input.polygon.polygonId
+      ? `${input.polygon.title} (${input.polygon.polygonId})`
+      : input.polygon.polygonId;
+    return `${input.polygon.layer} cell/polygon ${title}`;
+  }
+  return 'Botswana Portfolio';
+}
+
 export function buildRulesFallbackBriefing(
   facts: string[],
   input: BriefingRequestInput,
   toolActions?: BriefingToolAction[]
 ): string {
-  const stageLabel = `${input.stageId || 'STEP-001'} (${input.stageName || 'Situation'})`;
-  const focus = input.selectedAssetId || 'Botswana Portfolio';
+  const focus = formatBriefingFocus(input);
   const questionNote = input.question ? ` Operator question: "${input.question}".` : '';
   const toolNote =
     toolActions && toolActions.length > 0
@@ -203,8 +279,8 @@ export function buildRulesFallbackBriefing(
       : '';
 
   return [
-    `SITUATION: ${stageLabel} assessment for ${focus}.${questionNote} ${facts.slice(0, 2).join(' ')}${toolNote}`,
-    `DECISION: Prioritize preventive inspection and operational buffering on the highest-scoring assets listed in the verified facts below.`,
+    `SITUATION: Operational climate resilience briefing for ${focus}.${questionNote} ${facts.slice(0, 3).join(' ')}${toolNote}`,
+    `DECISION: Prioritize preventive inspection and operational buffering on the highest-scoring hazard indices listed in the verified facts below.`,
     `ACTIONS: (1) Review 7-day forecast trajectory in Telemetry & Insights; (2) Confirm asset sensitivity thresholds in Data Integration; (3) Stress-test runoff and thermal margins in Simulation Lab.`,
   ].join('\n\n');
 }
@@ -213,11 +289,12 @@ export async function generateGroundedBriefing(
   overview: OverviewPayload,
   input: BriefingRequestInput
 ): Promise<BriefingResult> {
-  const facts = buildGroundedFacts(overview, input.selectedAssetId);
+  const facts = buildGroundedFacts(overview, input.selectedAssetId, input.polygon);
   const generatedAt = new Date().toISOString();
   const apiKey = process.env.GEMINI_API_KEY;
   const preferredModel = process.env.GEMINI_MODEL || 'gemini-4-hydrogen';
   const heuristicActions = inferToolActionsFromQuestion(input.question);
+  const focusLabel = formatBriefingFocus(input);
 
   if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
     return {
@@ -237,8 +314,7 @@ export async function generateGroundedBriefing(
     });
     const prompt = [
       'You are the DigiTwin XR — GCDTP operational resilience advisor for Botswana and SADC infrastructure.',
-      `Workflow stage: ${input.stageId || 'STEP-001'} — ${input.stageName || 'Situation'}`,
-      `Selected asset: ${input.selectedAssetId || 'Portfolio'}`,
+      `Target focus: ${focusLabel}`,
       `Active map layers: ${(input.activeLayers || []).join(', ') || 'None'}`,
       input.question
         ? `Operator question: ${input.question} (You may call flyTo, toggleLayers, setDemoMode, or runSimulation tools ONLY when the operator explicitly asks to navigate, change map layers/demos, or run a simulation.)`

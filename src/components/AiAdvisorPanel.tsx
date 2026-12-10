@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 import { Compass, Database, Send, ShieldCheck, Sparkles, X } from 'lucide-react';
-import { WORKFLOW_STAGES } from '../data/gcdtpData';
-import type { AssetRecord } from '../types/gcdtp';
+import type { AssetRecord, InspectedPolygonInfo } from '../types/gcdtp';
 import {
   BriefingSource,
   GroundedBriefingResponse,
@@ -9,9 +8,9 @@ import {
 } from '../utils/recommendationsApi';
 
 interface AiAdvisorPanelProps {
-  currentStepId: string;
-  onStepChange: (stepId: string) => void;
   selectedAsset: AssetRecord | null;
+  inspectedPolygon: InspectedPolygonInfo | null;
+  activeDate?: string;
   activeLayerNames: string[];
   aiReport: string | null;
   aiSource: BriefingSource | null;
@@ -19,7 +18,7 @@ interface AiAdvisorPanelProps {
   aiFacts: string[];
   aiLoading: boolean;
   aiError: string | null;
-  onRunStageBriefing: () => void;
+  onRunBriefing: () => void;
   onBriefingResponse: (res: GroundedBriefingResponse) => void;
   onClose: () => void;
 }
@@ -31,9 +30,9 @@ const SUGGESTED_QUESTIONS = [
 ];
 
 export const AiAdvisorPanel: React.FC<AiAdvisorPanelProps> = ({
-  currentStepId,
-  onStepChange,
   selectedAsset,
+  inspectedPolygon,
+  activeDate,
   activeLayerNames,
   aiReport,
   aiSource,
@@ -41,7 +40,7 @@ export const AiAdvisorPanel: React.FC<AiAdvisorPanelProps> = ({
   aiFacts,
   aiLoading,
   aiError,
-  onRunStageBriefing,
+  onRunBriefing,
   onBriefingResponse,
   onClose,
 }) => {
@@ -57,8 +56,11 @@ export const AiAdvisorPanel: React.FC<AiAdvisorPanelProps> = ({
     }[]
   >([]);
 
-  const activeStage =
-    WORKFLOW_STAGES.find((s) => s.id === currentStepId) ?? WORKFLOW_STAGES[0];
+  const focusLabel = selectedAsset
+    ? selectedAsset.asset.name
+    : inspectedPolygon
+    ? inspectedPolygon.title
+    : 'Portfolio';
 
   const handleAsk = async (rawPrompt: string) => {
     const q = rawPrompt.trim();
@@ -68,9 +70,16 @@ export const AiAdvisorPanel: React.FC<AiAdvisorPanelProps> = ({
     setQaHistory((prev) => [...prev, { q, a: '', loading: true }]);
     try {
       const data = await requestGroundedBriefing({
-        stageId: activeStage.id,
-        stageName: activeStage.title,
-        selectedAssetId: selectedAsset?.asset_id,
+        selectedAssetId: selectedAsset?.asset.id,
+        polygon:
+          !selectedAsset && inspectedPolygon
+            ? {
+                layer: inspectedPolygon.layer,
+                polygonId: inspectedPolygon.polygonId,
+                title: inspectedPolygon.title,
+                date: activeDate,
+              }
+            : undefined,
         activeLayers: activeLayerNames,
         question: q,
       });
@@ -114,10 +123,14 @@ export const AiAdvisorPanel: React.FC<AiAdvisorPanelProps> = ({
           <Compass className="w-4 h-4 text-[#1B7F79] shrink-0" />
           <div className="min-w-0">
             <h2 className="text-sm font-display font-semibold text-white truncate">
-              AI Advisor &amp; 7-Stage Flow
+              Brief me on {focusLabel}
             </h2>
             <p className="text-xs text-slate-300 truncate">
-              Active stage: {activeStage.shortLabel}
+              {selectedAsset
+                ? `${selectedAsset.asset.id} · ${selectedAsset.asset.sector}`
+                : inspectedPolygon
+                ? `${inspectedPolygon.polygonId} · ${inspectedPolygon.layer}`
+                : `Botswana portfolio · ${activeLayerNames.length} active layers`}
             </p>
           </div>
         </div>
@@ -132,54 +145,28 @@ export const AiAdvisorPanel: React.FC<AiAdvisorPanelProps> = ({
       </div>
 
       <div className="flex-1 overflow-y-auto p-4 space-y-4 text-xs">
-        {/* 7-Stage Flow Navigation */}
         <div className="space-y-3 bg-slate-900/60 border border-slate-800 rounded-xl p-3.5">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-semibold text-white">{activeStage.title}</span>
-            <span className="font-mono text-xs text-teal-300">{activeStage.id}</span>
-          </div>
-
-          <div className="flex flex-wrap gap-1.5">
-            {WORKFLOW_STAGES.map((stage) => {
-              const active = stage.id === activeStage.id;
-              return (
-                <button
-                  key={stage.id}
-                  type="button"
-                  onClick={() => onStepChange(stage.id)}
-                  className={`px-2.5 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer whitespace-nowrap ${
-                    active
-                      ? 'bg-[#1B7F79] text-white'
-                      : 'bg-slate-950 border border-slate-800 text-slate-300 hover:text-white'
-                  }`}
-                >
-                  {stage.shortLabel}
-                </button>
-              );
-            })}
-          </div>
-
-          <p className="text-xs text-slate-200 leading-relaxed">{activeStage.description}</p>
-
           <div className="space-y-1.5 bg-slate-950/70 border border-slate-800 rounded-lg p-3 text-xs">
             <div className="text-slate-200">
-              <span className="text-teal-300 font-medium">Scope:</span> {activeStage.focusArea}
-            </div>
-            <div className="text-slate-200">
-              <span className="text-[#D9A441] font-medium">Decision:</span>{' '}
-              {activeStage.decisionPrompt}
+              <span className="text-teal-300 font-medium">Focus target:</span>{' '}
+              {selectedAsset
+                ? `${selectedAsset.asset.name} (${selectedAsset.asset.id})`
+                : inspectedPolygon
+                ? `${inspectedPolygon.title} (${inspectedPolygon.polygonId} · ${inspectedPolygon.layer})`
+                : 'Botswana national portfolio'}
             </div>
             <div className="text-slate-300">
-              <span className="text-slate-200 font-medium">Auto-context:</span>{' '}
-              {selectedAsset ? `${selectedAsset.name} (${selectedAsset.asset_id})` : 'Botswana portfolio'} ·{' '}
-              <span className="font-mono tabular-nums">{activeLayerNames.length}</span> active layers
+              <span className="text-slate-200 font-medium">Active map context:</span>{' '}
+              <span className="font-mono tabular-nums">{activeLayerNames.length}</span> rendered{' '}
+              {activeLayerNames.length === 1 ? 'layer' : 'layers'}
+              {activeLayerNames.length > 0 ? ` (${activeLayerNames.join(', ')})` : ''}
             </div>
           </div>
 
           <button
             id="generate-briefing-btn"
             type="button"
-            onClick={onRunStageBriefing}
+            onClick={onRunBriefing}
             disabled={aiLoading}
             className="w-full py-2 px-3 rounded-lg bg-[#1B7F79] hover:bg-[#1B7F79]/85 disabled:opacity-50 text-white text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer transition"
           >
@@ -187,16 +174,16 @@ export const AiAdvisorPanel: React.FC<AiAdvisorPanelProps> = ({
             <span>
               {aiLoading
                 ? 'Generating grounded briefing...'
-                : `Generate briefing for ${activeStage.shortLabel}`}
+                : `Brief me on ${focusLabel}`}
             </span>
           </button>
         </div>
 
-        {/* Grounded Executive Stage Briefing Output */}
+        {/* Grounded Executive Briefing Output */}
         <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-3.5 space-y-2.5">
           <div className="flex items-center justify-between gap-2 border-b border-slate-800 pb-2">
             <h3 className="text-xs font-display font-semibold text-white">
-              Executive Briefing ({activeStage.shortLabel})
+              Executive Briefing ({focusLabel})
             </h3>
             <span className="text-xs text-slate-300 font-mono">
               {aiSource === 'gemini'
@@ -210,7 +197,7 @@ export const AiAdvisorPanel: React.FC<AiAdvisorPanelProps> = ({
           <div className="max-h-56 overflow-y-auto text-xs text-slate-200 leading-relaxed whitespace-pre-wrap bg-slate-950/70 border border-slate-800 rounded-lg p-3">
             {aiLoading ? (
               <div className="text-teal-300">
-                Compiling DB-grounded briefing for {activeStage.shortLabel}...
+                Compiling DB-grounded briefing for {focusLabel}...
               </div>
             ) : aiError ? (
               <div className="text-rose-300">{aiError}</div>
@@ -218,8 +205,7 @@ export const AiAdvisorPanel: React.FC<AiAdvisorPanelProps> = ({
               aiReport
             ) : (
               <div className="text-slate-300">
-                Current stage context ({activeStage.shortLabel}
-                {selectedAsset ? `, ${selectedAsset.name}` : ''}) is pre-loaded. Generate a grounded briefing above or ask a question below.
+                Context ({focusLabel}) is ready. Click &ldquo;Brief me on {focusLabel}&rdquo; above or ask a question below.
               </div>
             )}
           </div>
@@ -293,7 +279,7 @@ export const AiAdvisorPanel: React.FC<AiAdvisorPanelProps> = ({
               type="text"
               value={question}
               onChange={(e) => setQuestion(e.target.value)}
-              placeholder={`Ask about ${activeStage.shortLabel}...`}
+              placeholder={`Ask about ${focusLabel}...`}
               className="flex-1 bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-[#1B7F79]"
             />
             <button

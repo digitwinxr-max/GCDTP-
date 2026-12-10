@@ -8,12 +8,9 @@ import {
   Compass,
   ExternalLink,
   Layers,
-  Map as MapIcon,
   MapPin,
   RefreshCw,
   Satellite,
-  ShieldAlert,
-  Sparkles,
   Waves,
   X,
 } from 'lucide-react';
@@ -34,7 +31,6 @@ import {
   GaboroneNotwaneHydroStatus,
   OsmContextResponse,
   OsmContextStatus,
-  SecurityEvent,
   Sentinel2Mode,
   Sentinel2SceneMetadata,
   StacSearchStatus,
@@ -43,24 +39,34 @@ import {
 
 type AccordionKey =
   | 'polygons'
-  | 'basemap'
   | 'eo'
   | 'water'
   | 'weather'
-  | 'infrastructure'
-  | 'overlays';
+  | 'infrastructure';
 
-interface WeatherNodeSummary {
-  temperature_2m: number;
-  relative_humidity_2m: number;
-  wind_speed_10m: number;
+export interface DbWeatherStationSummary {
+  assetId: string;
+  label: string;
+  date: string;
+  tempMaxC: number | null;
+  tempMinC: number | null;
+  precipMm: number | null;
+  windMaxKmh: number | null;
+  source: string;
+  fetchedAt: string;
+}
+
+export interface DbWeatherNodesPayload {
+  gaborone: DbWeatherStationSummary;
+  maun: DbWeatherStationSummary;
+  kasane: DbWeatherStationSummary;
+  date: string;
+  source: string;
+  fetchedAt: string;
 }
 
 export interface LayerManagerDrawerProps {
   onClose: () => void;
-  basemapMode: 'satellite' | 'dark' | 'light';
-  onChangeBasemapMode: (mode: 'satellite' | 'dark' | 'light') => void;
-  onResetCamera: () => void;
   onZoomDam: () => void;
   onZoomCatchment: () => void;
   showRealS2: boolean;
@@ -77,8 +83,6 @@ export interface LayerManagerDrawerProps {
   s2TileWarning: string | null;
   onRefreshStac: () => void;
   onZoomS2Aoi: () => void;
-  showSatellite: boolean;
-  onToggleSatellite: () => void;
   overlayOpacity: number;
   onChangeOpacity: (alpha: number) => void;
   showHistoricalWaterExtent: boolean;
@@ -100,24 +104,14 @@ export interface LayerManagerDrawerProps {
   onInspectInSentinel2: (aoiId: string) => void;
   showWeatherNodes: boolean;
   onToggleWeatherNodes: () => void;
-  weatherNodes: {
-    gaborone: WeatherNodeSummary;
-    maun: WeatherNodeSummary;
-    kasane: WeatherNodeSummary;
-  } | null;
-  weatherStatus: 'loading' | 'live' | 'fallback';
-  weatherUpdatedAt: string | null;
-  weatherLoading: boolean;
-  onRefreshWeather: () => void;
+  weatherNodes: DbWeatherNodesPayload | null;
+  weatherStatus: 'loading' | 'synced' | 'unavailable';
   showOsmContext: boolean;
   osmStatus: OsmContextStatus;
   osmData: OsmContextResponse | null;
   osmMessage: string | null;
   onFetchOsmContext: () => void;
   onClearOsmContext: () => void;
-  securityEvents: SecurityEvent[];
-  onFlyToSecurity: (sec: SecurityEvent) => void;
-  onToggleResolveSecurity: (secId: string) => void;
   activeLayers: string[];
   onToggleLayer: (layerId: string) => void;
   extrudePolygons: boolean;
@@ -135,16 +129,8 @@ export const DB_POLYGON_LAYERS = [
   { id: 'asset-footprints', name: 'Asset Polygon Footprints', badge: 'OSM / Reservoir' },
 ];
 
-export const RENDERABLE_OVERLAY_LAYERS = [
-  { id: 'eo-fire', name: 'Chobe hotspot fire marker (ILLUSTRATIVE)' },
-  { id: 'gee-bbox', name: 'Gaborone CBD sandbox boundary (ILLUSTRATIVE)' },
-];
-
 export const LayerManagerDrawer: React.FC<LayerManagerDrawerProps> = ({
   onClose,
-  basemapMode,
-  onChangeBasemapMode,
-  onResetCamera,
   onZoomDam,
   onZoomCatchment,
   showRealS2,
@@ -161,8 +147,6 @@ export const LayerManagerDrawer: React.FC<LayerManagerDrawerProps> = ({
   s2TileWarning,
   onRefreshStac,
   onZoomS2Aoi,
-  showSatellite,
-  onToggleSatellite,
   overlayOpacity,
   onChangeOpacity,
   showHistoricalWaterExtent,
@@ -186,18 +170,12 @@ export const LayerManagerDrawer: React.FC<LayerManagerDrawerProps> = ({
   onToggleWeatherNodes,
   weatherNodes,
   weatherStatus,
-  weatherUpdatedAt,
-  weatherLoading,
-  onRefreshWeather,
   showOsmContext,
   osmStatus,
   osmData,
   osmMessage,
   onFetchOsmContext,
   onClearOsmContext,
-  securityEvents,
-  onFlyToSecurity,
-  onToggleResolveSecurity,
   activeLayers,
   onToggleLayer,
   extrudePolygons,
@@ -207,7 +185,6 @@ export const LayerManagerDrawer: React.FC<LayerManagerDrawerProps> = ({
 }) => {
   const [openSection, setOpenSection] = useState<AccordionKey | null>('polygons');
   const [showUnconfiguredAois, setShowUnconfiguredAois] = useState(false);
-  const [showPerimeterEvents, setShowPerimeterEvents] = useState(false);
 
   const toggleSection = (key: AccordionKey) => {
     setOpenSection((prev) => (prev === key ? null : key));
@@ -224,19 +201,14 @@ export const LayerManagerDrawer: React.FC<LayerManagerDrawerProps> = ({
   const waterActiveCount =
     (showHistoricalWaterExtent ? 1 : 0) +
     (showNotwaneRiverAndCatchment ? 1 : 0) +
-    (showWofsObservedWater && renderableWofs ? 1 : 0) +
-    (showChirpsRainfall && chirps && chirps.status !== 'unavailable' ? 1 : 0);
+    (showWofsObservedWater && wofs?.wmsGetMapTemplate && renderableWofs ? 1 : 0) +
+    (showChirpsRainfall && chirps && chirps.status !== 'unavailable' && (chirps.cells?.length ?? 0) > 0 ? 1 : 0);
 
-  const eoActiveCount =
-    (showRealS2 && s2Scene ? 1 : 0) + (showSatellite ? 1 : 0);
+  const eoActiveCount = showRealS2 && s2Scene ? 1 : 0;
 
-  const infraActiveCount =
-    (showOsmContext && osmData?.status === 'ok' ? 1 : 0) +
-    (activeLayers.includes('perimeter-security') ? 1 : 0);
+  const weatherActiveCount = showWeatherNodes && weatherNodes ? 1 : 0;
 
-  const overlaysActiveCount = RENDERABLE_OVERLAY_LAYERS.filter((l) =>
-    activeLayers.includes(l.id)
-  ).length;
+  const infraActiveCount = showOsmContext && osmData?.status === 'ok' ? 1 : 0;
 
   const renderToggleRow = (
     checked: boolean,
@@ -269,7 +241,7 @@ export const LayerManagerDrawer: React.FC<LayerManagerDrawerProps> = ({
     'w-full px-3.5 py-3 flex items-center justify-between text-left hover:bg-slate-800/40 transition cursor-pointer';
 
   return (
-    <div className="flex flex-col w-full h-full bg-[#040e1a]/96 backdrop-blur-md border border-slate-800 rounded-xl max-md:rounded-none overflow-hidden shadow-2xl text-slate-200">
+    <div className="flex flex-col w-full h-full bg-[#040e1a]/98 border-r border-slate-800 overflow-hidden text-slate-200">
       <div className="px-4 py-3 border-b border-slate-800 bg-slate-950/70 flex items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-2 min-w-0">
           <Layers className="w-4 h-4 text-[#1B7F79] shrink-0" />
@@ -278,7 +250,7 @@ export const LayerManagerDrawer: React.FC<LayerManagerDrawerProps> = ({
               Layer Manager
             </h2>
             <p className="text-xs text-slate-300 truncate">
-              Basemap, Earth observation, hydrology &amp; context
+              Earth observation, hydrology &amp; context
             </p>
           </div>
         </div>
@@ -339,88 +311,9 @@ export const LayerManagerDrawer: React.FC<LayerManagerDrawerProps> = ({
                       : 'text-slate-300 border-slate-700 bg-slate-900'
                   )}
                 </div>
-                <p className="text-[11px] text-slate-300 leading-snug">
-                  Rendered via Cesium GroundPrimitive ({polygonCountLoaded} geometries cached). Auto-switches H3 res-4 ↔ res-5 below 450 km altitude. Click any cell to inspect stored DB source &amp; timestamp.
+                <p className="text-xs text-slate-300 leading-snug">
+                  Rendered via Cesium GroundPrimitive (<span className="font-mono tabular-nums">{polygonCountLoaded}</span> geometries cached). Auto-switches H3 res-4 ↔ res-5 below 450 km altitude. Click any cell to inspect stored DB source &amp; timestamp.
                 </p>
-              </div>
-            </div>
-          )}
-        </section>
-
-        {/* 1. Basemap */}
-        <section>
-          <button
-            type="button"
-            onClick={() => toggleSection('basemap')}
-            className={accordionHeaderClass}
-          >
-            <div className="flex items-center gap-2">
-              {openSection === 'basemap' ? (
-                <ChevronDown className="w-4 h-4 text-slate-300" />
-              ) : (
-                <ChevronRight className="w-4 h-4 text-slate-300" />
-              )}
-              <MapIcon className="w-4 h-4 text-slate-200" />
-              <span className="font-medium text-slate-100">Basemap &amp; camera</span>
-            </div>
-            <span className="text-xs text-slate-300">
-              {basemapMode === 'satellite'
-                ? 'ArcGIS'
-                : basemapMode === 'dark'
-                ? 'Carto Dark'
-                : 'Carto Light'}
-            </span>
-          </button>
-
-          {openSection === 'basemap' && (
-            <div className="px-3.5 pb-3.5 pt-1 space-y-3 bg-slate-950/35">
-              <div className="grid grid-cols-3 gap-1.5">
-                {(
-                  [
-                    { id: 'satellite', label: 'ArcGIS Imagery' },
-                    { id: 'dark', label: 'Carto Dark' },
-                    { id: 'light', label: 'Carto Light' },
-                  ] as const
-                ).map((mode) => (
-                  <button
-                    key={mode.id}
-                    type="button"
-                    onClick={() => onChangeBasemapMode(mode.id)}
-                    className={`px-2 py-1.5 rounded-lg border text-xs font-medium cursor-pointer transition ${
-                      basemapMode === mode.id
-                        ? 'bg-[#1B7F79]/20 border-[#1B7F79] text-teal-200'
-                        : 'bg-slate-900 border-slate-800 text-slate-300 hover:border-slate-700'
-                    }`}
-                  >
-                    {mode.label}
-                  </button>
-                ))}
-              </div>
-              <div className="space-y-1.5">
-                <span className="text-xs text-slate-300 block">Camera focus</span>
-                <div className="grid grid-cols-3 gap-1.5">
-                  <button
-                    type="button"
-                    onClick={onResetCamera}
-                    className="px-2 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-200 hover:text-white cursor-pointer"
-                  >
-                    Regional
-                  </button>
-                  <button
-                    type="button"
-                    onClick={onZoomDam}
-                    className="px-2 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-200 hover:text-white cursor-pointer"
-                  >
-                    Gaborone Dam
-                  </button>
-                  <button
-                    type="button"
-                    onClick={onZoomCatchment}
-                    className="px-2 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-200 hover:text-white cursor-pointer"
-                  >
-                    Catchment
-                  </button>
-                </div>
               </div>
             </div>
           )}
@@ -660,16 +553,6 @@ export const LayerManagerDrawer: React.FC<LayerManagerDrawerProps> = ({
                       </div>
                     )}
                   </div>
-                )}
-              </div>
-
-              <div className="p-3 rounded-xl bg-slate-900/70 border border-slate-800">
-                {renderToggleRow(
-                  showSatellite,
-                  onToggleSatellite,
-                  'Sentinel-5P orbital pass (ILLUSTRATIVE)',
-                  'ILLUSTRATIVE',
-                  'text-amber-200 border-amber-500/35 bg-amber-950/40'
                 )}
               </div>
             </div>
@@ -968,7 +851,7 @@ export const LayerManagerDrawer: React.FC<LayerManagerDrawerProps> = ({
           )}
         </section>
 
-        {/* 4. Weather */}
+        {/* 4. DB Weather Stations */}
         <section>
           <button
             type="button"
@@ -982,14 +865,10 @@ export const LayerManagerDrawer: React.FC<LayerManagerDrawerProps> = ({
                 <ChevronRight className="w-4 h-4 text-slate-300" />
               )}
               <Compass className="w-4 h-4 text-teal-400" />
-              <span className="font-medium text-slate-100">Weather nodes</span>
+              <span className="font-medium text-slate-100">Weather stations</span>
             </div>
-            <span className="text-xs text-teal-300">
-              {weatherStatus === 'live'
-                ? 'Live'
-                : weatherStatus === 'fallback'
-                ? 'Fallback'
-                : 'Loading'}
+            <span className="font-mono text-xs text-teal-300 tabular-nums">
+              {weatherActiveCount} active
             </span>
           </button>
 
@@ -999,61 +878,40 @@ export const LayerManagerDrawer: React.FC<LayerManagerDrawerProps> = ({
                 {renderToggleRow(
                   showWeatherNodes,
                   onToggleWeatherNodes,
-                  'Open-Meteo point weather nodes',
-                  weatherStatus === 'live'
-                    ? 'Live'
-                    : weatherStatus === 'fallback'
-                    ? 'Fallback'
-                    : 'Loading',
-                  weatherStatus === 'live'
+                  'Synced DB weather stations',
+                  weatherStatus === 'synced'
+                    ? weatherNodes?.date ?? 'Synced'
+                    : weatherStatus === 'loading'
+                    ? 'Loading'
+                    : 'Unavailable',
+                  weatherStatus === 'synced'
                     ? 'text-teal-300 border-teal-500/35 bg-teal-500/10'
                     : 'text-amber-300 border-amber-500/35 bg-amber-500/10'
                 )}
 
-                {weatherNodes && (
-                  <div className="bg-slate-950/70 border border-slate-800 rounded-lg p-2.5 space-y-1.5 text-xs">
-                    <div className="flex justify-between">
-                      <span className="text-slate-300">Gaborone</span>
-                      <span className="font-mono text-slate-100 tabular-nums">
-                        {weatherNodes.gaborone.temperature_2m}°C · RH{' '}
-                        {weatherNodes.gaborone.relative_humidity_2m}%
-                      </span>
+                {weatherNodes ? (
+                  <>
+                    <div className="bg-slate-950/70 border border-slate-800 rounded-lg p-2.5 space-y-1.5 text-xs">
+                      {[weatherNodes.gaborone, weatherNodes.maun, weatherNodes.kasane].map((st) => (
+                        <div key={st.assetId} className="flex items-center justify-between gap-2">
+                          <span className="text-slate-300 truncate">{st.label}</span>
+                          <span className="font-mono text-slate-100 tabular-nums shrink-0">
+                            {st.tempMaxC ?? '—'}°C · {st.precipMm ?? '—'} mm · {st.windMaxKmh ?? '—'} km/h
+                          </span>
+                        </div>
+                      ))}
                     </div>
-                    <div className="flex justify-between">
-                      <span className="text-slate-300">Okavango Maun</span>
-                      <span className="font-mono text-slate-100 tabular-nums">
-                        {weatherNodes.maun.temperature_2m}°C · RH{' '}
-                        {weatherNodes.maun.relative_humidity_2m}%
-                      </span>
+                    <div className="text-xs text-slate-300 font-mono truncate">
+                      Source: {weatherNodes.source} · {weatherNodes.fetchedAt.slice(0, 16).replace('T', ' ')}
                     </div>
-                    <div className="flex justify-between">
-                      <span className="text-slate-300">Kasane / Chobe</span>
-                      <span className="font-mono text-slate-100 tabular-nums">
-                        {weatherNodes.kasane.temperature_2m}°C · RH{' '}
-                        {weatherNodes.kasane.relative_humidity_2m}%
-                      </span>
-                    </div>
+                  </>
+                ) : (
+                  <div className="text-xs text-amber-200">
+                    {weatherStatus === 'loading'
+                      ? 'Loading stored station observations...'
+                      : 'Station observations unavailable in database.'}
                   </div>
                 )}
-
-                <div className="flex items-center justify-between text-xs text-slate-300">
-                  <span>
-                    {weatherStatus === 'live' && weatherUpdatedAt
-                      ? `Synced ${weatherUpdatedAt}`
-                      : weatherStatus === 'fallback'
-                      ? 'Fallback readings active'
-                      : 'Fetching readings...'}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={onRefreshWeather}
-                    disabled={weatherLoading}
-                    className="px-2.5 py-1 rounded bg-slate-950 border border-slate-700 text-slate-200 hover:text-white flex items-center gap-1 cursor-pointer"
-                  >
-                    <RefreshCw className={`w-3.5 h-3.5 ${weatherLoading ? 'animate-spin' : ''}`} />
-                    <span>Refresh</span>
-                  </button>
-                </div>
               </div>
             </div>
           )}
@@ -1166,111 +1024,6 @@ export const LayerManagerDrawer: React.FC<LayerManagerDrawerProps> = ({
                     </a>
                   </div>
                 )}
-              </div>
-
-              <div className="p-3 rounded-xl bg-slate-900/70 border border-slate-800 space-y-2">
-                {renderToggleRow(
-                  activeLayers.includes('perimeter-security'),
-                  () => onToggleLayer('perimeter-security'),
-                  'Corridor perimeter gates (ILLUSTRATIVE)',
-                  'ILLUSTRATIVE',
-                  'text-amber-200 border-amber-500/35 bg-amber-950/40'
-                )}
-                <button
-                  type="button"
-                  onClick={() => setShowPerimeterEvents((v) => !v)}
-                  className="text-xs text-slate-300 hover:text-white flex items-center gap-1.5 cursor-pointer"
-                >
-                  <ShieldAlert className="w-4 h-4 text-rose-400" />
-                  <span>
-                    {showPerimeterEvents ? 'Hide' : 'Inspect'} gate checkpoints (
-                    <span className="font-mono tabular-nums">{securityEvents.length}</span>)
-                  </span>
-                </button>
-                {showPerimeterEvents && (
-                  <div className="space-y-2 pt-1">
-                    {securityEvents.map((sec) => (
-                      <div
-                        key={sec.id}
-                        className="p-2.5 rounded-lg bg-slate-950/70 border border-slate-800 space-y-1.5 text-xs"
-                      >
-                        <div className="flex items-center justify-between">
-                          <span className="font-mono text-slate-300">{sec.id}</span>
-                          <span
-                            className={
-                              sec.resolved
-                                ? 'text-emerald-400'
-                                : sec.severity === 'critical'
-                                ? 'text-rose-400'
-                                : 'text-amber-300'
-                            }
-                          >
-                            {sec.resolved ? 'Resolved' : sec.severity}
-                          </span>
-                        </div>
-                        <div className="text-slate-100 font-medium">{sec.name}</div>
-                        <div className="flex gap-2">
-                          <button
-                            type="button"
-                            onClick={() => onFlyToSecurity(sec)}
-                            className="px-2.5 py-1 rounded bg-slate-900 border border-slate-700 text-xs text-slate-200 hover:text-white cursor-pointer"
-                          >
-                            Focus
-                          </button>
-                          {sec.severity !== 'normal' && (
-                            <button
-                              type="button"
-                              onClick={() => onToggleResolveSecurity(sec.id)}
-                              className="px-2.5 py-1 rounded bg-emerald-950/60 border border-emerald-500/35 text-xs text-emerald-300 cursor-pointer"
-                            >
-                              {sec.resolved ? 'Re-open' : 'Resolve'}
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
-        </section>
-
-        {/* 6. Hazard & Sandbox Overlays */}
-        <section>
-          <button
-            type="button"
-            onClick={() => toggleSection('overlays')}
-            className={accordionHeaderClass}
-          >
-            <div className="flex items-center gap-2">
-              {openSection === 'overlays' ? (
-                <ChevronDown className="w-4 h-4 text-slate-300" />
-              ) : (
-                <ChevronRight className="w-4 h-4 text-slate-300" />
-              )}
-              <Sparkles className="w-4 h-4 text-[#D9A441]" />
-              <span className="font-medium text-slate-100">Spatial overlays</span>
-            </div>
-            <span className="font-mono text-xs text-[#D9A441] tabular-nums">
-              {overlaysActiveCount} active
-            </span>
-          </button>
-
-          {openSection === 'overlays' && (
-            <div className="px-3.5 pb-3.5 pt-1 space-y-2.5 bg-slate-950/35">
-              <div className="p-3 rounded-xl bg-slate-900/70 border border-slate-800 space-y-2.5">
-                {RENDERABLE_OVERLAY_LAYERS.map((layer) => (
-                  <div key={layer.id}>
-                    {renderToggleRow(
-                      activeLayers.includes(layer.id),
-                      () => onToggleLayer(layer.id),
-                      layer.name,
-                      'ILLUSTRATIVE',
-                      'text-amber-200 border-amber-500/35 bg-amber-950/40'
-                    )}
-                  </div>
-                ))}
               </div>
             </div>
           )}

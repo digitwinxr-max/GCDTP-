@@ -1,20 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import {
-  AlertTriangle,
-  Bell,
-  ChevronLeft,
-  ChevronRight,
-  HelpCircle,
-  Menu,
-  RefreshCw,
-  X,
-} from 'lucide-react';
-import { SADC_ASSETS, WORKFLOW_STAGES } from './data/gcdtpData';
+import { AlertTriangle, Bell, HelpCircle, Menu, RefreshCw, X } from 'lucide-react';
 import { useTwinOverview } from './hooks/useTwinOverview';
 import {
   AlertStatus,
   AssetRecord,
+  AssetRiskScore,
   DemoModeId,
+  InspectedPolygonInfo,
   ProviderSummarySnapshot,
   RenderedLayerItem,
   SimulationRunRecord,
@@ -29,7 +21,6 @@ import {
 } from './utils/recommendationsApi';
 import { DigiTwinLogo } from './components/DigiTwinLogo';
 import { CesiumGlobe } from './components/CesiumGlobe';
-import { RightTelemetryPanel } from './components/RightTelemetryPanel';
 import { AiAdvisorPanel } from './components/AiAdvisorPanel';
 import { NotificationPopover } from './components/NotificationPopover';
 import { GuidedTourModal } from './components/GuidedTourModal';
@@ -37,6 +28,9 @@ import { SimulationLabView } from './components/SimulationLabView';
 import { DataIntegrationView } from './components/DataIntegrationView';
 import { PlatformAuditView } from './components/PlatformAuditView';
 import { SourcesLicencesModal } from './components/SourcesLicencesModal';
+import { ContextPanel } from './components/ContextPanel';
+import type { ActiveLeftDrawer, StoryStopItem } from './components/IconRail';
+import type { TimelineMode } from './components/TimelineBar';
 
 const TOP_TABS: { id: TopLevelTab; label: string }[] = [
   { id: 'command-centre', label: 'Command Centre' },
@@ -45,12 +39,7 @@ const TOP_TABS: { id: TopLevelTab; label: string }[] = [
   { id: 'platform-audit', label: 'Platform Audit' },
 ];
 
-const STORY_TOUR_STOPS: Array<{
-  title: string;
-  caption: string;
-  demoMode: DemoModeId;
-  flyTarget: string;
-}> = [
+const STORY_TOUR_STOPS: StoryStopItem[] = [
   {
     title: '1. Botswana National Drought Hex Grid',
     caption: '322 H3 resolution-4 hexagons colored by calibrated drought stress (res-5 below 450 km).',
@@ -111,39 +100,8 @@ function parseInitialUrlParams(): {
   };
 }
 
-function twinAssetToRecord(
-  asset: TwinAsset,
-  compositeRisk?: number
-): AssetRecord {
-  const health =
-    typeof compositeRisk === 'number'
-      ? Math.max(5, Math.min(99, 100 - compositeRisk))
-      : 82;
-  return {
-    asset_id: asset.id,
-    name: asset.name,
-    type: asset.type,
-    category: asset.sector,
-    location: asset.location,
-    latitude: asset.lat,
-    longitude: asset.lon,
-    health,
-    criticality: (compositeRisk ?? 0) >= 55 ? 'High' : 'Medium',
-    climate_exposure: compositeRisk ?? 45,
-    failure_probability: Math.max(2, Math.round((compositeRisk ?? 30) * 0.25)),
-    investment_capex: 85,
-    esg_score: 88,
-    funding_readiness: 76,
-    status:
-      (compositeRisk ?? 0) >= 75
-        ? 'Critical'
-        : (compositeRisk ?? 0) >= 55
-        ? 'Elevated'
-        : 'Operational',
-    avg_ndvi: 0.35,
-    grid_renewable_pct: 45,
-    water_scarcity_vulnerability: 65,
-  };
+function twinAssetToRecord(asset: TwinAsset, score?: AssetRiskScore): AssetRecord {
+  return { asset, score };
 }
 
 function formatSyncAge(lastSyncAt: string | null): string {
@@ -171,14 +129,12 @@ export function App() {
   const [activeLayers, setActiveLayers] = useState<string[]>(initialUrl.layers);
   const [renderedLayers, setRenderedLayers] = useState<RenderedLayerItem[]>([]);
   const [selectedAssetId, setSelectedAssetId] = useState<string | null>(initialUrl.assetId);
-  const [currentStepId, setCurrentStepId] = useState<string>('STEP-001');
-  const [currentYear] = useState<number>(2026);
+  const [inspectedPolygon, setInspectedPolygon] = useState<InspectedPolygonInfo | null>(null);
   const [demoMode, setDemoMode] = useState<DemoModeId>(initialUrl.demo);
   const [selectedDate, setSelectedDate] = useState<string | null>(initialUrl.date);
   const [extrudePolygons, setExtrudePolygons] = useState(false);
 
-  // Slide-out drawer state (closed by default for map-first startup)
-  const [activeLeftDrawer, setActiveLeftDrawer] = useState<'layers' | 'advisor' | null>(null);
+  const [activeLeftDrawer, setActiveLeftDrawer] = useState<ActiveLeftDrawer>(null);
   const [rightDrawerOpen, setRightDrawerOpen] = useState(false);
 
   const [notificationsOpen, setNotificationsOpen] = useState(false);
@@ -188,7 +144,6 @@ export function App() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const [splitCompare, setSplitCompare] = useState(false);
-  const [storyTourActive, setStoryTourActive] = useState(false);
   const [storyStopIdx, setStoryStopIdx] = useState(0);
   const [externalFlyRequest, setExternalFlyRequest] = useState<{
     target: string;
@@ -197,6 +152,7 @@ export function App() {
 
   const [activeSimRun, setActiveSimRun] = useState<SimulationRunRecord | null>(null);
   const [simDayIndex, setSimDayIndex] = useState<number>(0);
+  const [timelineMode, setTimelineMode] = useState<TimelineMode>('observed');
 
   const [aiReport, setAiReport] = useState<string | null>(null);
   const [aiSource, setAiSource] = useState<BriefingSource | null>(null);
@@ -216,7 +172,27 @@ export function App() {
     osmData: null,
   });
 
-  // Sync URL query parameters
+  const [authMe, setAuthMe] = useState<{ email: string; role: 'viewer' | 'operator' | 'admin' }>({
+    email: 'anonymous@local',
+    role: 'viewer',
+  });
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/me')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { email?: string; role?: 'viewer' | 'operator' | 'admin' } | null) => {
+        if (!active || !data?.email || !data?.role) return;
+        setAuthMe({ email: data.email, role: data.role });
+      })
+      .catch(() => {
+        // Keep default viewer identity on transient error
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const params = new URLSearchParams();
@@ -241,15 +217,13 @@ export function App() {
   }, []);
 
   const assetRecords: AssetRecord[] = useMemo(() => {
-    if (!overview?.assets || overview.assets.length === 0) return SADC_ASSETS;
-    return overview.assets.map((a) =>
-      twinAssetToRecord(a, overview.latestScores[a.id]?.compositeRisk)
-    );
+    if (!overview?.assets) return [];
+    return overview.assets.map((a) => twinAssetToRecord(a, overview.latestScores[a.id]));
   }, [overview]);
 
   const selectedAsset: AssetRecord | null = useMemo(() => {
     if (!selectedAssetId) return null;
-    return assetRecords.find((a) => a.asset_id === selectedAssetId) ?? null;
+    return assetRecords.find((a) => a.asset.id === selectedAssetId) ?? null;
   }, [assetRecords, selectedAssetId]);
 
   const simulationOverlay = useMemo(() => {
@@ -278,50 +252,6 @@ export function App() {
 
   const isCompactViewport = () =>
     typeof window !== 'undefined' && window.innerWidth < 1024;
-
-  const handleToggleLeftDrawer = (drawer: 'layers' | 'advisor') => {
-    setActiveLeftDrawer((prev) => {
-      const next = prev === drawer ? null : drawer;
-      if (next && isCompactViewport()) {
-        setRightDrawerOpen(false);
-      }
-      return next;
-    });
-  };
-
-  const handleToggleRightDrawer = () => {
-    setRightDrawerOpen((prev) => {
-      const next = !prev;
-      if (next && isCompactViewport()) {
-        setActiveLeftDrawer(null);
-      }
-      return next;
-    });
-  };
-
-  const handleSelectAsset = (asset: AssetRecord | null) => {
-    setSelectedAssetId(asset ? asset.asset_id : null);
-    if (asset) {
-      setRightDrawerOpen(true);
-      if (isCompactViewport()) {
-        setActiveLeftDrawer(null);
-      }
-    }
-  };
-
-  const handleSelectAssetById = (assetId: string) => {
-    const found = assetRecords.find((a) => a.asset_id === assetId) ?? null;
-    if (found) {
-      setActiveTab('command-centre');
-      handleSelectAsset(found);
-    }
-  };
-
-  const handleToggleLayer = (layerId: string) => {
-    setActiveLayers((prev) =>
-      prev.includes(layerId) ? prev.filter((id) => id !== layerId) : [...prev, layerId]
-    );
-  };
 
   const handleChangeDemoMode = useCallback((mode: DemoModeId) => {
     setDemoMode(mode);
@@ -361,6 +291,70 @@ export function App() {
     }
   }, []);
 
+  const handleSelectLeftDrawer = (drawer: Exclude<ActiveLeftDrawer, null>) => {
+    setActiveLeftDrawer((prev) => {
+      const next = prev === drawer ? null : drawer;
+      if (next && isCompactViewport()) {
+        setRightDrawerOpen(false);
+      }
+      if (next === 'story') {
+        const stop = STORY_TOUR_STOPS[storyStopIdx] ?? STORY_TOUR_STOPS[0];
+        handleChangeDemoMode(stop.demoMode);
+        setExternalFlyRequest({ target: stop.flyTarget, nonce: Date.now() });
+      }
+      return next;
+    });
+  };
+
+  const handleSelectAsset = (record: AssetRecord | null) => {
+    setSelectedAssetId(record ? record.asset.id : null);
+    if (record) {
+      setInspectedPolygon(null);
+      setRightDrawerOpen(true);
+      if (isCompactViewport()) {
+        setActiveLeftDrawer(null);
+      }
+    }
+  };
+
+  const handleInspectedPolygonChange = (info: InspectedPolygonInfo | null) => {
+    setInspectedPolygon(info);
+    if (info) {
+      setRightDrawerOpen(true);
+      if (isCompactViewport()) {
+        setActiveLeftDrawer(null);
+      }
+    }
+  };
+
+  const handleSelectAssetById = (assetId: string) => {
+    const found = assetRecords.find((a) => a.asset.id === assetId) ?? null;
+    if (found) {
+      setActiveTab('command-centre');
+      handleSelectAsset(found);
+    }
+  };
+
+  const handleToggleLayer = (layerId: string) => {
+    setActiveLayers((prev) => {
+      if (prev.includes(layerId)) {
+        return prev.filter((id) => id !== layerId);
+      }
+      if (layerId === 'h3-drought') {
+        return [...prev.filter((id) => id !== 'h3-heat-anomaly'), 'h3-drought'];
+      }
+      if (layerId === 'h3-heat-anomaly') {
+        return [...prev.filter((id) => id !== 'h3-drought'), 'h3-heat-anomaly'];
+      }
+      return [...prev, layerId];
+    });
+  };
+
+  const handleSetActiveSimRun = useCallback((run: SimulationRunRecord | null) => {
+    setActiveSimRun(run);
+    setTimelineMode(run ? 'scenario' : 'observed');
+  }, []);
+
   const handleRunDemoPreset = useCallback(
     async (preset: {
       name: string;
@@ -385,6 +379,7 @@ export function App() {
       const data = (await res.json()) as { run?: SimulationRunRecord };
       if (data.run) {
         setActiveSimRun(data.run);
+        setTimelineMode('scenario');
         setSimDayIndex(Math.min(Math.max(0, preset.durationDays - 1), data.run.params.horizonDays - 1));
       }
     },
@@ -426,48 +421,16 @@ export function App() {
     [handleChangeDemoMode, handleRunDemoPreset]
   );
 
-  const handleStepChange = (stepId: string) => {
-    setCurrentStepId(stepId);
-    if (stepId === 'STEP-001') {
-      setSelectedAssetId(null);
-      handleChangeDemoMode('drought-hex');
-    } else if (stepId === 'STEP-002') {
-      handleChangeDemoMode('catchment-flood');
-      handleSelectAssetById('WAT-002');
-    } else if (stepId === 'STEP-003') {
-      handleChangeDemoMode('heat-anomaly');
-      handleSelectAssetById('ENG-001');
-    } else if (stepId === 'STEP-004') {
-      handleChangeDemoMode('catchment-flood');
-      handleSelectAssetById('TRN-010');
-    } else if (stepId === 'STEP-005') {
-      setActiveLayers((prev) => Array.from(new Set([...prev, 'gee-bbox'])));
-      handleSelectAssetById('URB-003');
-    } else if (stepId === 'STEP-006') {
-      handleSelectAssetById('WAT-004');
-    } else if (stepId === 'STEP-007') {
-      handleSelectAssetById('WAT-002');
-    }
-  };
-
-  const handleToggleStoryTour = () => {
-    if (storyTourActive) {
-      setStoryTourActive(false);
-      return;
-    }
-    setStoryTourActive(true);
-    setStoryStopIdx(0);
-    const stop = STORY_TOUR_STOPS[0];
+  const handleSelectStoryStop = (idx: number) => {
+    const safeIdx = ((idx % STORY_TOUR_STOPS.length) + STORY_TOUR_STOPS.length) % STORY_TOUR_STOPS.length;
+    setStoryStopIdx(safeIdx);
+    const stop = STORY_TOUR_STOPS[safeIdx];
     handleChangeDemoMode(stop.demoMode);
     setExternalFlyRequest({ target: stop.flyTarget, nonce: Date.now() });
   };
 
   const handleStoryStep = (delta: number) => {
-    const nextIdx = (storyStopIdx + delta + STORY_TOUR_STOPS.length) % STORY_TOUR_STOPS.length;
-    setStoryStopIdx(nextIdx);
-    const stop = STORY_TOUR_STOPS[nextIdx];
-    handleChangeDemoMode(stop.demoMode);
-    setExternalFlyRequest({ target: stop.flyTarget, nonce: Date.now() });
+    handleSelectStoryStop(storyStopIdx + delta);
   };
 
   const handleUpdateAlertStatus = (
@@ -479,15 +442,21 @@ export function App() {
     void updateAlertStatus(id, status, actor, note);
   };
 
-  const handleTriggerStageBriefing = async () => {
+  const handleTriggerBriefing = async () => {
     setAiLoading(true);
     setAiError(null);
-    const activeStage = WORKFLOW_STAGES.find((s) => s.id === currentStepId) ?? WORKFLOW_STAGES[0];
     try {
       const data = await requestGroundedBriefing({
-        stageId: activeStage.id,
-        stageName: activeStage.title,
-        selectedAssetId: selectedAsset?.asset_id,
+        selectedAssetId: selectedAsset?.asset.id,
+        polygon:
+          !selectedAsset && inspectedPolygon
+            ? {
+                layer: inspectedPolygon.layer,
+                polygonId: inspectedPolygon.polygonId,
+                title: inspectedPolygon.title,
+                date: selectedDate ?? undefined,
+              }
+            : undefined,
         activeLayers: renderedLayers.map((l) => l.name),
       });
       setAiReport(data.report);
@@ -527,7 +496,7 @@ export function App() {
   return (
     <div
       className={`h-dvh w-full bg-slate-950 text-slate-200 flex flex-col overflow-hidden font-sans selection:bg-blue-500/10 ${
-        activeSimRun ? 'ring-2 ring-inset ring-amber-400/90' : ''
+        activeSimRun && timelineMode === 'scenario' ? 'ring-2 ring-inset ring-amber-400/90' : ''
       }`}
     >
       {/* Compact Header with 4 Top-Level Tabs */}
@@ -536,7 +505,6 @@ export function App() {
           <DigiTwinLogo layout="horizontal" size={32} className="max-md:scale-95 origin-left" />
         </div>
 
-        {/* Exact 4 Top-Level Navigation Tabs */}
         <nav
           id="gcdtp-top-nav"
           aria-label="Primary sections"
@@ -561,7 +529,6 @@ export function App() {
           })}
         </nav>
 
-        {/* Right Header Utilities */}
         <div className="flex items-center gap-2 shrink-0">
           <div className="hidden sm:flex items-center gap-1 bg-slate-900 border border-slate-800 rounded-lg p-0.5">
             <button
@@ -585,6 +552,26 @@ export function App() {
             >
               <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
             </button>
+          </div>
+
+          <div
+            id="header-user-chip"
+            title={`Signed in as ${authMe.email} (${authMe.role})`}
+            className="hidden md:flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-800 bg-slate-900 text-xs text-slate-200 max-w-[230px]"
+          >
+            <span className="truncate max-w-[140px]">{authMe.email}</span>
+            <span className="text-slate-500">·</span>
+            <span
+              className={`font-medium shrink-0 ${
+                authMe.role === 'admin'
+                  ? 'text-amber-300'
+                  : authMe.role === 'operator'
+                  ? 'text-emerald-300'
+                  : 'text-slate-400'
+              }`}
+            >
+              {authMe.role}
+            </span>
           </div>
 
           <button
@@ -624,8 +611,8 @@ export function App() {
         </div>
       </header>
 
-      {/* Phase 13.2 Scenario Safety Banner when Simulation Run is Active */}
-      {activeSimRun && (
+      {/* Scenario Safety Banner when Scenario Timeline is Active */}
+      {activeSimRun && timelineMode === 'scenario' && (
         <div
           id="scenario-not-live-banner"
           className="shrink-0 bg-amber-500/20 border-b border-amber-400/60 px-4 py-1.5 text-xs text-amber-100 flex items-center justify-between gap-2 z-30"
@@ -641,7 +628,7 @@ export function App() {
           </div>
           <button
             type="button"
-            onClick={() => setActiveSimRun(null)}
+            onClick={() => handleSetActiveSimRun(null)}
             className="px-2.5 py-0.5 rounded bg-amber-950/80 border border-amber-400/50 text-amber-100 hover:text-white text-xs font-medium cursor-pointer shrink-0"
           >
             Exit scenario
@@ -649,7 +636,7 @@ export function App() {
         </div>
       )}
 
-      {/* Honest Synthetic Banner if synthetic mode is active */}
+      {/* Synthetic Baseline Banner */}
       {syncMode === 'synthetic' && (
         <div className="shrink-0 bg-amber-950/80 border-b border-amber-500/40 px-4 py-1.5 text-xs text-amber-200 flex items-center justify-between gap-2">
           <span>
@@ -666,7 +653,6 @@ export function App() {
         </div>
       )}
 
-      {/* Mobile / Tablet Navigation Bar */}
       {mobileMenuOpen && (
         <div className="lg:hidden bg-[#020a14] border-b border-slate-800 px-3 py-2.5 flex flex-wrap gap-2 z-30 shrink-0">
           {TOP_TABS.map((tab) => {
@@ -697,22 +683,28 @@ export function App() {
         {activeTab === 'command-centre' && (
           <CesiumGlobe
             assets={assetRecords}
+            overview={overview}
             activeLayers={activeLayers}
             onToggleLayer={handleToggleLayer}
             selectedAsset={selectedAsset}
             onSelectAsset={handleSelectAsset}
-            currentStepId={currentStepId}
-            currentYear={currentYear}
+            inspectedPolygon={inspectedPolygon}
+            onInspectedPolygonChange={handleInspectedPolygonChange}
             activeLeftDrawer={activeLeftDrawer}
-            onToggleLeftDrawer={handleToggleLeftDrawer}
+            onSelectLeftDrawer={handleSelectLeftDrawer}
             onCloseLeftDrawer={() => setActiveLeftDrawer(null)}
             rightDrawerOpen={rightDrawerOpen}
-            onToggleRightDrawer={handleToggleRightDrawer}
+            onOpenRightDrawer={() => {
+              setRightDrawerOpen(true);
+              if (isCompactViewport()) setActiveLeftDrawer(null);
+            }}
             simulationOverlay={simulationOverlay}
             activeSimRun={activeSimRun}
             simDayIndex={simDayIndex}
             onChangeSimDayIndex={setSimDayIndex}
-            onClearSimulationOverlay={() => setActiveSimRun(null)}
+            onClearSimulationOverlay={() => handleSetActiveSimRun(null)}
+            timelineMode={timelineMode}
+            onChangeTimelineMode={setTimelineMode}
             demoMode={demoMode}
             onChangeDemoMode={handleChangeDemoMode}
             selectedDate={selectedDate}
@@ -722,15 +714,17 @@ export function App() {
             onToggleExtrudePolygons={() => setExtrudePolygons((v) => !v)}
             splitCompare={splitCompare}
             onToggleSplitCompare={() => setSplitCompare((v) => !v)}
-            storyTourActive={storyTourActive}
-            onToggleStoryTour={handleToggleStoryTour}
-            onOpenSourcesModal={() => setSourcesModalOpen(true)}
+            storyStops={STORY_TOUR_STOPS}
+            storyTourActive={activeLeftDrawer === 'story'}
+            storyStopIdx={storyStopIdx}
+            onSelectStoryStop={handleSelectStoryStop}
+            onStepStoryTour={handleStoryStep}
             externalFlyRequest={externalFlyRequest}
-            leftDrawerContent={
+            advisorDrawerContent={
               <AiAdvisorPanel
-                currentStepId={currentStepId}
-                onStepChange={handleStepChange}
                 selectedAsset={selectedAsset}
+                inspectedPolygon={inspectedPolygon}
+                activeDate={selectedDate ?? undefined}
                 activeLayerNames={renderedLayers.map((l) => l.name)}
                 aiReport={aiReport}
                 aiSource={aiSource}
@@ -738,7 +732,7 @@ export function App() {
                 aiFacts={aiFacts}
                 aiLoading={aiLoading}
                 aiError={aiError}
-                onRunStageBriefing={handleTriggerStageBriefing}
+                onRunBriefing={handleTriggerBriefing}
                 onBriefingResponse={(res) => {
                   setAiReport(res.report);
                   setAiSource(res.source);
@@ -750,14 +744,21 @@ export function App() {
               />
             }
             rightDrawerContent={
-              <RightTelemetryPanel
+              <ContextPanel
                 selectedAsset={selectedAsset}
+                inspectedPolygon={inspectedPolygon}
                 overview={overview}
                 alerts={alerts}
                 alertLogs={alertLogs}
                 onUpdateAlertStatus={handleUpdateAlertStatus}
-                onClearAsset={() => setSelectedAssetId(null)}
+                onClearSelection={() => {
+                  setSelectedAssetId(null);
+                  setInspectedPolygon(null);
+                }}
                 onSelectAssetById={handleSelectAssetById}
+                onOpenAdvisor={() => handleSelectLeftDrawer('advisor')}
+                onOpenSimulationLab={() => setActiveTab('simulation-lab')}
+                onOpenSourcesModal={() => setSourcesModalOpen(true)}
                 onClose={() => setRightDrawerOpen(false)}
               />
             }
@@ -766,56 +767,13 @@ export function App() {
           />
         )}
 
-        {/* Story-Mode Camera Tour Card */}
-        {activeTab === 'command-centre' && storyTourActive && (
-          <div className="absolute bottom-16 right-3 z-30 w-80 max-w-[calc(100vw-24px)] bg-[#040e1a]/95 border border-[#D9A441]/60 rounded-xl p-3.5 shadow-2xl text-xs space-y-2">
-            <div className="flex items-center justify-between gap-2 border-b border-slate-800 pb-2">
-              <span className="font-semibold text-[#D9A441]">
-                Story Tour ({storyStopIdx + 1}/{STORY_TOUR_STOPS.length})
-              </span>
-              <button
-                type="button"
-                onClick={() => setStoryTourActive(false)}
-                className="text-slate-300 hover:text-white cursor-pointer"
-                aria-label="Close Story Tour"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <h4 className="font-display font-semibold text-white text-sm">
-              {STORY_TOUR_STOPS[storyStopIdx].title}
-            </h4>
-            <p className="text-slate-300 leading-relaxed">
-              {STORY_TOUR_STOPS[storyStopIdx].caption}
-            </p>
-            <div className="flex items-center justify-between pt-1">
-              <button
-                type="button"
-                onClick={() => handleStoryStep(-1)}
-                className="px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 text-slate-200 hover:text-white flex items-center gap-1 cursor-pointer"
-              >
-                <ChevronLeft className="w-3.5 h-3.5" />
-                <span>Prev</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => handleStoryStep(1)}
-                className="px-2.5 py-1 rounded-lg bg-[#1B7F79] text-white flex items-center gap-1 cursor-pointer"
-              >
-                <span>Next stop</span>
-                <ChevronRight className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          </div>
-        )}
-
         {activeTab === 'simulation-lab' && (
           <SimulationLabView
             assets={overview?.assets ?? []}
             selectedAsset={selectedAsset}
             activeRun={activeSimRun}
             dayIndex={simDayIndex}
-            onChangeActiveRun={setActiveSimRun}
+            onChangeActiveRun={handleSetActiveSimRun}
             onChangeDayIndex={setSimDayIndex}
             onFocusAssetOnGlobe={handleSelectAssetById}
           />

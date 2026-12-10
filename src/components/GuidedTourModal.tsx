@@ -37,7 +37,7 @@ export const GuidedTourModal: React.FC<GuidedTourModalProps> = ({
     {
       id: 'advisor',
       name: 'Decision advisor',
-      desc: 'Server-side GeoAI advisory panel anchored to the 7-stage risk workflow (01 Situation to 07 Monitor).',
+      desc: 'Server-side GeoAI advisory panel grounded on live database telemetry for selected assets, polygons, or the portfolio.',
     },
   ];
 
@@ -114,7 +114,7 @@ export const GuidedTourModal: React.FC<GuidedTourModalProps> = ({
                   <div className="space-y-4">
                     <p className="text-xs text-slate-200 leading-relaxed">
                       Take a quick interactive walkthrough of the Command Centre, unified layer legend,
-                      notification alerts, and 7-stage AI Advisor.
+                      notification alerts, and AI Advisor.
                     </p>
                     <div className="space-y-2.5">
                       {GUIDED_TOUR_STEPS.map((step, i) => (

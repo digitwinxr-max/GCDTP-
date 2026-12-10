@@ -1,29 +1,16 @@
 import express from 'express';
+import compression from 'compression';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
-import { GoogleGenAI } from '@google/genai';
 import { AOI_REGISTRY, getFirstVerifiedAoi } from './src/data/aoiRegistry.ts';
 import { getNotwaneChirpsPrelimRainfall } from './src/utils/chirpsPrelimService.ts';
 import {
   clampToApprovedBoundedOsmBbox,
   queryOverpassWithFailover,
 } from './src/utils/osmContextService.ts';
-import {
-  getDb,
-  getOverviewPayload,
-  listAlertLogs,
-  listAssets,
-  listEra5Baselines,
-  listObservations,
-  listPolygonRiskDates,
-  listPolygonRisks,
-  listRiskScores,
-  listSimulationRuns,
-  saveSimulationRun,
-  updateAlertStatusInDb,
-  updateAssetSensitivity,
-} from './server/db.ts';
+import { requireIngestKey, requireOperator, resolveAuthIdentity } from './server/auth.ts';
+import { getDbAdapter, isPostgresDb } from './server/db.ts';
 import { getGeoCatalog } from './server/geoCatalog.ts';
 import { getIngestHealthSummary, runIngest, startIngestScheduler } from './server/ingest.ts';
 import { runScenarioSimulation } from './server/riskEngine.ts';
@@ -184,27 +171,19 @@ function selectBestSentinel2Scene(
   return pool[0];
 }
 
-function buildFallbackRecommendation(
-  stepId: string,
-  stepName: string,
-  activeLayer: string,
-  extraContext: Record<string, unknown>
-): string {
-  const assetName = String(extraContext?.selected_asset_name || 'SADC Regional Corridor');
-  const assetId = String(extraContext?.selected_asset_id || 'SADC-CORE');
-  const year = String(extraContext?.selected_timeline_year || '2026');
-  const userQuery = String(extraContext?.userQuery || '');
-
-  if (stepId === 'COPILOT-PROMPT' && userQuery) {
-    return `**Static Fallback Briefing (Illustrative Template · ${year}):**\n- **Query Focus:** ${userQuery}\n- **Selected Context:** ${assetName} (${assetId}) | Active catalog layers: ${activeLayer || 'Baseline'}\n- **Note:** Generated from a static fallback template (Gemini API unavailable or unconfigured); values do not reflect live measured conditions or calculated Planetary Computer imagery.\n- **Scenario Action Example:** Evaluate floating solar evaporation covers and verify optical vegetation/surface cover via the Gaborone ADM2 Sentinel-2 L2A layer alongside Open-Meteo weather nodes.`;
-  }
-
-  return `**Static Fallback Briefing (Illustrative Scenario — ${stepName} · ${stepId} · ${year}):**\n- **Target Focus:** ${assetName} (${assetId})\n- **Selected Layers:** ${activeLayer || 'Executive KPIs & Infrastructure Registry'}\n- **Note:** Static scenario template (no live sensor inference or Planetary Computer calculation performed in this fallback).\n- **Scenario Illustration:** Demo stress profiles across Botswana's South-East and Central corridors illustrate potential drought and peak thermal planning priorities.\n- **Example Intervention:** Explore hybrid solar microgrids, targeted reservoir evaporation mitigation, and climate-resilience financing options.`;
-}
-
 async function startServer() {
   const app = express();
+  app.set('etag', 'weak');
+  app.use(compression());
   app.use(express.json());
+  app.use(['/api/overview', '/api/polygons'], (_req, res, next) => {
+    res.setHeader('Cache-Control', 'no-cache');
+    next();
+  });
+
+  app.get('/api/me', (req, res) => {
+    res.json(resolveAuthIdentity(req));
+  });
 
   app.post('/api/pc/sentinel2-search', async (req, res) => {
     const {
@@ -664,56 +643,9 @@ async function startServer() {
     return res.status(httpStatus).json(payload);
   });
 
-  app.post('/api/recommendations', async (req, res) => {
-    const {
-      stepId = 'STEP-001',
-      stepName = 'Situation Overview',
-      activeLayer = '',
-      extraContext = {},
-    } = req.body ?? {};
-
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
-      return res.json({
-        report: buildFallbackRecommendation(stepId, stepName, activeLayer, extraContext),
-        source: 'fallback',
-      });
-    }
-
-    try {
-      const ai = new GoogleGenAI({ apiKey });
-      const prompt = [
-        'You are the GeoClimate Digital Twin Platform (GCDTP) Strategic Advisor for Botswana and the SADC region.',
-        `Stage: ${stepId} — ${stepName}`,
-        `Active Geospatial Layers: ${activeLayer || 'Baseline'}`,
-        `Context JSON: ${JSON.stringify(extraContext)}`,
-        'Provide a concise, structured executive infrastructure resilience briefing (4-5 bullet points with concrete metrics and actionable interventions).',
-      ].join('\n');
-
-      const response = await ai.models.generateContent({
-        model: process.env.GEMINI_MODEL || 'gemini-4-hydrogen',
-        contents: prompt,
-      });
-
-      if (response.text) {
-        return res.json({ report: response.text, source: 'gemini' });
-      }
-      return res.json({
-        report: buildFallbackRecommendation(stepId, stepName, activeLayer, extraContext),
-        source: 'fallback',
-      });
-    } catch (err) {
-      console.warn('Gemini recommendation fallback:', err);
-      return res.json({
-        report: buildFallbackRecommendation(stepId, stepName, activeLayer, extraContext),
-        source: 'fallback',
-      });
-    }
-  });
-
   // Open-Meteo 40-Member Ensemble Forecast Spread (P10 / P50 / P90)
   app.get('/api/ensemble', async (req, res) => {
-    const assets = listAssets();
+    const assets = await getDbAdapter().listAssets();
     const requestedId = typeof req.query.assetId === 'string' ? req.query.assetId : assets[0]?.id;
     const asset = assets.find((a) => a.id === requestedId);
     if (!asset) {
@@ -789,26 +721,25 @@ async function startServer() {
     }
   });
 
-  app.get('/api/health', (_req, res) => {
-    const db = getDb();
-    const assetCount = (db.prepare('SELECT COUNT(*) as cnt FROM assets').get() as { cnt: number }).cnt;
-    const obsCount = (db.prepare('SELECT COUNT(*) as cnt FROM observations').get() as { cnt: number }).cnt;
-    const ingestSummary = getIngestHealthSummary();
+  app.get('/api/health', async (_req, res) => {
+    const db = getDbAdapter();
+    const { assetCount, observationCount } = await db.getHealthCounts();
+    const ingestSummary = await getIngestHealthSummary();
     res.json({
       ok: true,
-      db: 'sqlite',
+      db: isPostgresDb() ? 'postgres' : 'sqlite',
       assetCount,
-      observationCount: obsCount,
+      observationCount,
       ingest: ingestSummary,
       serverTime: new Date().toISOString(),
     });
   });
 
-  app.get('/api/overview', (_req, res) => {
-    res.json(getOverviewPayload());
+  app.get('/api/overview', async (_req, res) => {
+    res.json(await getDbAdapter().getOverviewPayload());
   });
 
-  app.post('/api/ingest', async (req, res) => {
+  app.post('/api/ingest', requireIngestKey, async (req, res) => {
     const body = (req.body ?? {}) as {
       forceSynthetic?: boolean;
       allowSyntheticFallback?: boolean;
@@ -820,37 +751,39 @@ async function startServer() {
     const statusCode = result.status === 'failed' ? 502 : 200;
     res.status(statusCode).json({
       ...result,
-      overview: getOverviewPayload(),
+      overview: await getDbAdapter().getOverviewPayload(),
     });
   });
 
-  app.patch('/api/alerts', (req, res) => {
-    const { id, status, actor, note } = (req.body ?? {}) as {
+  app.patch('/api/alerts', requireOperator, async (req, res) => {
+    const { id, status, note } = (req.body ?? {}) as {
       id?: string;
       status?: string;
-      actor?: string;
       note?: string;
     };
     if (!id || (status !== 'open' && status !== 'acknowledged' && status !== 'resolved')) {
       return res.status(400).json({ error: 'Valid alert id and status (open|acknowledged|resolved) required.' });
     }
-    const updated = updateAlertStatusInDb(
+    const identity = resolveAuthIdentity(req);
+    const db = getDbAdapter();
+    const updated = await db.updateAlertStatusInDb(
       id,
       status,
-      typeof actor === 'string' && actor.trim() ? actor.trim() : 'Operator',
+      identity.email,
       typeof note === 'string' ? note.trim() : ''
     );
     if (!updated) {
       return res.status(404).json({ error: `Alert "${id}" not found.` });
     }
-    return res.json({ alert: updated, logs: listAlertLogs(50) });
+    return res.json({ alert: updated, logs: await db.listAlertLogs(50) });
   });
 
-  app.get('/api/alerts/logs', (_req, res) => {
-    res.json({ logs: listAlertLogs(100) });
+  app.get('/api/alerts/logs', async (_req, res) => {
+    res.json({ logs: await getDbAdapter().listAlertLogs(100) });
   });
 
-  app.get('/api/polygons/risk', (req, res) => {
+  app.get('/api/polygons/risk', async (req, res) => {
+    const db = getDbAdapter();
     const rawLayer = typeof req.query.layer === 'string' ? req.query.layer : 'h3-res4';
     const layer: PolygonLayerId =
       rawLayer === 'h3-res5' || rawLayer === 'catchments' || rawLayer === 'adm1'
@@ -859,7 +792,7 @@ async function startServer() {
     const requestedDate = typeof req.query.date === 'string' ? req.query.date : undefined;
 
     const queryLayer: PolygonLayerId = layer === 'h3-res5' ? 'h3-res4' : layer;
-    const dates = listPolygonRiskDates(queryLayer);
+    const dates = await db.listPolygonRiskDates(queryLayer);
     const todayStr = new Date().toISOString().slice(0, 10);
     const targetDate =
       requestedDate && dates.includes(requestedDate)
@@ -868,7 +801,7 @@ async function startServer() {
         ? todayStr
         : dates[dates.length - 1] ?? todayStr;
 
-    const baseRows = dates.length > 0 ? listPolygonRisks(queryLayer, targetDate) : [];
+    const baseRows = dates.length > 0 ? await db.listPolygonRisks(queryLayer, targetDate) : [];
     let rows: PolygonRiskRecord[] = baseRows;
     if (layer === 'h3-res5' && baseRows.length > 0) {
       const catalog = getGeoCatalog();
@@ -898,15 +831,16 @@ async function startServer() {
     });
   });
 
-  app.get('/api/polygons/risk-series', (req, res) => {
+  app.get('/api/polygons/risk-series', async (req, res) => {
+    const db = getDbAdapter();
     const rawLayer = typeof req.query.layer === 'string' ? req.query.layer : 'h3-res4';
     const layer: PolygonLayerId =
       rawLayer === 'h3-res5' || rawLayer === 'catchments' || rawLayer === 'adm1'
         ? rawLayer
         : 'h3-res4';
     const queryLayer: PolygonLayerId = layer === 'h3-res5' ? 'h3-res4' : layer;
-    const dates = listPolygonRiskDates(queryLayer);
-    const allRows = dates.length > 0 ? listPolygonRisks(queryLayer) : [];
+    const dates = await db.listPolygonRiskDates(queryLayer);
+    const allRows = dates.length > 0 ? await db.listPolygonRisks(queryLayer) : [];
     const byDate: Record<string, PolygonRiskRecord[]> = {};
     for (const d of dates) byDate[d] = [];
     for (const r of allRows) {
@@ -918,17 +852,17 @@ async function startServer() {
       layer,
       dates,
       totalRows: allRows.length,
-      era5RegionsCached: Math.round(listEra5Baselines().length / 366),
+      era5RegionsCached: Math.round((await db.listEra5Baselines()).length / 366),
       source: allRows[0]?.source ?? null,
       fetchedAt: allRows[0]?.fetchedAt ?? null,
       byDate,
     });
   });
 
-  app.patch('/api/assets/:id', (req, res) => {
+  app.patch('/api/assets/:id', requireOperator, async (req, res) => {
     const assetId = req.params.id;
     const body = (req.body ?? {}) as Record<string, unknown>;
-    const updated = updateAssetSensitivity(assetId, {
+    const updated = await getDbAdapter().updateAssetSensitivity(assetId, {
       floodSensitivity: typeof body.floodSensitivity === 'number' ? body.floodSensitivity : undefined,
       droughtSensitivity: typeof body.droughtSensitivity === 'number' ? body.droughtSensitivity : undefined,
       heatSensitivity: typeof body.heatSensitivity === 'number' ? body.heatSensitivity : undefined,
@@ -943,11 +877,11 @@ async function startServer() {
     return res.json({ asset: updated });
   });
 
-  app.get('/api/simulate', (_req, res) => {
-    res.json({ runs: listSimulationRuns(20) });
+  app.get('/api/simulate', async (_req, res) => {
+    res.json({ runs: await getDbAdapter().listSimulationRuns(20) });
   });
 
-  app.post('/api/simulate', (req, res) => {
+  app.post('/api/simulate', async (req, res) => {
     const body = (req.body ?? {}) as {
       name?: string;
       scope?: 'portfolio' | 'asset';
@@ -957,8 +891,9 @@ async function startServer() {
       durationDays?: number;
       horizonDays?: number;
     };
-    const assets = listAssets();
-    const overview = getOverviewPayload();
+    const db = getDbAdapter();
+    const assets = await db.listAssets();
+    const overview = await db.getOverviewPayload();
     const scope: 'portfolio' | 'asset' = body.scope === 'asset' ? 'asset' : 'portfolio';
     const targetAssetId = scope === 'asset' ? body.targetAssetId || assets[0]?.id || null : null;
     const params = {
@@ -972,7 +907,7 @@ async function startServer() {
     };
 
     const { results, summary } = runScenarioSimulation(assets, overview.observationsByAsset, params);
-    const saved = saveSimulationRun({
+    const saved = await db.saveSimulationRun({
       id: `sim-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
       name: params.name,
       scope,
@@ -986,13 +921,17 @@ async function startServer() {
 
   app.post('/api/briefing', async (req, res) => {
     const body = (req.body ?? {}) as {
-      stageId?: string;
-      stageName?: string;
       selectedAssetId?: string;
+      polygon?: {
+        layer: PolygonLayerId | 'asset-footprints';
+        polygonId: string;
+        title?: string;
+        date?: string;
+      };
       activeLayers?: string[];
       question?: string;
     };
-    const overview = getOverviewPayload();
+    const overview = await getDbAdapter().getOverviewPayload();
     const briefing = await generateGroundedBriefing(overview, body);
     res.json(briefing);
   });
@@ -1101,11 +1040,12 @@ async function startServer() {
     });
   });
 
-  app.get('/api/export', (req, res) => {
+  app.get('/api/export', async (req, res) => {
+    const db = getDbAdapter();
     const assetId = typeof req.query.assetId === 'string' ? req.query.assetId : undefined;
     const format = req.query.format === 'json' ? 'json' : 'csv';
-    const observations = listObservations(assetId);
-    const scores = listRiskScores(assetId);
+    const observations = await db.listObservations(assetId);
+    const scores = await db.listRiskScores(assetId);
 
     if (format === 'json') {
       return res.json({ assetId: assetId ?? 'all', observations, scores });
@@ -1186,12 +1126,14 @@ async function startServer() {
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`DigiTwin XR — GCDTP server listening on http://0.0.0.0:${PORT}`);
     setTimeout(() => {
-      try {
-        getDb();
-        startIngestScheduler();
-      } catch (err) {
-        console.error('Background DB/ingest startup error:', err);
-      }
+      void getDbAdapter()
+        .init()
+        .then(() => {
+          startIngestScheduler();
+        })
+        .catch((err) => {
+          console.error('Background DB/ingest startup error:', err);
+        });
     }, 150);
   });
 }

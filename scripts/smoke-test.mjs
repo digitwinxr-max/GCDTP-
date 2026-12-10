@@ -6,6 +6,8 @@
  */
 
 const BASE = (process.env.SMOKE_BASE_URL || 'http://127.0.0.1:3000').replace(/\/$/, '');
+const OPERATOR_EMAIL = process.env.SMOKE_USER_EMAIL || 'operator@digitwin.local';
+const INGEST_KEY = process.env.INGEST_KEY || '';
 
 function assert(cond, msg) {
   if (!cond) {
@@ -34,10 +36,22 @@ async function main() {
   assert(health.json.assetCount === 10, `expected 10 assets, got ${health.json.assetCount}`);
   console.log('PASS /api/health');
 
+  // 1b. Identity & RBAC check
+  const meViewer = await reqJson('/api/me');
+  assert(meViewer.status === 200 && meViewer.json?.role === 'viewer', '/api/me default must be viewer');
+  const forbiddenPatch = await reqJson('/api/assets/URB-003', {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ floodSensitivity: 1.42 }),
+  });
+  assert(forbiddenPatch.status === 403, `viewer PATCH /api/assets/:id must return 403, got ${forbiddenPatch.status}`);
+  console.log('PASS /api/me + viewer 403');
+
   // 2. Idempotent Ingest (2 runs)
-  const ingest1 = await reqJson('/api/ingest', { method: 'POST' });
+  const ingestHeaders = INGEST_KEY ? { 'x-ingest-key': INGEST_KEY } : undefined;
+  const ingest1 = await reqJson('/api/ingest', { method: 'POST', headers: ingestHeaders });
   assert(ingest1.status === 200, `/api/ingest #1 failed (${ingest1.status})`);
-  const ingest2 = await reqJson('/api/ingest', { method: 'POST' });
+  const ingest2 = await reqJson('/api/ingest', { method: 'POST', headers: ingestHeaders });
   assert(ingest2.status === 200, `/api/ingest #2 failed (${ingest2.status})`);
   assert(
     ingest1.json.rowsUpserted === ingest2.json.rowsUpserted,
@@ -52,18 +66,21 @@ async function main() {
   assert(firstObs.length >= 20, `expected >=20 observations for URB-003, got ${firstObs.length}`);
   console.log(`PASS /api/overview (syncMode=${overview.json.syncMode})`);
 
-  // 4. Asset sensitivity patch & restore
+  // 4. Asset sensitivity patch & restore (requires operator+)
   const urbBefore = overview.json.assets.find((a) => a.id === 'URB-003');
   const origFlood = urbBefore.floodSensitivity;
   const patchUp = await reqJson('/api/assets/URB-003', {
     method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', 'x-dev-user': OPERATOR_EMAIL },
     body: JSON.stringify({ floodSensitivity: 1.42 }),
   });
-  assert(patchUp.status === 200 && patchUp.json?.asset?.floodSensitivity === 1.42, 'PATCH asset failed');
+  assert(
+    patchUp.status === 200 && patchUp.json?.asset?.floodSensitivity === 1.42,
+    `PATCH asset failed (${patchUp.status}; ensure OPERATOR_EMAILS includes ${OPERATOR_EMAIL})`
+  );
   const patchBack = await reqJson('/api/assets/URB-003', {
     method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', 'x-dev-user': OPERATOR_EMAIL },
     body: JSON.stringify({ floodSensitivity: origFlood }),
   });
   assert(patchBack.status === 200, 'restore URB-003 sensitivity failed');
@@ -90,15 +107,13 @@ async function main() {
   );
   console.log(`PASS POST+GET /api/simulate (peak=${simPost.json.run.summary.peakAssetId})`);
 
-  // 6. Grounded Briefing
+  // 6. Grounded Briefing (Asset + H3 Polygon)
   const brief = await reqJson('/api/briefing', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      stageId: 'STEP-001',
-      stageName: 'Situation',
       selectedAssetId: 'WAT-002',
-      activeLayers: ['open-meteo-weather'],
+      activeLayers: ['h3-drought'],
     }),
   });
   assert(brief.status === 200, `POST /api/briefing failed (${brief.status})`);
@@ -109,6 +124,19 @@ async function main() {
     'Briefing missing SITUATION/DECISION/ACTIONS'
   );
   assert(Array.isArray(brief.json?.facts) && brief.json.facts.length > 0, 'Briefing missing grounded facts');
+  const firstHex = await reqJson('/api/polygons/risk?layer=h3-res4');
+  const sampleHexId = firstHex.json?.rows?.[0]?.polygonId;
+  if (sampleHexId) {
+    const polyBrief = await reqJson('/api/briefing', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        polygon: { layer: 'h3-res4', polygonId: sampleHexId, title: `H3 ${sampleHexId}` },
+        activeLayers: ['h3-drought'],
+      }),
+    });
+    assert(polyBrief.status === 200 && polyBrief.json?.facts?.some((f) => f.includes(sampleHexId)), 'Polygon briefing failed to ground H3 cell');
+  }
   console.log(`PASS POST /api/briefing (source=${brief.json.source}, model=${brief.json.model})`);
 
   // 7. Audit + Broken Probe FAIL
@@ -169,13 +197,13 @@ async function main() {
     const origStatus = firstAlert.status;
     const ack = await reqJson('/api/alerts', {
       method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'x-dev-user': OPERATOR_EMAIL },
       body: JSON.stringify({ id: firstAlert.id, status: 'acknowledged' }),
     });
     assert(ack.status === 200 && ack.json?.alert?.status === 'acknowledged', 'Alert ack failed');
     await reqJson('/api/alerts', {
       method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'x-dev-user': OPERATOR_EMAIL },
       body: JSON.stringify({ id: firstAlert.id, status: origStatus }),
     });
     console.log('PASS PATCH /api/alerts');

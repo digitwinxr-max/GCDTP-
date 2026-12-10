@@ -60,19 +60,12 @@ export const ActiveLayerLegend: React.FC<ActiveLayerLegendProps> = ({
   const activeItem =
     renderedLayers.find((item) => item.id === selectedLayerId) ?? renderedLayers[0];
 
-  const getOverlayGradient = (id: string) => {
-    if (id.includes('flood')) return 'from-sky-900 via-blue-500 to-cyan-300';
-    if (id.includes('ndvi')) return 'from-amber-800 via-emerald-600 to-teal-300';
-    if (id.includes('drought')) return 'from-amber-400 via-orange-500 to-red-600';
-    return 'from-teal-500 via-sky-500 to-indigo-400';
-  };
-
   return (
     <div
       id="active-layer-legend"
-      className="w-72 max-w-[calc(100vw-24px)] bg-slate-950/94 backdrop-blur-md border border-slate-800 rounded-xl shadow-2xl text-slate-100 overflow-hidden"
+      className="w-64 max-w-[calc(100vw-24px)] bg-slate-950/94 backdrop-blur-md border border-slate-800 rounded-xl shadow-2xl text-slate-100 overflow-hidden"
     >
-      <div className="px-3.5 py-2.5 flex items-center justify-between border-b border-slate-800/80">
+      <div className="px-3 py-2 flex items-center justify-between border-b border-slate-800/80">
         <div className="flex items-center gap-2 min-w-0">
           <Layers className="w-4 h-4 text-[#1B7F79] shrink-0" />
           <span className="text-xs font-semibold text-slate-100 truncate">
@@ -90,9 +83,9 @@ export const ActiveLayerLegend: React.FC<ActiveLayerLegendProps> = ({
       </div>
 
       {!collapsed && (
-        <div className="p-3.5 space-y-3 text-xs">
+        <div className="p-3 space-y-2.5 text-xs">
           {renderedLayers.length > 1 && (
-            <div className="flex flex-wrap gap-1.5 border-b border-slate-800/70 pb-2.5">
+            <div className="flex flex-wrap gap-1.5 border-b border-slate-800/70 pb-2">
               {renderedLayers.map((item) => (
                 <button
                   key={item.id}
@@ -124,16 +117,16 @@ export const ActiveLayerLegend: React.FC<ActiveLayerLegendProps> = ({
                   className="h-2.5 w-full rounded border border-white/20"
                   style={{ background: meta.gradientCss }}
                 />
-                <div className="flex justify-between font-mono text-[11px] text-slate-200 tabular-nums">
+                <div className="flex justify-between font-mono text-xs text-slate-200 tabular-nums">
                   {meta.stops.map((st) => (
                     <span key={st}>{st}</span>
                   ))}
                 </div>
-                <div className="text-[11px] text-slate-300 leading-snug">
+                <div className="text-xs text-slate-300 leading-snug">
                   <span className="font-mono text-slate-200">{meta.units}</span> · {meta.note}
                 </div>
                 {activeItem.sourceNote && (
-                  <div className="text-[11px] text-slate-400 truncate">
+                  <div className="text-xs text-slate-400 truncate">
                     Source: {activeItem.sourceNote}
                   </div>
                 )}
@@ -158,7 +151,7 @@ export const ActiveLayerLegend: React.FC<ActiveLayerLegendProps> = ({
                   <span className="w-4 h-px bg-sky-300/60" /> Order 2
                 </span>
               </div>
-              <p className="text-[11px] text-slate-300">
+              <p className="text-xs text-slate-300">
                 3,000 Strahler-classified Botswana &amp; transboundary river reaches.
               </p>
             </div>
@@ -170,7 +163,7 @@ export const ActiveLayerLegend: React.FC<ActiveLayerLegendProps> = ({
                 <span className="font-medium text-emerald-300">OSM / Reservoir Footprints</span>
                 <span className="text-xs text-slate-300">{activeItem.statusLabel}</span>
               </div>
-              <p className="text-[11px] text-slate-300 leading-snug">
+              <p className="text-xs text-slate-300 leading-snug">
                 Verified OSM polygons for Morupule B (0.54 km²), Gaborone Dam (15.82 km²), Orapa (1.60 km²), Jwaneng (11.81 km²), and Okavango Delta (11,685.9 km²).
               </p>
             </div>
@@ -292,30 +285,23 @@ export const ActiveLayerLegend: React.FC<ActiveLayerLegendProps> = ({
 
           {(activeItem.kind === 'water-extent' ||
             activeItem.kind === 'river-catchment' ||
-            activeItem.kind === 'weather' ||
-            activeItem.kind === 'satellite' ||
-            activeItem.kind === 'overlay') && (
+            activeItem.kind === 'weather') && (
             <div className="space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <span className="font-medium text-slate-100 truncate">{activeItem.name}</span>
                 <span className="text-xs text-amber-300 shrink-0">{activeItem.statusLabel}</span>
               </div>
-              {activeItem.kind === 'overlay' && (
-                <>
-                  <div
-                    className={`h-2 w-full bg-gradient-to-r ${getOverlayGradient(
-                      activeItem.id
-                    )} rounded`}
-                  />
-                  <p className="text-xs text-amber-300">
-                    ILLUSTRATIVE reference boundary/marker (not derived from live sensor telemetry).
-                  </p>
-                </>
-              )}
               {activeItem.kind === 'weather' && (
-                <p className="text-xs text-slate-300">
-                  Live point measurements at Gaborone, Maun, and Kasane.
-                </p>
+                <div className="space-y-1">
+                  <p className="text-xs text-slate-300">
+                    Synced SQLite observations for Gaborone (URB-003), Maun (ECO-008), and Kasane (ECO-009).
+                  </p>
+                  {activeItem.sourceNote && (
+                    <p className="text-xs font-mono text-slate-400 truncate">
+                      {activeItem.sourceNote}
+                    </p>
+                  )}
+                </div>
               )}
               {activeItem.kind === 'water-extent' && (
                 <p className="text-xs text-slate-300">
@@ -325,11 +311,6 @@ export const ActiveLayerLegend: React.FC<ActiveLayerLegendProps> = ({
               {activeItem.kind === 'river-catchment' && (
                 <p className="text-xs text-slate-300">
                   HydroRIVERS Notwane reaches and HydroBASINS Level-7 upstream catchment.
-                </p>
-              )}
-              {activeItem.kind === 'satellite' && (
-                <p className="text-xs text-amber-300">
-                  ILLUSTRATIVE orbital pass marker (simulated telemetry).
                 </p>
               )}
             </div>

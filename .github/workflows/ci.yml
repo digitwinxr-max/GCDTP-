@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies cleanly
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run lint
+
+      - name: Unit & integration tests
+        run: npm test
+
+      - name: Build production client bundle
+        run: npm run build
+
+      - name: Start server and run API smoke tests
+        env:
+          PORT: '3000'
+          OPERATOR_EMAILS: operator@digitwin.local
+          SMOKE_USER_EMAIL: operator@digitwin.local
+          GCDTP_DB_PATH: /tmp/gcdtp-ci.db
+        run: |
+          node server.ts > /tmp/gcdtp-server.log 2>&1 &
+          SERVER_PID=$!
+          trap 'kill $SERVER_PID 2>/dev/null || true' EXIT
+
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:3000/api/health > /dev/null; then
+              break
+            fi
+            sleep 1
+          done
+
+          curl -sf http://127.0.0.1:3000/api/health
+          npm run smoke

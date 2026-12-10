@@ -1,3 +1,5 @@
+import type { PolygonLayerId } from '../types/gcdtp';
+
 export type BriefingSource = 'gemini' | 'rules';
 
 export interface BriefingToolAction {
@@ -6,9 +8,13 @@ export interface BriefingToolAction {
 }
 
 export interface GroundedBriefingRequest {
-  stageId: string;
-  stageName: string;
   selectedAssetId?: string;
+  polygon?: {
+    layer: PolygonLayerId | 'asset-footprints';
+    polygonId: string;
+    title?: string;
+    date?: string;
+  };
   activeLayers: string[];
   question?: string;
 }

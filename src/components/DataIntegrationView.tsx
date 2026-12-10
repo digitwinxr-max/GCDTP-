@@ -65,7 +65,7 @@ export const DataIntegrationView: React.FC<DataIntegrationViewProps> = ({
       id: 'open-meteo-forecast',
       name: 'Open-Meteo Weather Forecast',
       category: 'Weather & ET₀',
-      status: providers.weatherStatus === 'live' ? 'live' : 'unavailable',
+      status: providers.weatherStatus === 'synced' ? 'live' : 'unavailable',
       lastSync: providers.weatherUpdatedAt,
       url: 'https://api.open-meteo.com/v1/forecast',
       detail: '14-day observed history + 8-day forecast across 10 assets.',
