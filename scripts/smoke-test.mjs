@@ -181,6 +181,32 @@ async function main() {
     console.log('PASS PATCH /api/alerts');
   }
 
+  // 11. Polygon risk & risk-series
+  const polyRisk = await reqJson('/api/polygons/risk?layer=h3-res4');
+  assert(
+    polyRisk.status === 200 && Array.isArray(polyRisk.json?.rows) && polyRisk.json.rows.length >= 300,
+    `expected >=300 h3-res4 rows, got ${polyRisk.json?.rows?.length}`
+  );
+  const polySeries = await reqJson('/api/polygons/risk-series?layer=h3-res4');
+  assert(
+    polySeries.status === 200 && Array.isArray(polySeries.json?.dates) && polySeries.json.dates.length >= 15,
+    `expected >=15 dates in h3-res4 risk-series, got ${polySeries.json?.dates?.length}`
+  );
+  console.log(`PASS /api/polygons/risk + risk-series (${polyRisk.json.rows.length} hexes, ${polySeries.json.dates.length} dates)`);
+
+  // 12. Open-Meteo 40-member ensemble spread
+  const ens = await reqJson('/api/ensemble?assetId=WAT-002');
+  assert(
+    ens.status === 200 && Array.isArray(ens.json?.days) && ens.json.days.length >= 5,
+    `GET /api/ensemble failed (${ens.status})`
+  );
+  console.log(`PASS /api/ensemble (${ens.json.source}, ${ens.json.days.length}d)`);
+
+  // 13. Persisted alert audit logs
+  const logsRes = await reqJson('/api/alerts/logs');
+  assert(logsRes.status === 200 && Array.isArray(logsRes.json?.logs), 'GET /api/alerts/logs failed');
+  console.log(`PASS /api/alerts/logs (${logsRes.json.logs.length} log entries)`);
+
   console.log('ALL SMOKE TESTS PASSED.');
 }
 

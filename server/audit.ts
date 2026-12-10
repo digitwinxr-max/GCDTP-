@@ -4,7 +4,7 @@ import {
   getOverviewPayload,
   listAssets,
   listSimulationRuns,
-} from './db';
+} from './db.ts';
 
 export interface AuditCheckItem {
   id: string;

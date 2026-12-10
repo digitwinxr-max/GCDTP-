@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import type {
+  AlertLogRecord,
   AlertStatus,
   OverviewPayload,
   TwinAsset,
@@ -8,12 +9,18 @@ import type {
 
 export interface UseTwinOverviewResult {
   overview: OverviewPayload | null;
+  alertLogs: AlertLogRecord[];
   loading: boolean;
   syncing: boolean;
   error: string | null;
   refreshOverview: () => Promise<void>;
   triggerSyncNow: () => Promise<void>;
-  updateAlertStatus: (id: string, status: AlertStatus) => Promise<void>;
+  updateAlertStatus: (
+    id: string,
+    status: AlertStatus,
+    actor?: string,
+    note?: string
+  ) => Promise<void>;
   updateAssetSensitivity: (
     assetId: string,
     patch: Partial<TwinAsset>
@@ -22,18 +29,28 @@ export interface UseTwinOverviewResult {
 
 export function useTwinOverview(): UseTwinOverviewResult {
   const [overview, setOverview] = useState<OverviewPayload | null>(null);
+  const [alertLogs, setAlertLogs] = useState<AlertLogRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const refreshOverview = useCallback(async () => {
     try {
-      const res = await fetch('/api/overview');
-      if (!res.ok) {
-        throw new Error(`Overview HTTP ${res.status}`);
+      const [ovRes, logsRes] = await Promise.all([
+        fetch('/api/overview'),
+        fetch('/api/alerts/logs').catch(() => null),
+      ]);
+      if (!ovRes.ok) {
+        throw new Error(`Overview HTTP ${ovRes.status}`);
       }
-      const data = (await res.json()) as OverviewPayload;
+      const data = (await ovRes.json()) as OverviewPayload;
       setOverview(data);
+      if (logsRes && logsRes.ok) {
+        const logsPayload = (await logsRes.json()) as { logs?: AlertLogRecord[] };
+        if (Array.isArray(logsPayload.logs)) {
+          setAlertLogs(logsPayload.logs);
+        }
+      }
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load twin overview');
@@ -80,15 +97,20 @@ export function useTwinOverview(): UseTwinOverviewResult {
   }, [refreshOverview]);
 
   const updateAlertStatus = useCallback(
-    async (id: string, status: AlertStatus) => {
+    async (id: string, status: AlertStatus, actor?: string, note?: string) => {
       try {
         const res = await fetch('/api/alerts', {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ id, status }),
+          body: JSON.stringify({
+            id,
+            status,
+            actor: actor?.trim() || 'Operator',
+            note: note?.trim() || '',
+          }),
         });
         if (!res.ok) return;
-        const data = (await res.json()) as { alert?: UnifiedAlert };
+        const data = (await res.json()) as { alert?: UnifiedAlert; logs?: AlertLogRecord[] };
         if (data.alert) {
           setOverview((prev) =>
             prev
@@ -100,6 +122,9 @@ export function useTwinOverview(): UseTwinOverviewResult {
                 }
               : prev
           );
+        }
+        if (Array.isArray(data.logs)) {
+          setAlertLogs(data.logs);
         }
       } catch {
         // Keep UI consistent on transient failure
@@ -141,6 +166,7 @@ export function useTwinOverview(): UseTwinOverviewResult {
 
   return {
     overview,
+    alertLogs,
     loading,
     syncing,
     error,

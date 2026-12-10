@@ -42,6 +42,7 @@ import {
 } from '../types/gcdtp';
 
 type AccordionKey =
+  | 'polygons'
   | 'basemap'
   | 'eo'
   | 'water'
@@ -119,14 +120,24 @@ export interface LayerManagerDrawerProps {
   onToggleResolveSecurity: (secId: string) => void;
   activeLayers: string[];
   onToggleLayer: (layerId: string) => void;
+  extrudePolygons: boolean;
+  onToggleExtrudePolygons: () => void;
+  activeH3Resolution: 4 | 5;
+  polygonCountLoaded: number;
 }
 
+export const DB_POLYGON_LAYERS = [
+  { id: 'h3-drought', name: 'H3 Drought Hex Grid', badge: 'DB · H3' },
+  { id: 'catchments-flood', name: 'Catchments Flash-Flood & Inflow', badge: 'HydroBASINS L7' },
+  { id: 'rivers-hydrorivers', name: 'HydroRIVERS Stream Network', badge: '3,000 reaches' },
+  { id: 'h3-heat-anomaly', name: 'ERA5 Heat Anomaly (°C)', badge: 'Diverging 3D' },
+  { id: 'adm1-choropleth', name: 'ADM1 District Choropleth', badge: '10 Districts' },
+  { id: 'asset-footprints', name: 'Asset Polygon Footprints', badge: 'OSM / Reservoir' },
+];
+
 export const RENDERABLE_OVERLAY_LAYERS = [
-  { id: 'flood-risk', name: 'Okavango flood zone overlay' },
-  { id: 'drought-risk', name: 'Kalahari drought envelope' },
-  { id: 'heat-stress', name: 'Surface thermal anomaly zone' },
-  { id: 'eo-fire', name: 'Chobe hotspot fire indicator' },
-  { id: 'gee-bbox', name: 'Gaborone CBD sandbox boundary' },
+  { id: 'eo-fire', name: 'Chobe hotspot fire marker (ILLUSTRATIVE)' },
+  { id: 'gee-bbox', name: 'Gaborone CBD sandbox boundary (ILLUSTRATIVE)' },
 ];
 
 export const LayerManagerDrawer: React.FC<LayerManagerDrawerProps> = ({
@@ -189,8 +200,12 @@ export const LayerManagerDrawer: React.FC<LayerManagerDrawerProps> = ({
   onToggleResolveSecurity,
   activeLayers,
   onToggleLayer,
+  extrudePolygons,
+  onToggleExtrudePolygons,
+  activeH3Resolution,
+  polygonCountLoaded,
 }) => {
-  const [openSection, setOpenSection] = useState<AccordionKey | null>('eo');
+  const [openSection, setOpenSection] = useState<AccordionKey | null>('polygons');
   const [showUnconfiguredAois, setShowUnconfiguredAois] = useState(false);
   const [showPerimeterEvents, setShowPerimeterEvents] = useState(false);
 
@@ -201,6 +216,10 @@ export const LayerManagerDrawer: React.FC<LayerManagerDrawerProps> = ({
   const wofs = hydroStatus?.wofs;
   const renderableWofs = wofs?.renderableWmsScene;
   const chirps = hydroStatus?.chirpsRamp;
+
+  const polygonsActiveCount = DB_POLYGON_LAYERS.filter((l) =>
+    activeLayers.includes(l.id)
+  ).length;
 
   const waterActiveCount =
     (showHistoricalWaterExtent ? 1 : 0) +
@@ -274,6 +293,60 @@ export const LayerManagerDrawer: React.FC<LayerManagerDrawerProps> = ({
       </div>
 
       <div className="flex-1 overflow-y-auto divide-y divide-slate-800/80 text-xs">
+        {/* 0. DB-Driven H3 & Catchment Risk Polygons */}
+        <section>
+          <button
+            type="button"
+            onClick={() => toggleSection('polygons')}
+            className={accordionHeaderClass}
+          >
+            <div className="flex items-center gap-2">
+              {openSection === 'polygons' ? (
+                <ChevronDown className="w-4 h-4 text-slate-300" />
+              ) : (
+                <ChevronRight className="w-4 h-4 text-slate-300" />
+              )}
+              <Layers className="w-4 h-4 text-[#1B7F79]" />
+              <span className="font-medium text-slate-100">Risk polygons &amp; H3 grids</span>
+            </div>
+            <span className="font-mono text-xs text-teal-300 tabular-nums">
+              {polygonsActiveCount} active
+            </span>
+          </button>
+
+          {openSection === 'polygons' && (
+            <div className="px-3.5 pb-3.5 pt-1 space-y-2.5 bg-slate-950/35">
+              <div className="p-3 rounded-xl bg-slate-900/70 border border-slate-800 space-y-2.5">
+                {DB_POLYGON_LAYERS.map((layer) => (
+                  <div key={layer.id}>
+                    {renderToggleRow(
+                      activeLayers.includes(layer.id),
+                      () => onToggleLayer(layer.id),
+                      layer.name,
+                      layer.id.startsWith('h3') ? `H3 res-${activeH3Resolution}` : layer.badge,
+                      'text-teal-300 border-teal-500/35 bg-teal-500/10'
+                    )}
+                  </div>
+                ))}
+                <div className="pt-2 border-t border-slate-800/80">
+                  {renderToggleRow(
+                    extrudePolygons,
+                    onToggleExtrudePolygons,
+                    '3D polygon extrusion (height by risk)',
+                    extrudePolygons ? '3D On' : 'Flat',
+                    extrudePolygons
+                      ? 'text-amber-200 border-amber-500/40 bg-amber-950/50'
+                      : 'text-slate-300 border-slate-700 bg-slate-900'
+                  )}
+                </div>
+                <p className="text-[11px] text-slate-300 leading-snug">
+                  Rendered via Cesium GroundPrimitive ({polygonCountLoaded} geometries cached). Auto-switches H3 res-4 ↔ res-5 below 450 km altitude. Click any cell to inspect stored DB source &amp; timestamp.
+                </p>
+              </div>
+            </div>
+          )}
+        </section>
+
         {/* 1. Basemap */}
         <section>
           <button
@@ -594,8 +667,8 @@ export const LayerManagerDrawer: React.FC<LayerManagerDrawerProps> = ({
                 {renderToggleRow(
                   showSatellite,
                   onToggleSatellite,
-                  'Sentinel-5P orbital pass',
-                  'Simulated',
+                  'Sentinel-5P orbital pass (ILLUSTRATIVE)',
+                  'ILLUSTRATIVE',
                   'text-amber-200 border-amber-500/35 bg-amber-950/40'
                 )}
               </div>
@@ -1099,9 +1172,9 @@ export const LayerManagerDrawer: React.FC<LayerManagerDrawerProps> = ({
                 {renderToggleRow(
                   activeLayers.includes('perimeter-security'),
                   () => onToggleLayer('perimeter-security'),
-                  'Corridor perimeter gates',
-                  'Overlay',
-                  'text-slate-200 border-slate-700 bg-slate-900'
+                  'Corridor perimeter gates (ILLUSTRATIVE)',
+                  'ILLUSTRATIVE',
+                  'text-amber-200 border-amber-500/35 bg-amber-950/40'
                 )}
                 <button
                   type="button"
@@ -1192,7 +1265,9 @@ export const LayerManagerDrawer: React.FC<LayerManagerDrawerProps> = ({
                     {renderToggleRow(
                       activeLayers.includes(layer.id),
                       () => onToggleLayer(layer.id),
-                      layer.name
+                      layer.name,
+                      'ILLUSTRATIVE',
+                      'text-amber-200 border-amber-500/35 bg-amber-950/40'
                     )}
                   </div>
                 ))}

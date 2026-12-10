@@ -3,12 +3,12 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import { GoogleGenAI } from '@google/genai';
-import { AOI_REGISTRY, getFirstVerifiedAoi } from './src/data/aoiRegistry';
-import { getNotwaneChirpsPrelimRainfall } from './src/utils/chirpsPrelimService';
+import { AOI_REGISTRY, getFirstVerifiedAoi } from './src/data/aoiRegistry.ts';
+import { getNotwaneChirpsPrelimRainfall } from './src/utils/chirpsPrelimService.ts';
 import {
   clampToApprovedBoundedOsmBbox,
   queryOverpassWithFailover,
-} from './src/utils/osmContextService';
+} from './src/utils/osmContextService.ts';
 import {
   getDb,
   getOverviewPayload,
@@ -23,14 +23,16 @@ import {
   saveSimulationRun,
   updateAlertStatusInDb,
   updateAssetSensitivity,
-} from './server/db';
-import { getGeoCatalog } from './server/geoCatalog';
-import { getIngestHealthSummary, runIngest, startIngestScheduler } from './server/ingest';
-import { runScenarioSimulation } from './server/riskEngine';
-import { generateGroundedBriefing } from './server/briefing';
-import { runPlatformAudit } from './server/audit';
+} from './server/db.ts';
+import { getGeoCatalog } from './server/geoCatalog.ts';
+import { getIngestHealthSummary, runIngest, startIngestScheduler } from './server/ingest.ts';
+import { runScenarioSimulation } from './server/riskEngine.ts';
+import { generateGroundedBriefing } from './server/briefing.ts';
+import { runPlatformAudit } from './server/audit.ts';
 import type {
   AoiBoundaryRecord,
+  EnsembleDayPoint,
+  EnsembleForecastPayload,
   GaboroneNotwaneHydroStatus,
   OsmContextResponse,
   PolygonLayerId,
@@ -39,7 +41,7 @@ import type {
   StacSearchStatus,
   WofsAoiId,
   WofsSceneMetadata,
-} from './src/types/gcdtp';
+} from './src/types/gcdtp.ts';
 
 dotenv.config();
 
@@ -55,6 +57,19 @@ const STALE_SCENE_AGE_DAYS = 30;
 const OSM_CACHE_TTL_MS = 15 * 60 * 1000;
 const OSM_CACHE_MAX_ENTRIES = 30;
 const osmContextCache = new Map<string, { expiresAt: number; payload: OsmContextResponse }>();
+
+const ENSEMBLE_CACHE_TTL_MS = 15 * 60 * 1000;
+const ensembleCache = new Map<string, { expiresAt: number; payload: EnsembleForecastPayload }>();
+
+function percentileSorted(sorted: number[], p: number): number {
+  if (sorted.length === 0) return 0;
+  const idx = (sorted.length - 1) * p;
+  const lo = Math.floor(idx);
+  const hi = Math.ceil(idx);
+  const frac = idx - lo;
+  const val = sorted[lo] * (1 - frac) + sorted[hi] * frac;
+  return Number(val.toFixed(2));
+}
 
 let cachedWofsOwsTimes: { times: Set<string>; latestDate: string | null; fetchedAt: number } | null =
   null;
@@ -696,9 +711,83 @@ async function startServer() {
     }
   });
 
-  // Initialize SQLite DB and 3h/30m auto-ingest scheduler
-  getDb();
-  startIngestScheduler();
+  // Open-Meteo 40-Member Ensemble Forecast Spread (P10 / P50 / P90)
+  app.get('/api/ensemble', async (req, res) => {
+    const assets = listAssets();
+    const requestedId = typeof req.query.assetId === 'string' ? req.query.assetId : assets[0]?.id;
+    const asset = assets.find((a) => a.id === requestedId);
+    if (!asset) {
+      return res.status(404).json({ error: `Asset "${requestedId}" not found.`, unavailable: true });
+    }
+
+    const cached = ensembleCache.get(asset.id);
+    if (cached && cached.expiresAt > Date.now()) {
+      return res.json(cached.payload);
+    }
+
+    const controller = new AbortController();
+    const tid = setTimeout(() => controller.abort(), 12000);
+    try {
+      const url = `https://ensemble-api.open-meteo.com/v1/ensemble?latitude=${asset.lat}&longitude=${asset.lon}&models=ecmwf_ifs025&daily=precipitation_sum,temperature_2m_max&forecast_days=7&timezone=Africa%2FGaborone`;
+      const upstream = await fetch(url, { signal: controller.signal });
+      clearTimeout(tid);
+      if (!upstream.ok) {
+        return res.status(502).json({
+          error: `Open-Meteo Ensemble API returned HTTP ${upstream.status}.`,
+          unavailable: true,
+        });
+      }
+      const raw = (await upstream.json()) as {
+        daily?: Record<string, unknown>;
+      };
+      const daily = raw.daily || {};
+      const dates = Array.isArray(daily.time) ? (daily.time as string[]) : [];
+      const precipKeys = Object.keys(daily).filter(
+        (k) => k === 'precipitation_sum' || k.startsWith('precipitation_sum_member')
+      );
+      const tempKeys = Object.keys(daily).filter(
+        (k) => k === 'temperature_2m_max' || k.startsWith('temperature_2m_max_member')
+      );
+
+      const days: EnsembleDayPoint[] = dates.map((date, idx) => {
+        const precipVals = precipKeys
+          .map((k) => Number((daily[k] as Array<number | null> | undefined)?.[idx]))
+          .filter((v) => Number.isFinite(v))
+          .sort((a, b) => a - b);
+        const tempVals = tempKeys
+          .map((k) => Number((daily[k] as Array<number | null> | undefined)?.[idx]))
+          .filter((v) => Number.isFinite(v))
+          .sort((a, b) => a - b);
+
+        return {
+          date,
+          precipP10: percentileSorted(precipVals, 0.1),
+          precipP50: percentileSorted(precipVals, 0.5),
+          precipP90: percentileSorted(precipVals, 0.9),
+          tempMaxP10: percentileSorted(tempVals, 0.1),
+          tempMaxP50: percentileSorted(tempVals, 0.5),
+          tempMaxP90: percentileSorted(tempVals, 0.9),
+        };
+      });
+
+      const payload: EnsembleForecastPayload = {
+        assetId: asset.id,
+        lat: asset.lat,
+        lon: asset.lon,
+        source: `open-meteo-ensemble-${Math.max(1, precipKeys.length)}m`,
+        fetchedAt: new Date().toISOString(),
+        days,
+      };
+      ensembleCache.set(asset.id, { expiresAt: Date.now() + ENSEMBLE_CACHE_TTL_MS, payload });
+      return res.json(payload);
+    } catch (err) {
+      clearTimeout(tid);
+      return res.status(502).json({
+        error: err instanceof Error ? err.message : 'Open-Meteo Ensemble API unreachable.',
+        unavailable: true,
+      });
+    }
+  });
 
   app.get('/api/health', (_req, res) => {
     const db = getDb();
@@ -1096,6 +1185,14 @@ async function startServer() {
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`DigiTwin XR — GCDTP server listening on http://0.0.0.0:${PORT}`);
+    setTimeout(() => {
+      try {
+        getDb();
+        startIngestScheduler();
+      } catch (err) {
+        console.error('Background DB/ingest startup error:', err);
+      }
+    }, 150);
   });
 }
 

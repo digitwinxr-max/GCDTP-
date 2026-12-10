@@ -19,7 +19,7 @@ import type {
   SimulationRunRecord,
   TwinAsset,
   UnifiedAlert,
-} from '../src/types/gcdtp';
+} from '../src/types/gcdtp.ts';
 
 export const SEEDED_ASSETS: Omit<TwinAsset, 'updatedAt'>[] = [
   {

@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  BookOpen,
   CheckCircle2,
   Database,
   Download,
@@ -26,6 +27,7 @@ interface DataIntegrationViewProps {
     patch: Partial<TwinAsset>
   ) => Promise<TwinAsset | null>;
   onFocusAssetOnGlobe: (assetId: string) => void;
+  onOpenSourcesModal?: () => void;
 }
 
 export const DataIntegrationView: React.FC<DataIntegrationViewProps> = ({
@@ -35,6 +37,7 @@ export const DataIntegrationView: React.FC<DataIntegrationViewProps> = ({
   onSyncNow,
   onUpdateAssetSensitivity,
   onFocusAssetOnGlobe,
+  onOpenSourcesModal,
 }) => {
   const [activeSubTab, setActiveSubTab] = useState<
     'connectors' | 'observations' | 'assets' | 'datasets'
@@ -204,6 +207,16 @@ export const DataIntegrationView: React.FC<DataIntegrationViewProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {onOpenSourcesModal && (
+              <button
+                type="button"
+                onClick={onOpenSourcesModal}
+                className="px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-800 hover:border-[#1B7F79] text-xs font-medium text-teal-300 hover:text-white flex items-center gap-1.5 cursor-pointer transition"
+              >
+                <BookOpen className="w-3.5 h-3.5" />
+                <span>Sources &amp; Licences</span>
+              </button>
+            )}
             <a
               href="/api/export"
               download="gcdtp-export-portfolio.csv"

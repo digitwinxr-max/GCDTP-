@@ -1,9 +1,9 @@
-import { AOI_REGISTRY } from '../data/aoiRegistry';
+import { AOI_REGISTRY } from '../data/aoiRegistry.ts';
 import type {
   OsmContextResponse,
   OsmPointFeature,
   OsmRoadFeature,
-} from '../types/gcdtp';
+} from '../types/gcdtp.ts';
 
 export const OVERPASS_ENDPOINTS = [
   'https://overpass.openstreetmap.fr/api/interpreter',

@@ -1,9 +1,9 @@
-import {
+import type {
   GeoJsonPolygonGeometry,
   HistoricalWaterbodyFeature,
   HydroBasinSubBasin,
   HydroRiverReach,
-} from "../types/gcdtp";
+} from "../types/gcdtp.ts";
 
 export const DE_AFRICA_GABORONE_DAM_WATERBODY: HistoricalWaterbodyFeature = {
   "uid": "ked7m5wwuf",

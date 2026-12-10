@@ -1,5 +1,10 @@
 export type BriefingSource = 'gemini' | 'rules';
 
+export interface BriefingToolAction {
+  name: 'flyTo' | 'toggleLayers' | 'setDemoMode' | 'runSimulation';
+  args: Record<string, unknown>;
+}
+
 export interface GroundedBriefingRequest {
   stageId: string;
   stageName: string;
@@ -13,6 +18,7 @@ export interface GroundedBriefingResponse {
   source: BriefingSource;
   model: string;
   facts: string[];
+  toolActions?: BriefingToolAction[];
   generatedAt: string;
 }
 
@@ -35,6 +41,7 @@ export async function requestGroundedBriefing(
     source: data.source === 'gemini' ? 'gemini' : 'rules',
     model: data.model || 'deterministic-rules',
     facts: Array.isArray(data.facts) ? data.facts : [],
+    toolActions: Array.isArray(data.toolActions) ? data.toolActions : undefined,
     generatedAt: data.generatedAt || new Date().toISOString(),
   };
 }

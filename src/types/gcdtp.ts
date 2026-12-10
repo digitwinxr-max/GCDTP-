@@ -65,12 +65,38 @@ export interface WorkflowStage {
   decisionPrompt: string;
 }
 
+export type DemoModeId = 'none' | 'drought-hex' | 'catchment-flood' | 'heat-anomaly';
+
 export interface RenderedLayerItem {
   id: string;
-  kind: 's2' | 'wofs' | 'chirps' | 'osm' | 'water-extent' | 'river-catchment' | 'weather' | 'satellite' | 'overlay';
+  kind:
+    | 's2'
+    | 'wofs'
+    | 'chirps'
+    | 'osm'
+    | 'water-extent'
+    | 'river-catchment'
+    | 'weather'
+    | 'satellite'
+    | 'overlay'
+    | 'polygon-risk'
+    | 'hydro-rivers'
+    | 'asset-footprints';
   name: string;
   category: string;
   statusLabel: string;
+  metricMode?: 'drought' | 'flood' | 'heat' | 'inflow' | 'composite';
+  sourceNote?: string;
+}
+
+export interface InspectedPolygonInfo {
+  polygonId: string;
+  layer: PolygonLayerId | 'asset-footprints';
+  title: string;
+  subtitle?: string;
+  record: PolygonRiskRecord | null;
+  areaKm2?: number;
+  isOkavango?: boolean;
 }
 
 export interface ProviderSummarySnapshot {

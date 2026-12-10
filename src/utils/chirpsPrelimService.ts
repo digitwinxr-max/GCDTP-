@@ -1,10 +1,10 @@
-import { AOI_REGISTRY } from '../data/aoiRegistry';
-import { CHIRPS_PRELIM_BASE_URL, CHIRPS_PRELIM_SPEC } from '../data/chirpsConfig';
+import { AOI_REGISTRY } from '../data/aoiRegistry.ts';
+import { CHIRPS_PRELIM_BASE_URL, CHIRPS_PRELIM_SPEC } from '../data/chirpsConfig.ts';
 import type {
   ChirpsCatchmentCell,
   ChirpsCatchmentRainfallStatus,
   GeoJsonPolygonGeometry,
-} from '../types/gcdtp';
+} from '../types/gcdtp.ts';
 
 const CHIRPS_DISCOVERY_CACHE_MS = 15 * 60 * 1000;
 const CHIRPS_DATA_CACHE_MS = 30 * 60 * 1000;

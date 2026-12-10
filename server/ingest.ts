@@ -4,7 +4,7 @@ import type {
   Era5BaselinePoint,
   PolygonRiskRecord,
   TwinAsset,
-} from '../src/types/gcdtp';
+} from '../src/types/gcdtp.ts';
 import {
   countEra5Baselines,
   getLastIngestRun,
@@ -17,14 +17,14 @@ import {
   upsertEra5Baselines,
   upsertObservationsAndScores,
   upsertPolygonRisks,
-} from './db';
-import { getGeoCatalog, type GeoPolygonCentroid } from './geoCatalog';
+} from './db.ts';
+import { getGeoCatalog, type GeoPolygonCentroid } from './geoCatalog.ts';
 import {
   computePolygonRiskSeries,
   getDayOfYear,
   observationsToRiskScores,
   type PolygonDailyStepInput,
-} from './riskEngine';
+} from './riskEngine.ts';
 
 const THREE_HOURS_MS = 3 * 60 * 60 * 1000;
 export const OPEN_METEO_MAX_BATCH = 90; // Strictly <= 100 locations per Open-Meteo request
@@ -195,11 +195,13 @@ export async function ensureEra5Baselines(options?: {
   const rows: Era5BaselinePoint[] = [];
 
   try {
-    const lats = climateZones.map((z) => z.lat.toFixed(4)).join(',');
-    const lons = climateZones.map((z) => z.lon.toFixed(4)).join(',');
-    const url = `${archiveHost}?latitude=${lats}&longitude=${lons}&start_date=1995-01-01&end_date=2024-12-31&daily=temperature_2m_max,precipitation_sum&timezone=Africa%2FGaborone`;
-    const raw = await fetchJsonWithTimeout(url, 25000);
-    const payloads = (Array.isArray(raw) ? raw : [raw]) as OpenMeteoDailyPayload[];
+    const payloads = await Promise.all(
+      climateZones.map(async (z) => {
+        const url = `${archiveHost}?latitude=${z.lat.toFixed(4)}&longitude=${z.lon.toFixed(4)}&start_date=1995-01-01&end_date=2024-12-31&daily=temperature_2m_max,precipitation_sum&timezone=Africa%2FGaborone`;
+        const raw = await fetchJsonWithTimeout(url, 20000);
+        return (Array.isArray(raw) ? raw[0] : raw) as OpenMeteoDailyPayload;
+      })
+    );
 
     const zoneSeries = new Map<string, Array<{ doy: number; tMean: number; tStd: number; pMean: number; pStd: number }>>();
 
@@ -651,6 +653,7 @@ export async function runIngest(options?: {
 
     let polygonRowsUpserted = 0;
     if (!options?.skipPolygons) {
+      const hadEra5Before = countEra5Baselines() >= 365;
       try {
         const era5Res = await ensureEra5Baselines({
           archiveBaseUrl: options?.archiveBaseUrl,
@@ -663,13 +666,14 @@ export async function runIngest(options?: {
         sources['open-meteo-era5'] = 'unavailable';
         errors.push(err instanceof Error ? err.message : 'ERA5 baseline failed');
       }
+      const era5NewlyLoaded = !hadEra5Before && countEra5Baselines() >= 365;
 
       const polyStats = getPolygonRiskStats();
       const polyAgeMs = polyStats.latestFetchedAt
         ? Date.now() - Date.parse(polyStats.latestFetchedAt)
         : Infinity;
       const isPolygonFresh =
-        polyStats.count > 0 && Number.isFinite(polyAgeMs) && polyAgeMs < 15 * 60 * 1000;
+        !era5NewlyLoaded && polyStats.count > 0 && Number.isFinite(polyAgeMs) && polyAgeMs < 15 * 60 * 1000;
 
       if (isPolygonFresh) {
         polygonRowsUpserted = polyStats.count;

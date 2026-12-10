@@ -1,9 +1,9 @@
-import { AoiBoundaryRecord, GeoJsonPolygonGeometry } from '../types/gcdtp';
+import type { AoiBoundaryRecord, GeoJsonPolygonGeometry } from '../types/gcdtp.ts';
 import {
   DE_AFRICA_GABORONE_DAM_WATERBODY,
   NOTWANE_CATCHMENT_METADATA,
   NOTWANE_UPSTREAM_CATCHMENT_GEOMETRY,
-} from './gaboroneNotwaneHydro';
+} from './gaboroneNotwaneHydro.ts';
 
 type AoiSourceDefinition = Omit<AoiBoundaryRecord, 'bbox'>;
 

@@ -7,6 +7,7 @@ import {
   getNdviLegendGradientCss,
   SENTINEL2_NDVI_SPEC,
 } from '../data/sentinel2Config';
+import { getPolygonRampMeta } from '../utils/colorRamps';
 import {
   AoiBoundaryRecord,
   GaboroneNotwaneHydroStatus,
@@ -106,6 +107,72 @@ export const ActiveLayerLegend: React.FC<ActiveLayerLegendProps> = ({
                   {item.name}
                 </button>
               ))}
+            </div>
+          )}
+
+          {activeItem.kind === 'polygon-risk' && (() => {
+            const meta = getPolygonRampMeta(activeItem.metricMode || 'drought');
+            return (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-medium text-teal-300 truncate">{meta.title}</span>
+                  <span className="text-xs font-mono text-slate-300 shrink-0">
+                    {activeItem.statusLabel}
+                  </span>
+                </div>
+                <div
+                  className="h-2.5 w-full rounded border border-white/20"
+                  style={{ background: meta.gradientCss }}
+                />
+                <div className="flex justify-between font-mono text-[11px] text-slate-200 tabular-nums">
+                  {meta.stops.map((st) => (
+                    <span key={st}>{st}</span>
+                  ))}
+                </div>
+                <div className="text-[11px] text-slate-300 leading-snug">
+                  <span className="font-mono text-slate-200">{meta.units}</span> · {meta.note}
+                </div>
+                {activeItem.sourceNote && (
+                  <div className="text-[11px] text-slate-400 truncate">
+                    Source: {activeItem.sourceNote}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
+          {activeItem.kind === 'hydro-rivers' && (
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-medium text-sky-300">HydroRIVERS Africa</span>
+                <span className="text-xs text-slate-300">{activeItem.statusLabel}</span>
+              </div>
+              <div className="flex items-center gap-3 text-xs text-slate-200">
+                <span className="flex items-center gap-1.5">
+                  <span className="w-4 h-1 bg-sky-400 rounded" /> Order 5+
+                </span>
+                <span className="flex items-center gap-1.5">
+                  <span className="w-4 h-0.5 bg-sky-500/80 rounded" /> Order 3–4
+                </span>
+                <span className="flex items-center gap-1.5">
+                  <span className="w-4 h-px bg-sky-300/60" /> Order 2
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-300">
+                3,000 Strahler-classified Botswana &amp; transboundary river reaches.
+              </p>
+            </div>
+          )}
+
+          {activeItem.kind === 'asset-footprints' && (
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-medium text-emerald-300">OSM / Reservoir Footprints</span>
+                <span className="text-xs text-slate-300">{activeItem.statusLabel}</span>
+              </div>
+              <p className="text-[11px] text-slate-300 leading-snug">
+                Verified OSM polygons for Morupule B (0.54 km²), Gaborone Dam (15.82 km²), Orapa (1.60 km²), Jwaneng (11.81 km²), and Okavango Delta (11,685.9 km²).
+              </p>
             </div>
           )}
 
@@ -231,18 +298,23 @@ export const ActiveLayerLegend: React.FC<ActiveLayerLegendProps> = ({
             <div className="space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <span className="font-medium text-slate-100 truncate">{activeItem.name}</span>
-                <span className="text-xs text-slate-300 shrink-0">{activeItem.statusLabel}</span>
+                <span className="text-xs text-amber-300 shrink-0">{activeItem.statusLabel}</span>
               </div>
               {activeItem.kind === 'overlay' && (
-                <div
-                  className={`h-2 w-full bg-gradient-to-r ${getOverlayGradient(
-                    activeItem.id
-                  )} rounded`}
-                />
+                <>
+                  <div
+                    className={`h-2 w-full bg-gradient-to-r ${getOverlayGradient(
+                      activeItem.id
+                    )} rounded`}
+                  />
+                  <p className="text-xs text-amber-300">
+                    ILLUSTRATIVE reference boundary/marker (not derived from live sensor telemetry).
+                  </p>
+                </>
               )}
               {activeItem.kind === 'weather' && (
                 <p className="text-xs text-slate-300">
-                  Point measurements at Gaborone, Maun, and Kasane.
+                  Live point measurements at Gaborone, Maun, and Kasane.
                 </p>
               )}
               {activeItem.kind === 'water-extent' && (
@@ -257,7 +329,7 @@ export const ActiveLayerLegend: React.FC<ActiveLayerLegendProps> = ({
               )}
               {activeItem.kind === 'satellite' && (
                 <p className="text-xs text-amber-300">
-                  Simulated orbital pass overlay (non-measured).
+                  ILLUSTRATIVE orbital pass marker (simulated telemetry).
                 </p>
               )}
             </div>
