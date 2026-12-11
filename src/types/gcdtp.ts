@@ -159,14 +159,107 @@ export interface SimulationRunRecord {
   createdAt: string;
 }
 
-export interface ConnectorStatusItem {
-  id: string;
+export type DataSourceMode = 'scheduled' | 'on-demand' | 'manual' | 'planned';
+export type DataSourceStatus =
+  | 'live'
+  | 'cached'
+  | 'on-demand'
+  | 'mixed'
+  | 'synthetic'
+  | 'stale'
+  | 'error'
+  | 'failed'
+  | 'unavailable'
+  | 'planned';
+
+export interface DataSourceRecord {
+  key: string;
   name: string;
   category: string;
-  status: 'live' | 'mixed' | 'synthetic' | 'unavailable' | 'planned';
+  mode: DataSourceMode;
+  status: DataSourceStatus;
+  url: string;
+  licence: string;
+  attribution: string;
+  lastSyncAt: string | null;
+  lastError: string | null;
+  recordCount: number;
+  latencyMs: number | null;
+  feedsLayers: string[];
+  feedsAssets: string[];
+  detail?: string;
+}
+
+export interface ConnectorStatusItem {
+  id: string;
+  key?: string;
+  name: string;
+  category: string;
+  mode?: DataSourceMode;
+  status: DataSourceStatus;
   lastSync: string | null;
+  lastSyncAt?: string | null;
+  lastError?: string | null;
+  recordCount?: number;
+  latencyMs?: number | null;
+  licence?: string;
+  attribution?: string;
+  feedsLayers?: string[];
+  feedsAssets?: string[];
   url: string;
   detail: string;
+}
+
+export type AoiLinkStatus = 'verified' | 'osm-unofficial' | 'pending';
+
+export interface AssetLinkRecord {
+  assetId: string;
+  h3Res4: string | null;
+  h3Res5: string | null;
+  catchmentId: string | null;
+  adm1Id: string | null;
+  adm2Id: string | null;
+  aoiId: string | null;
+  aoiStatus: AoiLinkStatus;
+  neededBoundarySource: string | null;
+  openMeteoLat: number;
+  openMeteoLon: number;
+  glofasLat: number | null;
+  glofasLon: number | null;
+  era5Zone: string | null;
+  latestS2SceneId: string | null;
+  latestWofsSceneId: string | null;
+  updatedAt: string;
+}
+
+export interface AssetFootprintRecord {
+  assetId: string;
+  source: string;
+  osmId: string;
+  geometry: GeoJsonPolygonGeometry;
+  fetchedAt: string;
+}
+
+export interface EoSceneRecord {
+  id: string;
+  aoiId: string;
+  provider: 'pc-sentinel2' | 'dea-wofs';
+  datetime: string;
+  cloudCover: number | null;
+  bbox: [number, number, number, number];
+  fetchedAt: string;
+}
+
+export interface FireHotspotRecord {
+  id: string;
+  provider: 'nasa-firms-viirs' | 'nasa-eonet';
+  title: string;
+  lat: number;
+  lon: number;
+  detectedAt: string;
+  confidence: string | null;
+  frp: number | null;
+  fetchedAt: string;
 }
 
 export interface IngestRunRecord {
@@ -189,6 +282,12 @@ export interface OverviewPayload {
   alerts: UnifiedAlert[];
   lastIngest: IngestRunRecord | null;
   connectors: ConnectorStatusItem[];
+  assetLinks?: AssetLinkRecord[];
+  assetFootprints?: AssetFootprintRecord[];
+  fireHotspots?: FireHotspotRecord[];
+  meta?: {
+    sourceStates: Record<string, DataSourceStatus>;
+  };
 }
 
 export interface TourStep {
@@ -204,6 +303,7 @@ export type GeoJsonPolygonGeometry =
 
 export interface AoiBoundaryRecord {
   id: string;
+  assetId?: string;
   name: string;
   placeType: string;
   source: string;
@@ -471,5 +571,28 @@ export interface EnsembleForecastPayload {
   source: string;
   fetchedAt: string;
   days: EnsembleDayPoint[];
+}
+
+export type Model3DFormat = 'glb' | 'gltf' | 'ply' | 'splat' | 'ksplat' | 'spz';
+export type Model3DAccuracyClass = 'survey-grade' | 'approximate' | 'illustrative';
+
+export interface Model3DRecord {
+  id: string;
+  name: string;
+  assetId: string | null;
+  format: Model3DFormat;
+  filePath: string;
+  fileSizeBytes: number;
+  lon: number;
+  lat: number;
+  heightOffsetM: number;
+  headingDeg: number;
+  pitchDeg: number;
+  rollDeg: number;
+  scale: number;
+  accuracyClass: Model3DAccuracyClass;
+  sourceNote: string;
+  createdAt: string;
+  updatedAt: string;
 }
 

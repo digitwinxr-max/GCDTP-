@@ -4,12 +4,15 @@ import {
   NOTWANE_RIVER_REACHES,
   NOTWANE_UPSTREAM_SUBBASINS,
 } from '../data/gaboroneNotwaneHydro';
-import type { AoiBoundaryRecord } from '../types/gcdtp';
+import type { AoiBoundaryRecord, FireHotspotRecord } from '../types/gcdtp';
 import type { DbWeatherNodesPayload } from '../components/LayerManagerDrawer';
 import { getCesium } from './viewer';
 
 export function clearHydroAndStationEntities(viewer: any): void {
   if (!viewer || viewer.isDestroyed()) return;
+  const fireIds = viewer.entities.values
+    .map((e: { id?: string }) => e.id)
+    .filter((id: unknown): id is string => typeof id === 'string' && id.startsWith('fire-'));
   const dynamicIds = [
     'sensor-gaborone',
     'sensor-maun',
@@ -19,6 +22,7 @@ export function clearHydroAndStationEntities(viewer: any): void {
     ...[0, 1, 2, 3, 4].map((idx) => `aoi-boundary-outline-${idx}`),
     ...NOTWANE_UPSTREAM_SUBBASINS.map((sb) => `hydro-basin-${sb.hybasId}`),
     ...NOTWANE_RIVER_REACHES.map((r) => `hydro-river-${r.hyrivId}`),
+    ...fireIds,
     'story-highlight',
   ];
   dynamicIds.forEach((id) => {
@@ -35,6 +39,7 @@ export function syncHydroAndStationEntities(params: {
   showNotwaneRiverAndCatchment: boolean;
   showWeatherNodes: boolean;
   weatherNodes: DbWeatherNodesPayload | null;
+  fireHotspots?: FireHotspotRecord[];
 }): void {
   const {
     viewer,
@@ -44,6 +49,7 @@ export function syncHydroAndStationEntities(params: {
     showNotwaneRiverAndCatchment,
     showWeatherNodes,
     weatherNodes,
+    fireHotspots,
   } = params;
   const Cesium = getCesium();
   if (!viewer || !Cesium || viewer.isDestroyed()) return;
@@ -201,6 +207,40 @@ export function syncHydroAndStationEntities(params: {
           verticalOrigin: Cesium.VerticalOrigin.BOTTOM,
           pixelOffset: new Cesium.Cartesian2(0, 16),
           distanceDisplayCondition: new Cesium.DistanceDisplayCondition(0, 1100000),
+          disableDepthTestDistance: Number.POSITIVE_INFINITY,
+        },
+      });
+    });
+  }
+
+  if (Array.isArray(fireHotspots) && fireHotspots.length > 0) {
+    fireHotspots.forEach((fire) => {
+      const dateStr = fire.detectedAt ? fire.detectedAt.slice(0, 10) : 'active';
+      const provLabel = fire.provider === 'nasa-firms-viirs' ? 'VIIRS' : 'EONET';
+      viewer.entities.add({
+        id: `fire-${fire.id}`,
+        name: `${fire.title} (${provLabel})`,
+        position: Cesium.Cartesian3.fromDegrees(fire.lon, fire.lat, 0),
+        point: {
+          pixelSize: 9,
+          color: Cesium.Color.fromCssColorString('#f97316'),
+          outlineColor: Cesium.Color.fromCssColorString('#fef08a'),
+          outlineWidth: 2,
+          disableDepthTestDistance: Number.POSITIVE_INFINITY,
+        },
+        label: {
+          text: `FIRE: ${fire.title} (${provLabel} · ${dateStr})`,
+          font: '500 12px "JetBrains Mono", monospace',
+          style: Cesium.LabelStyle.FILL_AND_OUTLINE,
+          outlineColor: Cesium.Color.fromCssColorString('#090d16'),
+          outlineWidth: 3,
+          showBackground: true,
+          backgroundColor: Cesium.Color.fromCssColorString('rgba(67, 20, 7, 0.88)'),
+          backgroundPadding: new Cesium.Cartesian2(5, 3),
+          fillColor: Cesium.Color.fromCssColorString('#fdba74'),
+          verticalOrigin: Cesium.VerticalOrigin.BOTTOM,
+          pixelOffset: new Cesium.Cartesian2(0, 16),
+          distanceDisplayCondition: new Cesium.DistanceDisplayCondition(0, 1500000),
           disableDepthTestDistance: Number.POSITIVE_INFINITY,
         },
       });

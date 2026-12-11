@@ -1,5 +1,8 @@
 import express from 'express';
 import compression from 'compression';
+import crypto from 'crypto';
+import fs from 'fs';
+import multer from 'multer';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
@@ -10,9 +13,11 @@ import {
   queryOverpassWithFailover,
 } from './src/utils/osmContextService.ts';
 import { requireIngestKey, requireOperator, resolveAuthIdentity } from './server/auth.ts';
+import { activateAllSources, queryAssetEoScenes } from './server/connectors.ts';
 import { getDbAdapter, isPostgresDb } from './server/db.ts';
 import { getGeoCatalog } from './server/geoCatalog.ts';
 import { getIngestHealthSummary, runIngest, startIngestScheduler } from './server/ingest.ts';
+import { computeAssetLinks, syncOsmAssetFootprints } from './server/lineage.ts';
 import { runScenarioSimulation } from './server/riskEngine.ts';
 import { generateGroundedBriefing } from './server/briefing.ts';
 import { runPlatformAudit } from './server/audit.ts';
@@ -21,6 +26,9 @@ import type {
   EnsembleDayPoint,
   EnsembleForecastPayload,
   GaboroneNotwaneHydroStatus,
+  Model3DAccuracyClass,
+  Model3DFormat,
+  Model3DRecord,
   OsmContextResponse,
   PolygonLayerId,
   PolygonRiskRecord,
@@ -36,6 +44,13 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
+const MODEL_UPLOAD_ROOT = path.resolve(process.cwd(), 'data', 'uploads', 'models');
+const ALLOWED_MODEL_FORMATS = new Set<Model3DFormat>(['glb', 'gltf', 'ply', 'splat', 'ksplat', 'spz']);
+const ALLOWED_ACCURACY_CLASSES = new Set<Model3DAccuracyClass>([
+  'survey-grade',
+  'approximate',
+  'illustrative',
+]);
 const PC_STAC_SEARCH_URL = 'https://planetarycomputer.microsoft.com/api/stac/v1/search';
 const DEA_STAC_SEARCH_URL = 'https://explorer.digitalearth.africa/stac/search';
 const DEA_OWS_URL = 'https://ows.digitalearth.africa/';
@@ -45,7 +60,7 @@ const OSM_CACHE_TTL_MS = 15 * 60 * 1000;
 const OSM_CACHE_MAX_ENTRIES = 30;
 const osmContextCache = new Map<string, { expiresAt: number; payload: OsmContextResponse }>();
 
-const ENSEMBLE_CACHE_TTL_MS = 15 * 60 * 1000;
+const ENSEMBLE_CACHE_TTL_MS = 30 * 60 * 1000;
 const ensembleCache = new Map<string, { expiresAt: number; payload: EnsembleForecastPayload }>();
 
 function percentileSorted(sorted: number[], p: number): number {
@@ -171,15 +186,70 @@ function selectBestSentinel2Scene(
   return pool[0];
 }
 
+function resolveSafeModelPath(storedPath: string): string | null {
+  const resolved = path.isAbsolute(storedPath)
+    ? path.resolve(storedPath)
+    : path.resolve(MODEL_UPLOAD_ROOT, storedPath);
+  if (resolved === MODEL_UPLOAD_ROOT || !resolved.startsWith(MODEL_UPLOAD_ROOT + path.sep)) {
+    return null;
+  }
+  return resolved;
+}
+
+function getModelFormatFromFilename(filename: string): Model3DFormat | null {
+  const ext = path.extname(filename).toLowerCase().replace(/^\./, '');
+  return ALLOWED_MODEL_FORMATS.has(ext as Model3DFormat) ? (ext as Model3DFormat) : null;
+}
+
+function sanitizeModelFileStem(filename: string): string {
+  const base = path.basename(filename, path.extname(filename));
+  return base.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64) || 'model';
+}
+
+function createModelUploadMiddleware() {
+  fs.mkdirSync(MODEL_UPLOAD_ROOT, { recursive: true });
+  const storage = multer.diskStorage({
+    destination: (_req, _file, cb) => {
+      fs.mkdirSync(MODEL_UPLOAD_ROOT, { recursive: true });
+      cb(null, MODEL_UPLOAD_ROOT);
+    },
+    filename: (_req, file, cb) => {
+      const fmt = getModelFormatFromFilename(file.originalname) || 'bin';
+      const stem = sanitizeModelFileStem(file.originalname);
+      cb(null, `${crypto.randomUUID()}-${stem}.${fmt}`);
+    },
+  });
+  return multer({
+    storage,
+    limits: { fileSize: 250 * 1024 * 1024 },
+    fileFilter: (_req, file, cb) => {
+      const fmt = getModelFormatFromFilename(file.originalname);
+      if (!fmt) {
+        const err = new Error(
+          'Unsupported 3D model extension. Allowed: .glb, .gltf, .ply, .splat, .ksplat, .spz'
+        ) as Error & { statusCode?: number };
+        err.statusCode = 415;
+        cb(err);
+        return;
+      }
+      cb(null, true);
+    },
+  });
+}
+
 async function startServer() {
   const app = express();
+  const uploadModelMiddleware = createModelUploadMiddleware();
   app.set('etag', 'weak');
   app.use(compression());
   app.use(express.json());
-  app.use(['/api/overview', '/api/polygons'], (_req, res, next) => {
-    res.setHeader('Cache-Control', 'no-cache');
-    next();
-  });
+  app.use(
+    ['/api/overview', '/api/polygons', '/api/sources', '/api/footprints', '/api/models'],
+    (_req, res, next) => {
+      res.setHeader('Cache-Control', 'no-cache');
+      next();
+    }
+  );
 
   app.get('/api/me', (req, res) => {
     res.json(resolveAuthIdentity(req));
@@ -218,6 +288,8 @@ async function startServer() {
 
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 12000);
+    const s2StartMs = Date.now();
+    const db = getDbAdapter();
 
     try {
       const stacRes = await fetch(PC_STAC_SEARCH_URL, {
@@ -240,9 +312,15 @@ async function startServer() {
       });
 
       clearTimeout(timeoutId);
+      const latencyMs = Date.now() - s2StartMs;
 
       if (stacRes.status === 429) {
         const retryAfter = stacRes.headers.get('retry-after');
+        await db.updateDataSourceState('pc-sentinel2', {
+          status: 'error',
+          lastError: 'HTTP 429 rate limited',
+          latencyMs,
+        });
         return res.status(429).json({
           status: 'throttled' satisfies StacSearchStatus,
           aoiId: aoi.id,
@@ -254,6 +332,11 @@ async function startServer() {
       }
 
       if (!stacRes.ok) {
+        await db.updateDataSourceState('pc-sentinel2', {
+          status: 'error',
+          lastError: `HTTP ${stacRes.status}`,
+          latencyMs,
+        });
         return res.status(502).json({
           status: 'network-error' satisfies StacSearchStatus,
           aoiId: aoi.id,
@@ -266,6 +349,14 @@ async function startServer() {
       const features = Array.isArray(payload.features) ? payload.features : [];
       const selected = selectBestSentinel2Scene(features, aoi.bbox);
 
+      await db.updateDataSourceState('pc-sentinel2', {
+        status: selected?.stale ? 'stale' : 'live',
+        lastSyncAt: new Date().toISOString(),
+        lastError: null,
+        recordCount: features.length,
+        latencyMs,
+      });
+
       if (!selected) {
         return res.json({
           status: 'no-scene' satisfies StacSearchStatus,
@@ -274,6 +365,10 @@ async function startServer() {
           candidateCount: 0,
           message: `No Sentinel-2 L2A scenes found for ${aoi.name} within the past ${clampedLookback} days at <=${clampedCloud}% cloud cover.`,
         });
+      }
+
+      if (aoi.assetId) {
+        await db.updateAssetLatestScenes(aoi.assetId, { latestS2SceneId: selected.id });
       }
 
       const status: StacSearchStatus = selected.stale ? 'stale' : 'ok';
@@ -288,16 +383,23 @@ async function startServer() {
       });
     } catch (err) {
       clearTimeout(timeoutId);
+      const latencyMs = Date.now() - s2StartMs;
       const isAbort = err instanceof Error && err.name === 'AbortError';
+      const errMsg = isAbort
+        ? 'Planetary Computer STAC request timed out after 12s.'
+        : err instanceof Error
+        ? `Planetary Computer STAC network error: ${err.message}`
+        : 'Planetary Computer STAC network error.';
+      await db.updateDataSourceState('pc-sentinel2', {
+        status: 'error',
+        lastError: errMsg,
+        latencyMs,
+      });
       return res.status(504).json({
         status: 'network-error' satisfies StacSearchStatus,
         aoiId: aoi.id,
         scene: null,
-        message: isAbort
-          ? 'Planetary Computer STAC request timed out after 12s.'
-          : err instanceof Error
-          ? `Planetary Computer STAC network error: ${err.message}`
-          : 'Planetary Computer STAC network error.',
+        message: errMsg,
       });
     }
   });
@@ -313,6 +415,8 @@ async function startServer() {
       AOI_REGISTRY.find((entry) => entry.id === 'dea-wb-ked7m5wwuf')!;
 
     const nowMs = Date.now();
+    const hydroStartMs = Date.now();
+    const db = getDbAdapter();
     const chirpsPromise = getNotwaneChirpsPrelimRainfall();
     let wofsResult: GaboroneNotwaneHydroStatus['wofs'] = {
       aoiId: wofsAoiId,
@@ -570,9 +674,38 @@ async function startServer() {
     }
 
     const chirpsRamp = await chirpsPromise;
+    const hydroFetchedAt = new Date().toISOString();
+    const hydroLatencyMs = Date.now() - hydroStartMs;
+
+    await db.updateDataSourceState('dea-wofs', {
+      status: wofsResult.status === 'ok' ? 'live' : wofsResult.status === 'network-error' ? 'error' : 'live',
+      lastSyncAt: hydroFetchedAt,
+      lastError: wofsResult.status === 'network-error' ? wofsResult.message : null,
+      recordCount: wofsResult.renderableWmsScene ? 1 : 0,
+      latencyMs: hydroLatencyMs,
+    });
+    if (wofsResult.renderableWmsScene && targetAoi.assetId) {
+      await db.updateAssetLatestScenes(targetAoi.assetId, {
+        latestWofsSceneId: wofsResult.renderableWmsScene.id,
+      });
+    }
+    await db.updateDataSourceState('chirps-prelim', {
+      status: chirpsRamp.status === 'ok' ? 'live' : chirpsRamp.status === 'stale' ? 'stale' : 'unavailable',
+      lastSyncAt: chirpsRamp.retrievedAt,
+      lastError: chirpsRamp.status === 'unavailable' ? chirpsRamp.reason : null,
+      recordCount: chirpsRamp.cells?.length ?? 0,
+      latencyMs: hydroLatencyMs,
+    });
+    await db.updateDataSourceState('google-flood', {
+      status: floodForecast.status === 'ok' ? 'live' : 'unavailable',
+      lastSyncAt: hydroFetchedAt,
+      lastError: floodForecast.status === 'unavailable' ? floodForecast.reason : null,
+      recordCount: floodForecast.gaugeCount,
+      latencyMs: hydroLatencyMs,
+    });
 
     const responsePayload: GaboroneNotwaneHydroStatus = {
-      fetchedAt: new Date().toISOString(),
+      fetchedAt: hydroFetchedAt,
       wofs: wofsResult,
       chirpsRamp,
       floodForecast,
@@ -625,12 +758,14 @@ async function startServer() {
       } satisfies OsmContextResponse);
     }
 
+    const osmStartMs = Date.now();
     const { httpStatus, payload } = await queryOverpassWithFailover({
       bbox,
       areaKm2,
       clampedToLocalWindow,
       clampedToApprovedArea,
     });
+    const osmLatencyMs = Date.now() - osmStartMs;
 
     if (httpStatus === 200 && (payload.status === 'ok' || payload.status === 'empty')) {
       if (osmContextCache.size >= OSM_CACHE_MAX_ENTRIES) {
@@ -638,6 +773,19 @@ async function startServer() {
         if (oldestKey) osmContextCache.delete(oldestKey);
       }
       osmContextCache.set(cacheKey, { expiresAt: Date.now() + OSM_CACHE_TTL_MS, payload });
+      await getDbAdapter().updateDataSourceState('osm-overpass', {
+        status: 'live',
+        lastSyncAt: payload.retrievedAt,
+        lastError: null,
+        recordCount: payload.counts.roads + payload.counts.buildings + payload.counts.facilities,
+        latencyMs: osmLatencyMs,
+      });
+    } else {
+      await getDbAdapter().updateDataSourceState('osm-overpass', {
+        status: 'error',
+        lastError: payload.message,
+        latencyMs: osmLatencyMs,
+      });
     }
 
     return res.status(httpStatus).json(payload);
@@ -657,68 +805,102 @@ async function startServer() {
       return res.json(cached.payload);
     }
 
-    const controller = new AbortController();
-    const tid = setTimeout(() => controller.abort(), 12000);
-    try {
-      const url = `https://ensemble-api.open-meteo.com/v1/ensemble?latitude=${asset.lat}&longitude=${asset.lon}&models=ecmwf_ifs025&daily=precipitation_sum,temperature_2m_max&forecast_days=7&timezone=Africa%2FGaborone`;
-      const upstream = await fetch(url, { signal: controller.signal });
-      clearTimeout(tid);
-      if (!upstream.ok) {
-        return res.status(502).json({
-          error: `Open-Meteo Ensemble API returned HTTP ${upstream.status}.`,
-          unavailable: true,
-        });
-      }
-      const raw = (await upstream.json()) as {
-        daily?: Record<string, unknown>;
-      };
-      const daily = raw.daily || {};
-      const dates = Array.isArray(daily.time) ? (daily.time as string[]) : [];
-      const precipKeys = Object.keys(daily).filter(
-        (k) => k === 'precipitation_sum' || k.startsWith('precipitation_sum_member')
-      );
-      const tempKeys = Object.keys(daily).filter(
-        (k) => k === 'temperature_2m_max' || k.startsWith('temperature_2m_max_member')
-      );
+    const ensStartMs = Date.now();
+    const db = getDbAdapter();
+    const url = `https://ensemble-api.open-meteo.com/v1/ensemble?latitude=${asset.lat}&longitude=${asset.lon}&models=ecmwf_ifs025&daily=precipitation_sum,temperature_2m_max&forecast_days=7&timezone=Africa%2FGaborone`;
 
-      const days: EnsembleDayPoint[] = dates.map((date, idx) => {
-        const precipVals = precipKeys
-          .map((k) => Number((daily[k] as Array<number | null> | undefined)?.[idx]))
-          .filter((v) => Number.isFinite(v))
-          .sort((a, b) => a - b);
-        const tempVals = tempKeys
-          .map((k) => Number((daily[k] as Array<number | null> | undefined)?.[idx]))
-          .filter((v) => Number.isFinite(v))
-          .sort((a, b) => a - b);
-
-        return {
-          date,
-          precipP10: percentileSorted(precipVals, 0.1),
-          precipP50: percentileSorted(precipVals, 0.5),
-          precipP90: percentileSorted(precipVals, 0.9),
-          tempMaxP10: percentileSorted(tempVals, 0.1),
-          tempMaxP50: percentileSorted(tempVals, 0.5),
-          tempMaxP90: percentileSorted(tempVals, 0.9),
+    let lastStatus: number | null = null;
+    let lastErrorMsg = 'Open-Meteo Ensemble API unreachable.';
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const controller = new AbortController();
+      const tid = setTimeout(() => controller.abort(), 15000);
+      try {
+        const upstream = await fetch(url, { signal: controller.signal });
+        clearTimeout(tid);
+        const latencyMs = Date.now() - ensStartMs;
+        if (!upstream.ok) {
+          lastStatus = upstream.status;
+          lastErrorMsg = `Open-Meteo Ensemble API returned HTTP ${upstream.status}.`;
+          if ((upstream.status === 429 || upstream.status >= 500) && attempt === 0) {
+            await new Promise((r) => setTimeout(r, 500));
+            continue;
+          }
+          break;
+        }
+        const raw = (await upstream.json()) as {
+          daily?: Record<string, unknown>;
         };
-      });
+        const daily = raw.daily || {};
+        const dates = Array.isArray(daily.time) ? (daily.time as string[]) : [];
+        const precipKeys = Object.keys(daily).filter(
+          (k) => k === 'precipitation_sum' || k.startsWith('precipitation_sum_member')
+        );
+        const tempKeys = Object.keys(daily).filter(
+          (k) => k === 'temperature_2m_max' || k.startsWith('temperature_2m_max_member')
+        );
 
-      const payload: EnsembleForecastPayload = {
-        assetId: asset.id,
-        lat: asset.lat,
-        lon: asset.lon,
-        source: `open-meteo-ensemble-${Math.max(1, precipKeys.length)}m`,
-        fetchedAt: new Date().toISOString(),
-        days,
-      };
-      ensembleCache.set(asset.id, { expiresAt: Date.now() + ENSEMBLE_CACHE_TTL_MS, payload });
-      return res.json(payload);
-    } catch (err) {
-      clearTimeout(tid);
-      return res.status(502).json({
-        error: err instanceof Error ? err.message : 'Open-Meteo Ensemble API unreachable.',
-        unavailable: true,
-      });
+        const days: EnsembleDayPoint[] = dates.map((date, idx) => {
+          const precipVals = precipKeys
+            .map((k) => Number((daily[k] as Array<number | null> | undefined)?.[idx]))
+            .filter((v) => Number.isFinite(v))
+            .sort((a, b) => a - b);
+          const tempVals = tempKeys
+            .map((k) => Number((daily[k] as Array<number | null> | undefined)?.[idx]))
+            .filter((v) => Number.isFinite(v))
+            .sort((a, b) => a - b);
+
+          return {
+            date,
+            precipP10: percentileSorted(precipVals, 0.1),
+            precipP50: percentileSorted(precipVals, 0.5),
+            precipP90: percentileSorted(precipVals, 0.9),
+            tempMaxP10: percentileSorted(tempVals, 0.1),
+            tempMaxP50: percentileSorted(tempVals, 0.5),
+            tempMaxP90: percentileSorted(tempVals, 0.9),
+          };
+        });
+
+        const fetchedAt = new Date().toISOString();
+        const payload: EnsembleForecastPayload = {
+          assetId: asset.id,
+          lat: asset.lat,
+          lon: asset.lon,
+          source: `open-meteo-ensemble-${Math.max(1, precipKeys.length)}m`,
+          fetchedAt,
+          days,
+        };
+        ensembleCache.set(asset.id, { expiresAt: Date.now() + ENSEMBLE_CACHE_TTL_MS, payload });
+        await db.updateDataSourceState('open-meteo-ensemble', {
+          status: 'live',
+          lastSyncAt: fetchedAt,
+          lastError: null,
+          recordCount: days.length,
+          latencyMs,
+        });
+        return res.json(payload);
+      } catch (err) {
+        clearTimeout(tid);
+        lastErrorMsg = err instanceof Error ? err.message : 'Open-Meteo Ensemble API unreachable.';
+        if (attempt === 0) {
+          await new Promise((r) => setTimeout(r, 500));
+          continue;
+        }
+      }
     }
+
+    if (cached?.payload) {
+      return res.json(cached.payload);
+    }
+
+    await db.updateDataSourceState('open-meteo-ensemble', {
+      status: 'error',
+      lastError: lastStatus ? `HTTP ${lastStatus}` : lastErrorMsg,
+      latencyMs: Date.now() - ensStartMs,
+    });
+    return res.status(502).json({
+      error: lastErrorMsg,
+      unavailable: true,
+    });
   });
 
   app.get('/api/health', async (_req, res) => {
@@ -737,6 +919,357 @@ async function startServer() {
 
   app.get('/api/overview', async (_req, res) => {
     res.json(await getDbAdapter().getOverviewPayload());
+  });
+
+  app.get('/api/sources', async (_req, res) => {
+    const sources = await getDbAdapter().listDataSources();
+    res.json({ sources, fetchedAt: new Date().toISOString() });
+  });
+
+  app.get('/api/lineage/:assetId', async (req, res) => {
+    const db = getDbAdapter();
+    const assetId = req.params.assetId;
+    const assets = await db.listAssets();
+    const asset = assets.find((a) => a.id === assetId);
+    if (!asset) {
+      return res.status(404).json({ error: `Asset "${assetId}" not found.` });
+    }
+    let link = await db.getAssetLink(assetId);
+    if (!link) {
+      const links = await computeAssetLinks(assets);
+      link = links.find((l) => l.assetId === assetId) ?? null;
+    }
+    const footprint = await db.getAssetFootprint(assetId);
+    const boundaryRecord =
+      AOI_REGISTRY.find((a) => a.id === link?.aoiId || a.assetId === assetId) ?? null;
+    const dataSources = await db.listDataSources();
+    const assetSources = dataSources.filter((s) => s.feedsAssets.includes(assetId));
+    return res.json({
+      asset,
+      link,
+      footprint,
+      boundaryRecord: boundaryRecord
+        ? {
+            id: boundaryRecord.id,
+            name: boundaryRecord.name,
+            placeType: boundaryRecord.placeType,
+            source: boundaryRecord.source,
+            license: boundaryRecord.license,
+            verificationStatus: boundaryRecord.verificationStatus,
+            bbox: boundaryRecord.bbox ?? null,
+            neededBoundarySource: boundaryRecord.neededBoundarySource ?? null,
+          }
+        : null,
+      sources: assetSources,
+    });
+  });
+
+  app.post('/api/lineage/:assetId/query-eo', async (req, res) => {
+    const db = getDbAdapter();
+    const assetId = req.params.assetId;
+    const assets = await db.listAssets();
+    const asset = assets.find((a) => a.id === assetId);
+    if (!asset) {
+      return res.status(404).json({ error: `Asset "${assetId}" not found.` });
+    }
+    const queryResult = await queryAssetEoScenes(assetId);
+    const [link, footprint, dataSources, overview] = await Promise.all([
+      db.getAssetLink(assetId),
+      db.getAssetFootprint(assetId),
+      db.listDataSources(),
+      db.getOverviewPayload(),
+    ]);
+    const boundaryRecord =
+      AOI_REGISTRY.find((a) => a.id === link?.aoiId || a.assetId === assetId) ?? null;
+    const assetSources = dataSources.filter((s) => s.feedsAssets.includes(assetId));
+
+    return res.json({
+      ok: true,
+      queryResult,
+      asset,
+      link,
+      footprint,
+      boundaryRecord: boundaryRecord
+        ? {
+            id: boundaryRecord.id,
+            name: boundaryRecord.name,
+            placeType: boundaryRecord.placeType,
+            source: boundaryRecord.source,
+            license: boundaryRecord.license,
+            verificationStatus: boundaryRecord.verificationStatus,
+            bbox: boundaryRecord.bbox ?? null,
+            neededBoundarySource: boundaryRecord.neededBoundarySource ?? null,
+          }
+        : null,
+      sources: assetSources,
+      overview,
+    });
+  });
+
+  app.get('/api/footprints', async (_req, res) => {
+    const db = getDbAdapter();
+    const [assets, footprints] = await Promise.all([db.listAssets(), db.listAssetFootprints()]);
+    const assetById = new Map(assets.map((a) => [a.id, a]));
+    const features = footprints.map((fp) => {
+      const asset = assetById.get(fp.assetId);
+      return {
+        type: 'Feature' as const,
+        properties: {
+          polygonId: fp.assetId,
+          assetId: fp.assetId,
+          name: asset ? `${asset.name} (${fp.osmId})` : fp.assetId,
+          source: fp.source === 'osm' ? 'OpenStreetMap Overpass (ODbL · unofficial)' : fp.source,
+          osmId: fp.osmId,
+          aoiStatus: 'osm-unofficial',
+          fetchedAt: fp.fetchedAt,
+        },
+        geometry: fp.geometry,
+      };
+    });
+    res.json({ type: 'FeatureCollection', features });
+  });
+
+  app.post('/api/footprints/sync', async (req, res) => {
+    const body = (req.body ?? {}) as { force?: boolean; assetIds?: string[] };
+    const result = await syncOsmAssetFootprints({
+      force: Boolean(body.force),
+      assetIds: Array.isArray(body.assetIds) ? body.assetIds : undefined,
+    });
+    const footprints = await getDbAdapter().listAssetFootprints();
+    res.json({ ...result, count: footprints.length, footprints });
+  });
+
+  app.post('/api/connectors/activate', async (_req, res) => {
+    const activation = await activateAllSources();
+    const db = getDbAdapter();
+    const [sources, overview] = await Promise.all([db.listDataSources(), db.getOverviewPayload()]);
+    res.json({ ok: true, ...activation, sources, overview });
+  });
+
+  app.get('/api/models', async (_req, res) => {
+    const models = await getDbAdapter().listModels3D();
+    res.json({ models, fetchedAt: new Date().toISOString() });
+  });
+
+  app.post('/api/models', (req, res) => {
+    uploadModelMiddleware.single('file')(req, res, async (uploadErr: unknown) => {
+      if (uploadErr) {
+        const errObj = uploadErr as { code?: string; statusCode?: number; message?: string };
+        if (errObj.code === 'LIMIT_FILE_SIZE') {
+          return res.status(413).json({ error: 'Uploaded 3D model exceeds the 250 MB size limit.' });
+        }
+        const status = errObj.statusCode === 415 ? 415 : 400;
+        return res.status(status).json({ error: errObj.message || 'Model upload failed.' });
+      }
+
+      const file = req.file;
+      if (!file) {
+        return res.status(400).json({ error: 'Multipart form field "file" is required.' });
+      }
+
+      const cleanupUploadedFile = () => {
+        try {
+          if (fs.existsSync(file.path)) fs.unlinkSync(file.path);
+        } catch {
+          // ignore cleanup failure
+        }
+      };
+
+      try {
+        const format = getModelFormatFromFilename(file.originalname);
+        if (!format) {
+          cleanupUploadedFile();
+          return res.status(415).json({
+            error: 'Unsupported 3D model extension. Allowed: .glb, .gltf, .ply, .splat, .ksplat, .spz',
+          });
+        }
+
+        const body = (req.body ?? {}) as Record<string, unknown>;
+        const db = getDbAdapter();
+        const assets = await db.listAssets();
+        const rawAssetId = typeof body.assetId === 'string' ? body.assetId.trim() : '';
+        const linkedAsset = rawAssetId ? assets.find((a) => a.id === rawAssetId) ?? null : null;
+        if (rawAssetId && !linkedAsset) {
+          cleanupUploadedFile();
+          return res.status(400).json({ error: `Referenced assetId "${rawAssetId}" does not exist.` });
+        }
+
+        const hasExplicitLon = body.lon !== undefined && String(body.lon).trim() !== '';
+        const hasExplicitLat = body.lat !== undefined && String(body.lat).trim() !== '';
+        const lon = hasExplicitLon
+          ? Number(body.lon)
+          : linkedAsset
+          ? linkedAsset.lon
+          : 25.9167;
+        const lat = hasExplicitLat
+          ? Number(body.lat)
+          : linkedAsset
+          ? linkedAsset.lat
+          : -24.7167;
+
+        if (!Number.isFinite(lon) || lon < -180 || lon > 180 || !Number.isFinite(lat) || lat < -90 || lat > 90) {
+          cleanupUploadedFile();
+          return res.status(400).json({ error: 'Valid WGS84 longitude [-180, 180] and latitude [-90, 90] are required.' });
+        }
+
+        const parseFiniteOr = (val: unknown, fallback: number, min: number, max: number) => {
+          if (val === undefined || String(val).trim() === '') return fallback;
+          const n = Number(val);
+          if (!Number.isFinite(n)) return NaN;
+          return Math.max(min, Math.min(max, n));
+        };
+
+        const heightOffsetM = parseFiniteOr(body.heightOffsetM, 0, -5000, 20000);
+        const headingDeg = parseFiniteOr(body.headingDeg, 0, -360, 360);
+        const pitchDeg = parseFiniteOr(body.pitchDeg, 0, -360, 360);
+        const rollDeg = parseFiniteOr(body.rollDeg, 0, -360, 360);
+        const scale = parseFiniteOr(body.scale, 1, 0.001, 1000);
+        if (
+          [heightOffsetM, headingDeg, pitchDeg, rollDeg, scale].some((n) => !Number.isFinite(n))
+        ) {
+          cleanupUploadedFile();
+          return res.status(400).json({ error: 'Invalid numeric georeference parameter.' });
+        }
+
+        const requestedClass = typeof body.accuracyClass === 'string' ? body.accuracyClass.trim() : '';
+        // Honesty guardrail: placing at an asset's approximate centroid without explicit coordinates forces 'approximate'
+        let accuracyClass: Model3DAccuracyClass = ALLOWED_ACCURACY_CLASSES.has(
+          requestedClass as Model3DAccuracyClass
+        )
+          ? (requestedClass as Model3DAccuracyClass)
+          : 'approximate';
+        if (linkedAsset && (!hasExplicitLon || !hasExplicitLat) && accuracyClass === 'survey-grade') {
+          accuracyClass = 'approximate';
+        }
+
+        const nameInput = typeof body.name === 'string' ? body.name.trim() : '';
+        const name = nameInput.slice(0, 140) || path.basename(file.originalname, path.extname(file.originalname));
+        const sourceNote = typeof body.sourceNote === 'string' ? body.sourceNote.trim().slice(0, 500) : '';
+        const nowIso = new Date().toISOString();
+        const record: Model3DRecord = {
+          id: `mdl-${crypto.randomUUID().slice(0, 12)}`,
+          name,
+          assetId: linkedAsset ? linkedAsset.id : null,
+          format,
+          filePath: path.basename(file.filename),
+          fileSizeBytes: file.size,
+          lon: Number(lon.toFixed(6)),
+          lat: Number(lat.toFixed(6)),
+          heightOffsetM,
+          headingDeg,
+          pitchDeg,
+          rollDeg,
+          scale,
+          accuracyClass,
+          sourceNote,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+
+        const saved = await db.insertModel3D(record);
+        return res.status(201).json({ model: saved });
+      } catch (err) {
+        cleanupUploadedFile();
+        return res.status(500).json({
+          error: err instanceof Error ? err.message : 'Failed to store 3D model metadata.',
+        });
+      }
+    });
+  });
+
+  app.get('/api/models/:id/file', async (req, res) => {
+    const model = await getDbAdapter().getModel3D(req.params.id);
+    if (!model) {
+      return res.status(404).json({ error: `3D model "${req.params.id}" not found.` });
+    }
+    const safePath = resolveSafeModelPath(model.filePath);
+    if (!safePath || !fs.existsSync(safePath)) {
+      return res.status(404).json({ error: '3D model binary file is missing from storage.' });
+    }
+    const contentType =
+      model.format === 'glb'
+        ? 'model/gltf-binary'
+        : model.format === 'gltf'
+        ? 'model/gltf+json'
+        : 'application/octet-stream';
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    return res.sendFile(safePath);
+  });
+
+  app.patch('/api/models/:id', async (req, res) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const db = getDbAdapter();
+    const existing = await db.getModel3D(req.params.id);
+    if (!existing) {
+      return res.status(404).json({ error: `3D model "${req.params.id}" not found.` });
+    }
+
+    const patch: Parameters<typeof db.updateModel3D>[1] = {};
+    if (typeof body.name === 'string' && body.name.trim()) {
+      patch.name = body.name.trim().slice(0, 140);
+    }
+    if (body.assetId !== undefined) {
+      if (body.assetId === null || body.assetId === '') {
+        patch.assetId = null;
+      } else if (typeof body.assetId === 'string') {
+        const assets = await db.listAssets();
+        const found = assets.find((a) => a.id === body.assetId);
+        if (!found) {
+          return res.status(400).json({ error: `Referenced assetId "${body.assetId}" does not exist.` });
+        }
+        patch.assetId = found.id;
+      }
+    }
+    if (typeof body.lon === 'number' && Number.isFinite(body.lon) && body.lon >= -180 && body.lon <= 180) {
+      patch.lon = Number(body.lon.toFixed(6));
+    }
+    if (typeof body.lat === 'number' && Number.isFinite(body.lat) && body.lat >= -90 && body.lat <= 90) {
+      patch.lat = Number(body.lat.toFixed(6));
+    }
+    if (typeof body.heightOffsetM === 'number' && Number.isFinite(body.heightOffsetM)) {
+      patch.heightOffsetM = Math.max(-5000, Math.min(20000, body.heightOffsetM));
+    }
+    if (typeof body.headingDeg === 'number' && Number.isFinite(body.headingDeg)) {
+      patch.headingDeg = Math.max(-360, Math.min(360, body.headingDeg));
+    }
+    if (typeof body.pitchDeg === 'number' && Number.isFinite(body.pitchDeg)) {
+      patch.pitchDeg = Math.max(-360, Math.min(360, body.pitchDeg));
+    }
+    if (typeof body.rollDeg === 'number' && Number.isFinite(body.rollDeg)) {
+      patch.rollDeg = Math.max(-360, Math.min(360, body.rollDeg));
+    }
+    if (typeof body.scale === 'number' && Number.isFinite(body.scale) && body.scale > 0) {
+      patch.scale = Math.max(0.001, Math.min(1000, body.scale));
+    }
+    if (
+      typeof body.accuracyClass === 'string' &&
+      ALLOWED_ACCURACY_CLASSES.has(body.accuracyClass as Model3DAccuracyClass)
+    ) {
+      patch.accuracyClass = body.accuracyClass as Model3DAccuracyClass;
+    }
+    if (typeof body.sourceNote === 'string') {
+      patch.sourceNote = body.sourceNote.trim().slice(0, 500);
+    }
+
+    const updated = await db.updateModel3D(req.params.id, patch);
+    return res.json({ model: updated });
+  });
+
+  app.delete('/api/models/:id', async (req, res) => {
+    const deleted = await getDbAdapter().deleteModel3D(req.params.id);
+    if (!deleted) {
+      return res.status(404).json({ error: `3D model "${req.params.id}" not found.` });
+    }
+    const safePath = resolveSafeModelPath(deleted.filePath);
+    if (safePath && fs.existsSync(safePath)) {
+      try {
+        fs.unlinkSync(safePath);
+      } catch {
+        // non-fatal unlink error
+      }
+    }
+    return res.json({ ok: true, id: deleted.id });
   });
 
   app.post('/api/ingest', requireIngestKey, async (req, res) => {
@@ -1128,7 +1661,31 @@ async function startServer() {
     setTimeout(() => {
       void getDbAdapter()
         .init()
-        .then(() => {
+        .then(async () => {
+          await computeAssetLinks();
+          void syncOsmAssetFootprints().catch(() => {});
+          const [sources, links] = await Promise.all([
+            getDbAdapter().listDataSources(),
+            getDbAdapter().listAssetLinks(),
+          ]);
+          const missingScenesOnAssets = links.some(
+            (l) => !l.latestS2SceneId || !l.latestWofsSceneId
+          );
+          const needsActivation =
+            missingScenesOnAssets ||
+            sources.some(
+              (s) =>
+                (s.key === 'pc-sentinel2' ||
+                  s.key === 'dea-wofs' ||
+                  s.key === 'nasa-firms' ||
+                  s.key === 'open-meteo-ensemble') &&
+                (s.status !== 'live' ||
+                  !s.lastSyncAt ||
+                  ((s.key === 'pc-sentinel2' || s.key === 'dea-wofs') && s.recordCount === 0))
+            );
+          if (needsActivation) {
+            void activateAllSources().catch(() => {});
+          }
           startIngestScheduler();
         })
         .catch((err) => {

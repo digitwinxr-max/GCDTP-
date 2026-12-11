@@ -12,10 +12,12 @@ import {
 } from 'lucide-react';
 import { AOI_REGISTRY } from '../data/aoiRegistry';
 import type {
+  Model3DRecord,
   OverviewPayload,
   ProviderSummarySnapshot,
   TwinAsset,
 } from '../types/gcdtp';
+import { ModelsWorkspace } from './ModelsWorkspace';
 
 interface DataIntegrationViewProps {
   providers: ProviderSummarySnapshot;
@@ -28,6 +30,13 @@ interface DataIntegrationViewProps {
   ) => Promise<TwinAsset | null>;
   onFocusAssetOnGlobe: (assetId: string) => void;
   onOpenSourcesModal?: () => void;
+  onRefreshOverview?: () => Promise<void> | void;
+  models?: Model3DRecord[];
+  modelsLoading?: boolean;
+  modelsError?: string | null;
+  onRefreshModels?: () => Promise<void> | void;
+  onFlyToModel?: (model: Model3DRecord) => void;
+  onOpenSplat?: (model: Model3DRecord) => void;
 }
 
 export const DataIntegrationView: React.FC<DataIntegrationViewProps> = ({
@@ -38,10 +47,19 @@ export const DataIntegrationView: React.FC<DataIntegrationViewProps> = ({
   onUpdateAssetSensitivity,
   onFocusAssetOnGlobe,
   onOpenSourcesModal,
+  onRefreshOverview,
+  models = [],
+  modelsLoading = false,
+  modelsError = null,
+  onRefreshModels,
+  onFlyToModel,
+  onOpenSplat,
 }) => {
   const [activeSubTab, setActiveSubTab] = useState<
-    'connectors' | 'observations' | 'assets' | 'datasets'
+    'connectors' | 'observations' | 'assets' | 'datasets' | 'models'
   >('connectors');
+  const [activatingAll, setActivatingAll] = useState(false);
+  const [activationNotice, setActivationNotice] = useState<string | null>(null);
   const [selectedObsAssetId, setSelectedObsAssetId] = useState<string>('WAT-002');
   const [editingAssetId, setEditingAssetId] = useState<string | null>(null);
   const [editValues, setEditValues] = useState<{
@@ -58,65 +76,28 @@ export const DataIntegrationView: React.FC<DataIntegrationViewProps> = ({
   } | null>(null);
   const [validatingUpload, setValidatingUpload] = useState(false);
 
+  const handleActivateAllSources = async () => {
+    setActivatingAll(true);
+    setActivationNotice(null);
+    try {
+      const res = await fetch('/api/connectors/activate', { method: 'POST' });
+      const data = (await res.json()) as {
+        results?: Array<{ key: string; ok: boolean; status: string; recordCount: number }>;
+      };
+      await onRefreshOverview?.();
+      const summary = Array.isArray(data.results)
+        ? data.results.map((r) => `${r.key}: ${r.status} (${r.recordCount})`).join(' · ')
+        : 'All connectors probed.';
+      setActivationNotice(summary);
+    } catch (err) {
+      setActivationNotice(err instanceof Error ? err.message : 'Activation request failed.');
+    } finally {
+      setActivatingAll(false);
+    }
+  };
+
   const verifiedAois = AOI_REGISTRY.filter((a) => a.verificationStatus === 'verified');
-
-  const dbConnectors = overview?.connectors ?? [
-    {
-      id: 'open-meteo-forecast',
-      name: 'Open-Meteo Weather Forecast',
-      category: 'Weather & ET₀',
-      status: providers.weatherStatus === 'synced' ? 'live' : 'unavailable',
-      lastSync: providers.weatherUpdatedAt,
-      url: 'https://api.open-meteo.com/v1/forecast',
-      detail: '14-day observed history + 8-day forecast across 10 assets.',
-    },
-    {
-      id: 'open-meteo-flood',
-      name: 'Open-Meteo GloFAS Flood API',
-      category: 'River Discharge',
-      status: 'unavailable',
-      lastSync: null,
-      url: 'https://flood-api.open-meteo.com/v1/flood',
-      detail: 'Daily modelled river discharge (m³/s).',
-    },
-    {
-      id: 'pc-sentinel2',
-      name: 'Planetary Computer Sentinel-2 L2A',
-      category: 'Earth Observation',
-      status: 'planned',
-      lastSync: null,
-      url: 'https://planetarycomputer.microsoft.com/api/stac/v1/search',
-      detail: 'On-demand AOI optical & NDVI map layer; planned for automated ingestion.',
-    },
-    {
-      id: 'dea-wofs',
-      name: 'Digital Earth Africa WOfS',
-      category: 'Surface Water',
-      status: 'planned',
-      lastSync: null,
-      url: 'https://explorer.digitalearth.africa/stac/search',
-      detail: 'On-demand Gaborone Dam & Notwane water tiles; planned for automated ingestion.',
-    },
-    {
-      id: 'nasa-firms',
-      name: 'NASA FIRMS Active Fire',
-      category: 'Thermal / Wildfire',
-      status: 'planned',
-      lastSync: null,
-      url: 'https://firms.modaps.eosdis.nasa.gov/api/',
-      detail: 'Planned thermal anomaly hotspot connector.',
-    },
-    {
-      id: 'dem-elevation',
-      name: 'Copernicus / SRTM DEM',
-      category: 'Terrain / Elevation',
-      status: 'planned',
-      lastSync: null,
-      url: 'https://portal.opentopography.org/',
-      detail: 'Not connected; 3D viewer operates on WGS84 Ellipsoid (No DEM).',
-    },
-  ];
-
+  const dbConnectors = overview?.connectors ?? [];
   const assets = overview?.assets ?? [];
   const selectedObsList = overview?.observationsByAsset?.[selectedObsAssetId] ?? [];
   const selectedScoresMap = new Map(
@@ -127,8 +108,12 @@ export const DataIntegrationView: React.FC<DataIntegrationViewProps> = ({
     switch (status) {
       case 'live':
         return 'bg-emerald-950/60 border-emerald-500/40 text-emerald-300';
+      case 'on-demand':
+      case 'cached':
+        return 'bg-sky-950/60 border-sky-500/40 text-sky-300';
       case 'mixed':
       case 'synthetic':
+      case 'stale':
         return 'bg-amber-950/60 border-amber-500/40 text-amber-300';
       case 'planned':
         return 'bg-slate-900 border-slate-700 text-slate-300';
@@ -232,6 +217,7 @@ export const DataIntegrationView: React.FC<DataIntegrationViewProps> = ({
                 { id: 'observations', label: 'Observations' },
                 { id: 'assets', label: 'Asset registry' },
                 { id: 'datasets', label: 'CSV & GeoJSON' },
+                { id: 'models', label: `3D Models (${models.length})` },
               ] as const
             ).map((tab) => (
               <button
@@ -251,63 +237,162 @@ export const DataIntegrationView: React.FC<DataIntegrationViewProps> = ({
         </div>
 
         {activeSubTab === 'connectors' && (
-          <div className="bg-[#040e1a] border border-slate-800 rounded-xl overflow-hidden">
-            <div className="px-4 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h2 className="text-sm font-display font-semibold text-white">
-                  Data connectors &amp; pipeline sync
-                </h2>
-                <p className="text-xs text-slate-400">
-                  Mode: <span className="text-slate-200 font-medium">{overview?.syncMode ?? 'loading'}</span>
-                  {overview?.lastIngest?.error ? ` · ${overview.lastIngest.error}` : ''}
-                </p>
+          <div className="space-y-5">
+            <div className="bg-[#040e1a] border border-slate-800 rounded-xl overflow-hidden">
+              <div className="px-4 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-display font-semibold text-white">
+                    Data connectors &amp; pipeline sync ({dbConnectors.length} registered)
+                  </h2>
+                  <p className="text-xs text-slate-400">
+                    Sync mode: <span className="text-slate-200 font-medium">{overview?.syncMode ?? providers.weatherStatus}</span>
+                    {overview?.lastIngest?.error ? ` · ${overview.lastIngest.error}` : ''}
+                    {activationNotice ? ` · ${activationNotice}` : ''}
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleActivateAllSources()}
+                    disabled={activatingAll || syncing}
+                    className="px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 hover:border-[#1B7F79] disabled:opacity-50 text-xs font-medium text-teal-200 flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${activatingAll ? 'animate-spin' : ''}`} />
+                    <span>{activatingAll ? 'Activating...' : 'Activate all sources'}</span>
+                  </button>
+                  {onSyncNow && (
+                    <button
+                      type="button"
+                      onClick={onSyncNow}
+                      disabled={syncing || activatingAll}
+                      className="px-3 py-1.5 rounded-lg bg-[#1B7F79] hover:bg-[#1B7F79]/85 disabled:opacity-50 text-xs font-medium text-white flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
+                      <span>{syncing ? 'Syncing...' : 'Sync now'}</span>
+                    </button>
+                  )}
+                </div>
               </div>
-              {onSyncNow && (
-                <button
-                  type="button"
-                  onClick={onSyncNow}
-                  disabled={syncing}
-                  className="px-3 py-1.5 rounded-lg bg-[#1B7F79] hover:bg-[#1B7F79]/85 disabled:opacity-50 text-xs font-medium text-white flex items-center gap-1.5 cursor-pointer"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
-                  <span>{syncing ? 'Syncing...' : 'Sync now'}</span>
-                </button>
-              )}
-            </div>
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse text-xs">
-                <thead className="bg-slate-900/80 border-b border-slate-800 text-slate-300">
-                  <tr>
-                    <th className="py-2.5 px-4 font-medium">Connector</th>
-                    <th className="py-2.5 px-4 font-medium">Category</th>
-                    <th className="py-2.5 px-4 font-medium">Status</th>
-                    <th className="py-2.5 px-4 font-medium">Last sync</th>
-                    <th className="py-2.5 px-4 font-medium">Notes</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-800/70">
-                  {dbConnectors.map((c) => (
-                    <tr key={c.id} className="hover:bg-slate-900/40">
-                      <td className="py-3 px-4 font-medium text-white">{c.name}</td>
-                      <td className="py-3 px-4 text-slate-300">{c.category}</td>
-                      <td className="py-3 px-4">
-                        <span
-                          className={`px-2 py-0.5 rounded border text-xs capitalize ${getStatusBadgeStyle(
-                            c.status
-                          )}`}
-                        >
-                          {c.status}
-                        </span>
-                      </td>
-                      <td className="py-3 px-4 font-mono text-slate-300 tabular-nums">
-                        {c.lastSync ? c.lastSync.slice(0, 19).replace('T', ' ') : '—'}
-                      </td>
-                      <td className="py-3 px-4 text-slate-300">{c.detail}</td>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead className="bg-slate-900/80 border-b border-slate-800 text-slate-300">
+                    <tr>
+                      <th className="py-2.5 px-4 font-medium">Connector</th>
+                      <th className="py-2.5 px-4 font-medium">Mode</th>
+                      <th className="py-2.5 px-4 font-medium">Status</th>
+                      <th className="py-2.5 px-4 font-medium">Records</th>
+                      <th className="py-2.5 px-4 font-medium">Latency</th>
+                      <th className="py-2.5 px-4 font-medium">Last sync</th>
+                      <th className="py-2.5 px-4 font-medium">Notes &amp; Licence</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/70">
+                    {dbConnectors.length === 0 ? (
+                      <tr>
+                        <td colSpan={7} className="py-6 px-4 text-center text-slate-400">
+                          Loading registered data sources from SQLite...
+                        </td>
+                      </tr>
+                    ) : (
+                      dbConnectors.map((c) => (
+                        <tr key={c.id} className="hover:bg-slate-900/40">
+                          <td className="py-3 px-4">
+                            <div className="font-medium text-white">{c.name}</div>
+                            <div className="text-xs text-slate-400">{c.category}</div>
+                          </td>
+                          <td className="py-3 px-4 font-mono text-slate-300">{c.mode ?? 'scheduled'}</td>
+                          <td className="py-3 px-4">
+                            <span
+                              className={`px-2 py-0.5 rounded border text-xs capitalize ${getStatusBadgeStyle(
+                                c.status
+                              )}`}
+                            >
+                              {c.status}
+                            </span>
+                          </td>
+                          <td className="py-3 px-4 font-mono text-slate-200 tabular-nums">
+                            {typeof c.recordCount === 'number' ? c.recordCount.toLocaleString() : '0'}
+                          </td>
+                          <td className="py-3 px-4 font-mono text-slate-300 tabular-nums">
+                            {typeof c.latencyMs === 'number' ? `${c.latencyMs} ms` : '—'}
+                          </td>
+                          <td className="py-3 px-4 font-mono text-slate-300 tabular-nums">
+                            {c.lastSync ? c.lastSync.slice(0, 19).replace('T', ' ') : '—'}
+                          </td>
+                          <td className="py-3 px-4 text-slate-300 max-w-xs">
+                            <div>{c.detail}</div>
+                            {c.licence && <div className="text-xs text-[#D9A441] mt-0.5">{c.licence}</div>}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
             </div>
+
+            {assets.length > 0 && dbConnectors.length > 0 && (
+              <div className="bg-[#040e1a] border border-slate-800 rounded-xl overflow-hidden">
+                <div className="px-4 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-sm font-display font-semibold text-white">
+                      Asset × Source coverage matrix
+                    </h2>
+                    <p className="text-xs text-slate-400">
+                      ✓ live/cached feed · ○ configured on-demand or unavailable · — not applicable to asset
+                    </p>
+                  </div>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead className="bg-slate-900/80 border-b border-slate-800 text-slate-300">
+                      <tr>
+                        <th className="py-2 px-3 font-medium sticky left-0 bg-slate-900/95">Asset</th>
+                        {dbConnectors.map((c) => (
+                          <th key={c.id} className="py-2 px-2.5 font-medium text-center whitespace-nowrap" title={c.name}>
+                            {c.id.replace('open-meteo-', 'om-')}
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800/70">
+                      {assets.map((asset) => (
+                        <tr key={asset.id} className="hover:bg-slate-900/40">
+                          <td className="py-2 px-3 font-mono text-teal-300 whitespace-nowrap sticky left-0 bg-[#040e1a]">
+                            <button
+                              type="button"
+                              onClick={() => onFocusAssetOnGlobe(asset.id)}
+                              className="hover:underline cursor-pointer text-left"
+                            >
+                              {asset.id}
+                            </button>
+                          </td>
+                          {dbConnectors.map((c) => {
+                            const feeds = c.feedsAssets?.includes(asset.id) ?? false;
+                            const isLive = c.status === 'live' || c.status === 'cached';
+                            const symbol = !feeds ? '—' : isLive ? '✓' : '○';
+                            const color = !feeds
+                              ? 'text-slate-600'
+                              : isLive
+                              ? 'text-emerald-300 font-semibold'
+                              : 'text-amber-300';
+                            return (
+                              <td
+                                key={`${asset.id}-${c.id}`}
+                                className={`py-2 px-2.5 text-center font-mono ${color}`}
+                                title={`${asset.name} ← ${c.name} (${c.status})`}
+                              >
+                                {symbol}
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
           </div>
         )}
 
@@ -669,6 +754,18 @@ export const DataIntegrationView: React.FC<DataIntegrationViewProps> = ({
               ))}
             </div>
           </div>
+        )}
+
+        {activeSubTab === 'models' && (
+          <ModelsWorkspace
+            models={models}
+            assets={assets}
+            loading={modelsLoading}
+            error={modelsError}
+            onRefreshModels={onRefreshModels ?? (() => {})}
+            onFlyToModel={(model) => onFlyToModel?.(model)}
+            onOpenSplat={(model) => onOpenSplat?.(model)}
+          />
         )}
       </div>
     </div>

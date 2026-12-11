@@ -175,3 +175,238 @@ test('Phase 10 geo files (<1MB), H3 res<=5 (>=300 hexes), <=100 batching, and po
   }
 });
 
+test('Sprint 5: data_sources registry and spatial asset_links computation with hard AOI and OSM links', async () => {
+  const tmpDb = path.join(os.tmpdir(), `gcdtp-sprint5-test-${Date.now()}.db`);
+  process.env.GCDTP_DB_PATH = tmpDb;
+
+  const dbMod = await import('../server/db');
+  const lineageMod = await import('../server/lineage');
+
+  await dbMod.getDbAdapter().init();
+  const sources = await dbMod.getDbAdapter().listDataSources();
+  assert.ok(sources.length >= 12, `Expected >=12 seeded data_sources, got ${sources.length}`);
+
+  await dbMod.getDbAdapter().upsertAssetFootprint({
+    assetId: 'ENG-001',
+    source: 'osm',
+    osmId: 'way/262751381',
+    geometry: {
+      type: 'Polygon',
+      coordinates: [[[27.04, -22.52], [27.05, -22.52], [27.05, -22.51], [27.04, -22.52]]],
+    },
+    fetchedAt: new Date().toISOString(),
+  });
+
+  const links = await lineageMod.computeAssetLinks();
+  assert.equal(links.length, 10);
+
+  const wat2 = links.find((l) => l.assetId === 'WAT-002');
+  const wat4 = links.find((l) => l.assetId === 'WAT-004');
+  const urb3 = links.find((l) => l.assetId === 'URB-003');
+  const eng1 = links.find((l) => l.assetId === 'ENG-001');
+  const eco8 = links.find((l) => l.assetId === 'ECO-008');
+
+  assert.equal(wat2?.aoiId, 'dea-wb-ked7m5wwuf');
+  assert.equal(wat2?.aoiStatus, 'verified');
+  assert.equal(wat4?.aoiId, 'hydrosheds-notwane-catchment');
+  assert.equal(wat4?.aoiStatus, 'verified');
+  assert.equal(urb3?.aoiId, 'bwa-adm2-gaborone');
+  assert.equal(urb3?.aoiStatus, 'verified');
+  assert.equal(eng1?.aoiStatus, 'osm-unofficial');
+  assert.equal(eng1?.aoiId, 'way/262751381');
+  assert.equal(eco8?.aoiStatus, 'pending');
+  assert.ok(wat2?.h3Res4 && wat2?.catchmentId && wat2?.adm1Id);
+
+  try {
+    fs.unlinkSync(tmpDb);
+  } catch {
+    // ignore
+  }
+});
+
+test('Phase A: zero planned data_sources, eo_scenes & fire_hotspots persistence, and meta.sourceStates', async () => {
+  const tmpDb = path.join(os.tmpdir(), `gcdtp-phasea-test-${Date.now()}.db`);
+  process.env.GCDTP_DB_PATH = tmpDb;
+
+  const dbMod = await import('../server/db');
+  const adapter = dbMod.getDbAdapter();
+  await adapter.init();
+
+  const rawDb = dbMod.getDb();
+  // Simulate a legacy row stuck in 'planned' status before re-seeding
+  rawDb.prepare("UPDATE data_sources SET status = 'planned' WHERE key = 'pc-sentinel2'").run();
+  await adapter.close();
+  await adapter.init();
+
+  const sources = await adapter.listDataSources();
+  assert.ok(sources.length >= 13, `Expected >=13 data_sources, got ${sources.length}`);
+  assert.ok(
+    sources.every((s) => s.status !== 'planned' && s.mode !== 'planned'),
+    'No data source may remain in planned status or mode'
+  );
+  assert.ok(sources.some((s) => s.key === 'models-3d'), 'Expected models-3d data source');
+
+  await adapter.upsertEoScenes([
+    {
+      id: 'S2A_MSIL2A_TEST_SCENE',
+      aoiId: 'bwa-adm2-gaborone',
+      provider: 'pc-sentinel2',
+      datetime: '2026-12-08T08:15:00Z',
+      cloudCover: 4.2,
+      bbox: [25.7, -25.1, 26.2, -24.5],
+      fetchedAt: '2026-12-10T10:00:00Z',
+    },
+  ]);
+  const scenes = await adapter.listEoScenes('bwa-adm2-gaborone');
+  assert.equal(scenes.length, 1);
+  assert.equal(scenes[0].id, 'S2A_MSIL2A_TEST_SCENE');
+
+  await adapter.replaceFireHotspots([
+    {
+      id: 'eonet-test-1',
+      provider: 'nasa-eonet',
+      title: 'Test Botswana Bushfire',
+      lat: -20.1,
+      lon: 24.5,
+      detectedAt: '2026-12-10T09:00:00Z',
+      confidence: 'eonet-open-event',
+      frp: null,
+      fetchedAt: '2026-12-10T10:00:00Z',
+    },
+  ]);
+  const fires = await adapter.listFireHotspots();
+  assert.equal(fires.length, 1);
+
+  const overview = await adapter.getOverviewPayload();
+  assert.equal(overview.fireHotspots?.length, 1);
+  assert.ok(overview.meta?.sourceStates['pc-sentinel2']);
+  assert.equal(
+    Object.values(overview.meta?.sourceStates || {}).filter((st) => st === 'planned').length,
+    0
+  );
+
+  // Zero-fire live state test
+  await adapter.replaceFireHotspots([]);
+  assert.equal((await adapter.listFireHotspots()).length, 0);
+
+  await adapter.close();
+  try {
+    fs.unlinkSync(tmpDb);
+  } catch {
+    // ignore
+  }
+});
+
+test('Phase B: models_3d CRUD and models-3d data_sources recordCount sync', async () => {
+  const tmpDb = path.join(os.tmpdir(), `gcdtp-phaseb-test-${Date.now()}.db`);
+  process.env.GCDTP_DB_PATH = tmpDb;
+
+  const dbMod = await import('../server/db');
+  const adapter = dbMod.getDbAdapter();
+  await adapter.init();
+
+  const nowIso = new Date().toISOString();
+  const inserted = await adapter.insertModel3D({
+    id: 'mdl-test-001',
+    name: 'Gaborone Spillway Mesh',
+    assetId: 'WAT-002',
+    format: 'glb',
+    filePath: 'mdl-test-001-spillway.glb',
+    fileSizeBytes: 12345,
+    lon: 25.9167,
+    lat: -24.7167,
+    heightOffsetM: 12.5,
+    headingDeg: 45,
+    pitchDeg: 0,
+    rollDeg: 0,
+    scale: 1.5,
+    accuracyClass: 'approximate',
+    sourceNote: 'UAV photogrammetry test sample',
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  });
+  assert.equal(inserted.id, 'mdl-test-001');
+
+  const list = await adapter.listModels3D();
+  assert.equal(list.length, 1);
+  assert.equal(list[0].headingDeg, 45);
+
+  const srcAfterInsert = (await adapter.listDataSources()).find((s) => s.key === 'models-3d');
+  assert.equal(srcAfterInsert?.recordCount, 1);
+
+  const updated = await adapter.updateModel3D('mdl-test-001', {
+    headingDeg: 110,
+    scale: 2.2,
+    accuracyClass: 'survey-grade',
+  });
+  assert.equal(updated?.headingDeg, 110);
+  assert.equal(updated?.scale, 2.2);
+  assert.equal(updated?.accuracyClass, 'survey-grade');
+
+  const deleted = await adapter.deleteModel3D('mdl-test-001');
+  assert.equal(deleted?.id, 'mdl-test-001');
+  assert.equal((await adapter.listModels3D()).length, 0);
+
+  const srcAfterDelete = (await adapter.listDataSources()).find((s) => s.key === 'models-3d');
+  assert.equal(srcAfterDelete?.recordCount, 0);
+
+  await adapter.close();
+  try {
+    fs.unlinkSync(tmpDb);
+  } catch {
+    // ignore
+  }
+});
+
+test('Open-Meteo unavailable feed recovery & EO source full-asset coverage', async () => {
+  const tmpDb = path.join(os.tmpdir(), `gcdtp-om-eo-test-${Date.now()}.db`);
+  process.env.GCDTP_DB_PATH = tmpDb;
+
+  const dbMod = await import('../server/db');
+  const ingestMod = await import('../server/ingest');
+  const adapter = dbMod.getDbAdapter();
+  await adapter.init();
+
+  const sources = await adapter.listDataSources();
+  const s2 = sources.find((s) => s.key === 'pc-sentinel2');
+  const wofs = sources.find((s) => s.key === 'dea-wofs');
+  assert.equal(s2?.feedsAssets.length, 10, 'pc-sentinel2 should cover all 10 assets');
+  assert.equal(wofs?.feedsAssets.length, 10, 'dea-wofs should cover all 10 assets');
+
+  // Even if a recent ingest run marked polygon-risk live, unavailable Open-Meteo Flood must trigger auto-ingest
+  const nowIso = new Date().toISOString();
+  await adapter.insertIngestRun(
+    'partial',
+    { 'open-meteo-forecast': 'live', 'polygon-risk': 'live', 'open-meteo-flood': 'unavailable' },
+    220,
+    null,
+    nowIso,
+    nowIso
+  );
+  await adapter.updateDataSourceState('open-meteo-forecast', { status: 'live', recordCount: 220 });
+  await adapter.updateDataSourceState('open-meteo-era5', { status: 'live', recordCount: 3660 });
+  await adapter.updateDataSourceState('polygon-risk', { status: 'live', recordCount: 10604 });
+  await adapter.updateDataSourceState('open-meteo-flood', { status: 'unavailable', recordCount: 0 });
+
+  assert.equal(
+    await ingestMod.shouldAutoIngest(),
+    true,
+    'shouldAutoIngest must return true when open-meteo-flood is unavailable'
+  );
+
+  await adapter.updateDataSourceState('open-meteo-flood', { status: 'live', recordCount: 220 });
+  assert.equal(
+    await ingestMod.shouldAutoIngest(),
+    false,
+    'shouldAutoIngest should return false once all required Open-Meteo feeds are live and fresh'
+  );
+
+  await adapter.close();
+  try {
+    fs.unlinkSync(tmpDb);
+  } catch {
+    // ignore
+  }
+});
+
+

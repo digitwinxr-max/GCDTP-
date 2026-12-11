@@ -4,10 +4,10 @@ Operational climate-resilience digital twin monitoring 10 Botswana / SADC infras
 
 ## Workspace Tabs
 
-1. **Command Centre**: 3D Cesium globe (`WGS84 Ellipsoid — No DEM`) with live risk-colored asset markers, unified Layers drawer + 1:1 synchronized Legend (`Planetary Computer Sentinel-2 L2A`, `Digital Earth Africa WOfS`, `CHC CHIRPS v3 Rainfall`, `DB Weather Stations`, `OpenStreetMap Context`), right Telemetry panel (`14-day observed + 7-day forecast` Recharts hydro-climate chart), and single AI Advisor drawer briefing on the active portfolio, selected asset, or clicked polygon/H3 cell.
+1. **Command Centre**: 3D Cesium globe (`WGS84 Ellipsoid — No DEM` or Cesium World Terrain when `VITE_CESIUM_ION_TOKEN` is set) with live risk-colored asset markers, NASA active fire pins, georeferenced GLB/glTF 3D meshes and clickable Gaussian splat billboards, left **3D Models** workspace drawer + Layers drawer + 1:1 synchronized Legend (`Planetary Computer Sentinel-2 L2A`, `Digital Earth Africa WOfS`, `CHC CHIRPS v3 Rainfall`, `DB Weather Stations`, `OpenStreetMap Context`), right Telemetry panel (`14-day observed + 7-day forecast` Recharts hydro-climate chart), and single AI Advisor drawer.
 2. **Simulation Lab**: Parameterized stress-testing (`Rainfall mm/day`, `Temp delta °C`, `Duration`, `Horizon`) persisted in SQLite (`POST /api/simulate`), timeline scrubber, ranked asset stress list, and active simulation day overlay on the 3D globe.
-3. **Data Integration**: Connector status board, per-asset 22-day `Observed` vs `Forecast` tabular inspector, editable SQLite asset sensitivity multipliers (`PATCH /api/assets/:id`), portfolio/asset CSV & JSON exports (`/api/export`), and server-side CSV / GeoJSON schema validator (`POST /api/datasets/validate`).
-4. **Platform Audit**: Live diagnostics (`GET /api/audit`) checking SQLite persistence, ingest freshness, unified alert integrity, layer/legend parity, terrain model honesty, and on-demand upstream endpoint probes.
+3. **Data Integration**: Connector status board with `"Activate all sources"` (`POST /api/connectors/activate`), per-asset 22-day `Observed` vs `Forecast` tabular inspector, editable SQLite asset sensitivity multipliers (`PATCH /api/assets/:id`), portfolio/asset CSV & JSON exports (`/api/export`), server-side CSV / GeoJSON schema validator (`POST /api/datasets/validate`), and **3D Models** workspace (`GET/POST /api/models`, `PATCH/DELETE /api/models/:id`, `GET /api/models/:id/file`).
+4. **Platform Audit**: Live diagnostics (`GET /api/audit`) checking SQLite/Postgres persistence, ingest freshness, zero planned sources, `eo_scenes` & `fire_hotspots` feeds, `models_3d` storage writability, unified alert integrity, layer/legend parity, terrain honesty, and upstream Open-Meteo Ensemble probes.
 
 ## Architecture & Persistence
 
@@ -40,6 +40,7 @@ Per-asset and per-polygon daily scoring shares a unified formulation:
 | `OPERATOR_EMAILS` | Optional | — | Comma-separated email allowlist granted `operator` role |
 | `GEMINI_API_KEY` | Optional | — | Server-side key for `/api/briefing`; falls back deterministically to DB rules if omitted |
 | `GEMINI_MODEL` | No | `gemini-4-hydrogen` | Gemini text model alias |
+| `FIRMS_MAP_KEY` | Optional | — | NASA FIRMS VIIRS active fire API key (falls back to public NASA EONET wildfires feed) |
 | `GOOGLE_FLOOD_API_KEY` | Optional | — | Optional Google Flood Forecasting API key; displays unavailable notice when unconfigured |
 | `VITE_CESIUM_ION_TOKEN` | Optional | — | Optional Cesium Ion token for World Terrain DEM (`WGS84 Ellipsoid` if unset) |
 
@@ -93,10 +94,15 @@ gcloud scheduler jobs create http gcdtp-ingest-3h \
   --headers="x-ingest-key=$INGEST_KEY"
 ```
 
+## 3D Model Workspace
+
+- **Supported Formats (max 250 MB)**: `.glb`, `.gltf` (placed directly on the Cesium globe via `Transforms.headingPitchRollToFixedFrame` + scale) and Gaussian splats `.ply`, `.splat`, `.ksplat`, `.spz` (clickable globe billboards opening a lazy-loaded Three.js WebGL splat viewer).
+- **Storage & Persistence**: Uploaded binaries are stored locally under `./data/uploads/models/` (ignored in git) with metadata and WGS84 ENU transforms persisted in `models_3d`.
+- **Accuracy Guardrail**: Placing a model on a seeded asset centroid automatically sets `accuracyClass = 'approximate'`; `survey-grade` requires explicit surveyed coordinates.
+
 ## Known Limitations
 
-- **No DEM / Terrain Elevation**: The 3D Cesium globe renders on the `WGS84 Ellipsoid (No DEM)`; flood depth modeling and terrain slope routing require integrating Copernicus or SRTM DEM tiles.
+- **No DEM / Terrain Elevation (unless `VITE_CESIUM_ION_TOKEN` is set)**: Without a Cesium Ion token, the 3D Cesium globe renders on the `WGS84 Ellipsoid (No DEM)`.
 - **Approximate Coordinates & Placeholder Sensitivities**: Seeded infrastructure coordinates (`coordApprox = true`) and engineering sensitivity multipliers (`sensitivityIsPlaceholder = true`) are baseline placeholders editable in `Data Integration -> Asset registry` until calibrated against site surveys.
-- **Planned / On-Demand Connectors**: `NASA FIRMS` and `DEM` connectors remain planned; `Planetary Computer Sentinel-2 L2A`, `Digital Earth Africa WOfS`, and `CHIRPS v3` fetch on-demand when activated in the Command Centre `Layers` drawer rather than running in the 3-hour telemetry cron.
-- **Google Flood Forecasting**: Disabled unless an approved server-side `GOOGLE_FLOOD_API_KEY` is provided.
+- **On-Demand / Optional Key Connectors**: `Planetary Computer Sentinel-2 L2A`, `Digital Earth Africa WOfS`, and `NASA FIRMS/EONET` activate cleanly on startup and via `POST /api/connectors/activate`; `Google Flood Forecasting` remains disabled unless `GOOGLE_FLOOD_API_KEY` is configured, and NASA FIRMS uses `FIRMS_MAP_KEY` when set or public NASA EONET wildfire events otherwise.
 

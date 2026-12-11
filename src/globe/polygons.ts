@@ -578,6 +578,7 @@ export function buildRenderedLayersList(params: {
   adm1Source?: string | null;
   showRivers: boolean;
   showFootprints: boolean;
+  footprintCount?: number;
   showRealS2: boolean;
   s2SceneReady: boolean;
   s2Mode: 'visual' | 'ndvi';
@@ -665,8 +666,11 @@ export function buildRenderedLayersList(params: {
       id: 'asset-footprints',
       kind: 'asset-footprints',
       name: 'Asset Footprints',
-      category: 'OSM Polygons',
-      statusLabel: '5 footprints',
+      category: 'OSM Polygons (DB)',
+      statusLabel:
+        typeof params.footprintCount === 'number' && params.footprintCount > 0
+          ? `${params.footprintCount} footprints`
+          : 'DB footprints',
     });
   }
   if (params.showRealS2 && params.s2SceneReady) {
@@ -751,6 +755,7 @@ export function buildGlobeRenderedLayers(args: {
   adm1Source?: string | null;
   showRivers: boolean;
   showFootprints: boolean;
+  footprintCount?: number;
   s2: { showRealS2: boolean; s2Scene: any; selectedAoi: any; s2Mode: 'visual' | 'ndvi' };
   hydro: {
     showWofsObservedWater: boolean;
@@ -780,6 +785,7 @@ export function buildGlobeRenderedLayers(args: {
     adm1Source: args.adm1Source,
     showRivers: args.showRivers,
     showFootprints: args.showFootprints,
+    footprintCount: args.footprintCount,
     showRealS2: s2.showRealS2,
     s2SceneReady: Boolean(s2.s2Scene && s2.selectedAoi?.geometry),
     s2Mode: s2.s2Mode,

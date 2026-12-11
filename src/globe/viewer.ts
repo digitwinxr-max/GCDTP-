@@ -288,6 +288,7 @@ export function attachViewerInteractionHandlers(params: {
   viewer: any;
   onPickStringId: (pickedId: string) => void;
   onPickAssetData: (assetData: any) => void;
+  onPickSplatModelId?: (modelId: string) => void;
   onHoverAsset: (assetData: any, pos: { x: number; y: number } | null) => void;
   onCursorCoords: (coords: { lat: number; lon: number }) => void;
   onCameraAltitudeKm: (km: number) => void;
@@ -297,6 +298,7 @@ export function attachViewerInteractionHandlers(params: {
     viewer,
     onPickStringId,
     onPickAssetData,
+    onPickSplatModelId,
     onHoverAsset,
     onCursorCoords,
     onCameraAltitudeKm,
@@ -311,6 +313,11 @@ export function attachViewerInteractionHandlers(params: {
     if (Cesium.defined(picked) && picked.id) {
       if (typeof picked.id === 'string') {
         onPickStringId(picked.id);
+        return;
+      }
+      const splatModelId = picked.id.properties?.splatModelId?.getValue?.();
+      if (typeof splatModelId === 'string' && splatModelId) {
+        onPickSplatModelId?.(splatModelId);
         return;
       }
       const assetData = picked.id.properties?.assetData?.getValue?.();

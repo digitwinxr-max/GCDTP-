@@ -20,6 +20,12 @@ import {
 } from '../globe/viewer';
 import { declutterAssetLabels, syncAssetEntities } from '../globe/assets';
 import {
+  clearMountedModels,
+  createMountedModelsRegistry,
+  flyCameraToModel,
+  syncModelsOnGlobe,
+} from '../globe/models3d';
+import {
   buildGlobeRenderedLayers,
   buildInspectedPolygonFromPick,
   computeViewReadouts,
@@ -39,6 +45,7 @@ import type {
   AssetRecord,
   DemoModeId,
   InspectedPolygonInfo,
+  Model3DRecord,
   OverviewPayload,
   ProviderSummarySnapshot,
   RenderedLayerItem,
@@ -67,6 +74,7 @@ interface CesiumGlobeProps {
   onCloseLeftDrawer: () => void;
   rightDrawerOpen: boolean;
   onOpenRightDrawer: () => void;
+  modelsDrawerContent?: React.ReactNode;
   advisorDrawerContent?: React.ReactNode;
   rightDrawerContent?: React.ReactNode;
   onProviderSnapshot?: (snapshot: ProviderSummarySnapshot, refreshWeather: () => void) => void;
@@ -99,6 +107,14 @@ interface CesiumGlobeProps {
   onSelectStoryStop: (idx: number) => void;
   onStepStoryTour: (delta: number) => void;
   externalFlyRequest?: { target: string; nonce: number } | null;
+  models?: Model3DRecord[];
+  onOpenSplat?: (model: Model3DRecord) => void;
+  flyToModelRequest?: {
+    lon: number;
+    lat: number;
+    heightOffsetM: number;
+    nonce: number;
+  } | null;
 }
 
 export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
@@ -106,12 +122,13 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
     assets, overview = null, activeLayers, onToggleLayer, selectedAsset, onSelectAsset,
     inspectedPolygon: inspectedPolygonProp, onInspectedPolygonChange, activeLeftDrawer,
     onSelectLeftDrawer, onCloseLeftDrawer, rightDrawerOpen, onOpenRightDrawer,
-    advisorDrawerContent, rightDrawerContent, onProviderSnapshot, onRenderedLayersChange,
+    modelsDrawerContent, advisorDrawerContent, rightDrawerContent, onProviderSnapshot, onRenderedLayersChange,
     simulationOverlay, activeSimRun = null, simDayIndex = 0, onChangeSimDayIndex,
     onClearSimulationOverlay, timelineMode, onChangeTimelineMode, demoMode, onChangeDemoMode,
     selectedDate, onChangeSelectedDate, onRunDemoPreset, extrudePolygons,
     onToggleExtrudePolygons, splitCompare, onToggleSplitCompare, storyStops, storyTourActive,
     storyStopIdx, onSelectStoryStop, onStepStoryTour, externalFlyRequest,
+    models = [], onOpenSplat, flyToModelRequest,
   } = props;
 
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -123,6 +140,7 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
   const wofsLayerRef = useRef<any>(null);
   const chirpsLayerRef = useRef<any>(null);
   const polygonRefs = usePolygonPrimitiveRefs();
+  const modelsRegistryRef = useRef(createMountedModelsRegistry());
 
   const hasIonToken = useMemo(() => hasCesiumIonToken(), []);
   const [viewerReady, setViewerReady] = useState(false);
@@ -154,6 +172,10 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
   onSelectAssetRef.current = onSelectAsset;
   const polyRefsRef = useRef(polygonRefs);
   polyRefsRef.current = polygonRefs;
+  const modelsRef = useRef(models);
+  modelsRef.current = models;
+  const onOpenSplatRef = useRef(onOpenSplat);
+  onOpenSplatRef.current = onOpenSplat;
 
   const showH3 = activeLayers.includes('h3-drought') || activeLayers.includes('h3-heat-anomaly');
   const showCatchments = activeLayers.includes('catchments-flood');
@@ -243,6 +265,10 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
         onSelectAssetRef.current(assetData);
         updateInspectedRef.current(null);
       },
+      onPickSplatModelId: (modelId) => {
+        const match = modelsRef.current.find((m) => m.id === modelId);
+        if (match) onOpenSplatRef.current?.(match);
+      },
       onHoverAsset: (assetData, pos) => {
         setHoveredAsset(assetData);
         if (pos) setHoverPos(pos);
@@ -252,7 +278,9 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
       onDeclutter: () => runDeclutterRef.current(),
     });
 
+    const modelsReg = modelsRegistryRef.current;
     return () => {
+      clearMountedModels(viewer, modelsReg);
       detach();
       if (!viewer.isDestroyed()) viewer.destroy();
     };
@@ -383,9 +411,35 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
       showHistoricalWaterExtent: hydro.showHistoricalWaterExtent,
       showNotwaneRiverAndCatchment: hydro.showNotwaneRiverAndCatchment,
       showWeatherNodes, weatherNodes,
+      fireHotspots: overview?.fireHotspots,
     });
     syncOsmEntities({ viewer: viewerRef.current, showOsmContext: hydro.showOsmContext, osmData: hydro.osmData });
-  }, [viewerReady, s2.showRealS2, s2.selectedAoi, hydro.showHistoricalWaterExtent, hydro.showNotwaneRiverAndCatchment, showWeatherNodes, weatherNodes, hydro.showOsmContext, hydro.osmData]);
+  }, [viewerReady, s2.showRealS2, s2.selectedAoi, hydro.showHistoricalWaterExtent, hydro.showNotwaneRiverAndCatchment, showWeatherNodes, weatherNodes, overview?.fireHotspots, hydro.showOsmContext, hydro.osmData]);
+
+  useEffect(() => {
+    if (!viewerReady) return;
+    let cancelled = false;
+    void syncModelsOnGlobe({
+      viewer: viewerRef.current,
+      registry: modelsRegistryRef.current,
+      models,
+      isCancelled: () => cancelled,
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [viewerReady, models]);
+
+  useEffect(() => {
+    if (!viewerReady || !flyToModelRequest) return;
+    flyCameraToModel(
+      viewerRef.current,
+      flyToModelRequest.lon,
+      flyToModelRequest.lat,
+      flyToModelRequest.heightOffsetM
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [flyToModelRequest?.nonce, viewerReady]);
 
   const { adm1Ranking, catchmentSummary, heatAdvisory } = useMemo(
     () =>
@@ -405,12 +459,15 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
         h3Source: polygonSeries.h3Res4?.source, showCatchments,
         catchmentsSource: polygonSeries.catchments?.source, showAdm1, adm1Metric,
         adm1Source: polygonSeries.adm1?.source, showRivers, showFootprints,
+        footprintCount: polygonRefs.footprints.current?.featuresById.size,
         s2, hydro, showWeatherNodes, weatherNodes,
       }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [
       showH3, h3Metric, activeH3Resolution, effectiveSimRun, simDayIndex, activeDate,
       polygonSeries.h3Res4?.source, polygonSeries.catchments?.source, polygonSeries.adm1?.source,
-      showCatchments, showAdm1, adm1Metric, showRivers, showFootprints, s2, hydro, showWeatherNodes, weatherNodes,
+      showCatchments, showAdm1, adm1Metric, showRivers, showFootprints, polygonCountLoaded,
+      s2, hydro, showWeatherNodes, weatherNodes,
     ]
   );
 
@@ -434,6 +491,7 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
         onSelectDrawer={onSelectLeftDrawer}
         onCloseDrawer={onCloseLeftDrawer}
         activeLayerCount={renderedLayers.length}
+        modelCount={models.length}
         storyTourActive={storyTourActive}
         demoMode={demoMode}
         onChangeDemoMode={onChangeDemoMode}
@@ -442,6 +500,7 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
         catchmentSummary={catchmentSummary}
         heatAdvisory={heatAdvisory}
         layerDrawerProps={layerDrawerProps}
+        modelsDrawerContent={modelsDrawerContent}
         advisorDrawerContent={advisorDrawerContent}
         storyStops={storyStops}
         storyStopIdx={storyStopIdx}

@@ -29,10 +29,14 @@ const FILE_PATHS: Record<StaticGeoFileKey, string> = {
   catchments: '/geo/catchments-hydrobasins.geojson',
   adm1: '/geo/botswana-adm1.geojson',
   rivers: '/geo/rivers-hydrorivers.geojson',
-  'asset-footprints': '/geo/asset-footprints.geojson',
+  'asset-footprints': '/api/footprints',
 };
 
 const geoJsonCache = new Map<StaticGeoFileKey, Promise<StaticGeoCollection>>();
+
+export function invalidateStaticGeoJsonCache(key: StaticGeoFileKey): void {
+  geoJsonCache.delete(key);
+}
 
 export function loadStaticGeoJson(key: StaticGeoFileKey): Promise<StaticGeoCollection> {
   const existing = geoJsonCache.get(key);
@@ -41,7 +45,11 @@ export function loadStaticGeoJson(key: StaticGeoFileKey): Promise<StaticGeoColle
   const p = fetch(FILE_PATHS[key])
     .then(async (res) => {
       if (!res.ok) throw new Error(`Failed loading ${FILE_PATHS[key]} (HTTP ${res.status})`);
-      return (await res.json()) as StaticGeoCollection;
+      const fc = (await res.json()) as StaticGeoCollection;
+      if (key === 'asset-footprints' && (!fc.features || fc.features.length === 0)) {
+        geoJsonCache.delete(key);
+      }
+      return fc;
     })
     .catch((err) => {
       geoJsonCache.delete(key);

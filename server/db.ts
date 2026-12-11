@@ -7,11 +7,23 @@ import type {
   AlertLogRecord,
   AlertSeverity,
   AlertStatus,
+  AoiLinkStatus,
+  AssetFootprintRecord,
+  AssetLinkRecord,
   AssetObservation,
   AssetRiskScore,
   ConnectorStatusItem,
+  DataSourceMode,
+  DataSourceRecord,
+  DataSourceStatus,
+  EoSceneRecord,
   Era5BaselinePoint,
+  FireHotspotRecord,
+  GeoJsonPolygonGeometry,
   IngestRunRecord,
+  Model3DAccuracyClass,
+  Model3DFormat,
+  Model3DRecord,
   OverviewPayload,
   PolygonLayerId,
   PolygonRiskRecord,
@@ -52,6 +64,23 @@ export type AssetSensitivityPatch = Partial<{
   heatThresholdC: number;
   notes: string;
 }>;
+
+export type Model3DPatch = Partial<
+  Pick<
+    Model3DRecord,
+    | 'name'
+    | 'assetId'
+    | 'lon'
+    | 'lat'
+    | 'heightOffsetM'
+    | 'headingDeg'
+    | 'pitchDeg'
+    | 'rollDeg'
+    | 'scale'
+    | 'accuracyClass'
+    | 'sourceNote'
+  >
+>;
 
 export type SaveSimulationInput = {
   id: string;
@@ -113,6 +142,32 @@ export interface DbAdapter {
   listLatestNonForecastWaterStores(): Promise<Record<string, number>>;
   listObservations(assetId?: string): Promise<AssetObservationWithSoil[]>;
   listRiskScores(assetId?: string): Promise<AssetRiskScore[]>;
+  listDataSources(): Promise<DataSourceRecord[]>;
+  updateDataSourceState(
+    key: string,
+    patch: Partial<
+      Pick<DataSourceRecord, 'status' | 'mode' | 'lastSyncAt' | 'lastError' | 'recordCount' | 'latencyMs'>
+    >
+  ): Promise<DataSourceRecord | null>;
+  upsertAssetLinks(rows: AssetLinkRecord[]): Promise<number>;
+  listAssetLinks(): Promise<AssetLinkRecord[]>;
+  getAssetLink(assetId: string): Promise<AssetLinkRecord | null>;
+  updateAssetLatestScenes(
+    assetId: string,
+    patch: { latestS2SceneId?: string | null; latestWofsSceneId?: string | null }
+  ): Promise<void>;
+  upsertAssetFootprint(row: AssetFootprintRecord): Promise<void>;
+  listAssetFootprints(): Promise<AssetFootprintRecord[]>;
+  getAssetFootprint(assetId: string): Promise<AssetFootprintRecord | null>;
+  upsertEoScenes(rows: EoSceneRecord[]): Promise<number>;
+  listEoScenes(aoiId?: string): Promise<EoSceneRecord[]>;
+  replaceFireHotspots(rows: FireHotspotRecord[]): Promise<number>;
+  listFireHotspots(): Promise<FireHotspotRecord[]>;
+  insertModel3D(record: Model3DRecord): Promise<Model3DRecord>;
+  listModels3D(): Promise<Model3DRecord[]>;
+  getModel3D(id: string): Promise<Model3DRecord | null>;
+  updateModel3D(id: string, patch: Model3DPatch): Promise<Model3DRecord | null>;
+  deleteModel3D(id: string): Promise<Model3DRecord | null>;
   getOverviewPayload(): Promise<OverviewPayload>;
 }
 
@@ -299,6 +354,255 @@ export const SEEDED_ASSETS: Omit<TwinAsset, 'updatedAt'>[] = [
   },
 ];
 
+const ALL_ASSET_IDS = [
+  'ENG-001',
+  'WAT-002',
+  'URB-003',
+  'WAT-004',
+  'URB-005',
+  'MIN-006',
+  'MIN-007',
+  'ECO-008',
+  'ECO-009',
+  'TRN-010',
+];
+
+const HYDRO_ASSET_IDS = ['WAT-002', 'WAT-004', 'ECO-008', 'ECO-009', 'TRN-010'];
+
+export const SEEDED_DATA_SOURCES: Array<
+  Omit<DataSourceRecord, 'status' | 'lastSyncAt' | 'lastError' | 'recordCount' | 'latencyMs'> & {
+    defaultStatus: DataSourceStatus;
+    defaultRecordCount: number;
+  }
+> = [
+  {
+    key: 'open-meteo-forecast',
+    name: 'Open-Meteo Weather Forecast',
+    category: 'Weather & ET₀',
+    mode: 'scheduled',
+    defaultStatus: 'unavailable',
+    defaultRecordCount: 0,
+    url: 'https://api.open-meteo.com/v1/forecast',
+    licence: 'CC BY 4.0 (Free tier non-commercial)',
+    attribution: 'Open-Meteo Weather & Forecast API',
+    feedsLayers: ['Weather stations', 'H3 Drought Grid'],
+    feedsAssets: ALL_ASSET_IDS,
+    detail: '14-day observed history + 8-day forecast (precip, tmax, tmin, ET₀, wind, soil moisture).',
+  },
+  {
+    key: 'open-meteo-flood',
+    name: 'Open-Meteo GloFAS Flood API',
+    category: 'River Discharge',
+    mode: 'scheduled',
+    defaultStatus: 'unavailable',
+    defaultRecordCount: 0,
+    url: 'https://flood-api.open-meteo.com/v1/flood',
+    licence: 'CC BY 4.0 (Copernicus EFAS/GloFAS)',
+    attribution: 'Copernicus Emergency Management Service / Open-Meteo',
+    feedsLayers: ['Catchments Flood Risk'],
+    feedsAssets: HYDRO_ASSET_IDS,
+    detail: 'Daily modelled river discharge (m³/s) for catchments, ADM1 districts, and hydro assets.',
+  },
+  {
+    key: 'open-meteo-era5',
+    name: 'Open-Meteo Archive / ERA5 Baseline',
+    category: 'Climatology Baseline',
+    mode: 'scheduled',
+    defaultStatus: 'unavailable',
+    defaultRecordCount: 0,
+    url: 'https://archive-api.open-meteo.com/v1/archive',
+    licence: 'Copernicus C3S / ECMWF Licence',
+    attribution: 'ECMWF ERA5 Reanalysis (1995–2024) via Open-Meteo Archive',
+    feedsLayers: ['ERA5 Heat Anomaly'],
+    feedsAssets: ALL_ASSET_IDS,
+    detail: '30-year day-of-year Tmax & 30-day precip climatology cached across Botswana zones.',
+  },
+  {
+    key: 'open-meteo-ensemble',
+    name: 'Open-Meteo 40-Member Ensemble',
+    category: 'Ensemble Forecast',
+    mode: 'scheduled',
+    defaultStatus: 'on-demand',
+    defaultRecordCount: 0,
+    url: 'https://ensemble-api.open-meteo.com/v1/ensemble',
+    licence: 'CC BY 4.0 (Free tier non-commercial)',
+    attribution: 'ECMWF IFS025 Ensemble via Open-Meteo',
+    feedsLayers: [],
+    feedsAssets: ALL_ASSET_IDS,
+    detail: 'P10 / P50 / P90 rainfall and Tmax spread per asset.',
+  },
+  {
+    key: 'polygon-risk',
+    name: 'Spatial Polygon Risk Grid',
+    category: 'Spatial Analytics',
+    mode: 'scheduled',
+    defaultStatus: 'unavailable',
+    defaultRecordCount: 0,
+    url: 'https://api.open-meteo.com/v1/forecast',
+    licence: 'CC BY 4.0 / Internal Calibration',
+    attribution: 'GCDTP Water-Balance & Heat Anomaly Engine',
+    feedsLayers: ['H3 Drought Grid', 'ERA5 Heat Anomaly', 'Catchments Flood Risk', 'ADM1 Districts'],
+    feedsAssets: ALL_ASSET_IDS,
+    detail: '322 H3 res-4 hexagons, 150 HydroBASINS L7 catchments, and 10 ADM1 districts.',
+  },
+  {
+    key: 'pc-sentinel2',
+    name: 'Planetary Computer Sentinel-2 L2A',
+    category: 'Earth Observation',
+    mode: 'scheduled',
+    defaultStatus: 'on-demand',
+    defaultRecordCount: 0,
+    url: 'https://planetarycomputer.microsoft.com/api/stac/v1/search',
+    licence: 'Copernicus Sentinel Data (Free & Open)',
+    attribution: 'Microsoft Planetary Computer / ESA Copernicus Sentinel-2',
+    feedsLayers: ['Sentinel-2 L2A'],
+    feedsAssets: ALL_ASSET_IDS,
+    detail: 'Sentinel-2 L2A true color & NDVI imagery + STAC scene metadata across portfolio assets.',
+  },
+  {
+    key: 'dea-wofs',
+    name: 'Digital Earth Africa WOfS',
+    category: 'Surface Water',
+    mode: 'scheduled',
+    defaultStatus: 'on-demand',
+    defaultRecordCount: 0,
+    url: 'https://explorer.digitalearth.africa/stac/search',
+    licence: 'CC BY 4.0',
+    attribution: 'Digital Earth Africa Water Observations from Space (wofs_ls)',
+    feedsLayers: ['Observed surface water'],
+    feedsAssets: ALL_ASSET_IDS,
+    detail: 'Historical surface water pass tiles & STAC scene catalog across portfolio assets (not flood extent).',
+  },
+  {
+    key: 'dea-waterbodies',
+    name: 'DE Africa Waterbodies WFS',
+    category: 'Reference Waterbody',
+    mode: 'on-demand',
+    defaultStatus: 'live',
+    defaultRecordCount: 1,
+    url: 'https://geoserver.digitalearth.africa/geoserver/wfs',
+    licence: 'CC BY 4.0',
+    attribution: 'Digital Earth Africa Waterbodies (ked7m5wwuf)',
+    feedsLayers: ['Dam historical extent'],
+    feedsAssets: ['WAT-002'],
+    detail: 'Verified historical water extent outline for Gaborone Dam (1,161 vertices).',
+  },
+  {
+    key: 'chirps-prelim',
+    name: 'UCSB CHIRPS v3.0 Prelim',
+    category: 'Satellite Rainfall',
+    mode: 'on-demand',
+    defaultStatus: 'on-demand',
+    defaultRecordCount: 0,
+    url: 'https://data.chc.ucsb.edu/products/CHIRPS/v3.0/daily/final/COG/',
+    licence: 'CC BY 4.0',
+    attribution: 'UCSB Climate Hazards Center CHIRPS v3.0 Prelim',
+    feedsLayers: ['CHIRPS rainfall'],
+    feedsAssets: ['WAT-002', 'WAT-004'],
+    detail: '0.05-degree satellite rainfall GeoTIFF clipped to Notwane upstream catchment.',
+  },
+  {
+    key: 'osm-overpass',
+    name: 'OpenStreetMap Overpass',
+    category: 'Infrastructure & Footprints',
+    mode: 'on-demand',
+    defaultStatus: 'on-demand',
+    defaultRecordCount: 0,
+    url: 'https://overpass.openstreetmap.fr/api/interpreter',
+    licence: 'ODbL 1.0 (© OpenStreetMap contributors)',
+    attribution: 'OpenStreetMap contributors via Overpass API',
+    feedsLayers: ['Local OSM context', 'Asset Footprints'],
+    feedsAssets: ['ENG-001', 'WAT-002', 'URB-003', 'MIN-006', 'MIN-007', 'TRN-010'],
+    detail: 'Bounded local roads, buildings, facilities, and unofficial industrial/bridge footprints.',
+  },
+  {
+    key: 'google-flood',
+    name: 'Google Flood Forecasting API',
+    category: 'Flood Gauges',
+    mode: 'on-demand',
+    defaultStatus: 'unavailable',
+    defaultRecordCount: 0,
+    url: 'https://floodforecasting.googleapis.com/v1/gauges:searchGaugesByArea',
+    licence: 'Google Maps / Flood Hub Terms',
+    attribution: 'Google Flood Forecasting API',
+    feedsLayers: [],
+    feedsAssets: ['WAT-002', 'WAT-004', 'ECO-009', 'TRN-010'],
+    detail: 'Server-side regional flood gauge lookup when GOOGLE_FLOOD_API_KEY is configured.',
+  },
+  {
+    key: 'nasa-firms',
+    name: 'NASA Active Fire (FIRMS / EONET)',
+    category: 'Thermal / Wildfire',
+    mode: 'scheduled',
+    defaultStatus: 'on-demand',
+    defaultRecordCount: 0,
+    url: 'https://eonet.gsfc.nasa.gov/api/v3/events',
+    licence: 'NASA Earthdata Open Data Policy',
+    attribution: 'NASA FIRMS VIIRS NRT / NASA EONET Wildfires API',
+    feedsLayers: ['Active Fires'],
+    feedsAssets: ALL_ASSET_IDS,
+    detail: 'Active thermal & wildfire point alerts across Botswana (FIRMS VIIRS with FIRMS_MAP_KEY, else EONET Wildfires).',
+  },
+  {
+    key: 'cesium-terrain',
+    name: 'Cesium World Terrain / Ellipsoid',
+    category: 'Terrain / Elevation',
+    mode: 'on-demand',
+    defaultStatus: 'unavailable',
+    defaultRecordCount: 0,
+    url: 'https://ion.cesium.com/',
+    licence: 'Cesium Ion Commercial / Free Community Terms',
+    attribution: 'Cesium World Terrain / WGS84 Reference Ellipsoid',
+    feedsLayers: [],
+    feedsAssets: ALL_ASSET_IDS,
+    detail: 'Cesium World DEM when VITE_CESIUM_ION_TOKEN is set; otherwise WGS84 Ellipsoid.',
+  },
+  {
+    key: 'geoboundaries',
+    name: 'geoBoundaries Botswana ADM1 & ADM2',
+    category: 'Administrative Boundaries',
+    mode: 'manual',
+    defaultStatus: 'live',
+    defaultRecordCount: 35,
+    url: 'https://www.geoboundaries.org/',
+    licence: 'CC BY 4.0 (RCMRD / SERVIR)',
+    attribution: 'geoBoundaries / RCMRD SERVIR Botswana',
+    feedsLayers: ['ADM1 Districts'],
+    feedsAssets: ALL_ASSET_IDS,
+    detail: '10 ADM1 districts and 25 ADM2 sub-district boundary polygons.',
+  },
+  {
+    key: 'hydrosheds',
+    name: 'HydroSHEDS Basins & Rivers',
+    category: 'Hydrology Polygons',
+    mode: 'manual',
+    defaultStatus: 'live',
+    defaultRecordCount: 3150,
+    url: 'https://www.hydrosheds.org/',
+    licence: 'WWF HydroSHEDS Free Non-Commercial / CC BY 4.0',
+    attribution: 'WWF HydroSHEDS HydroBASINS L7 & HydroRIVERS',
+    feedsLayers: ['Catchments Flood Risk', 'HydroRIVERS', 'Notwane catchment'],
+    feedsAssets: ALL_ASSET_IDS,
+    detail: '150 HydroBASINS Level-7 catchments and 3,000 HydroRIVERS stream reaches.',
+  },
+  {
+    key: 'models-3d',
+    name: '3D Digital Twin Meshes & Splats',
+    category: '3D Models (GLB / Splat)',
+    mode: 'manual',
+    defaultStatus: 'live',
+    defaultRecordCount: 0,
+    url: '/api/models',
+    licence: 'User-Uploaded / Asset Owner Data',
+    attribution: 'DigiTwin XR 3D Model Workspace',
+    feedsLayers: ['3D Models'],
+    feedsAssets: ALL_ASSET_IDS,
+    detail: 'Georeferenced GLB/glTF engineering meshes and Gaussian splat scenes stored locally.',
+  },
+];
+
+const SOURCE_DETAIL_MAP = new Map(SEEDED_DATA_SOURCES.map((s) => [s.key, s.detail]));
+
 let dbInstance: DatabaseSync | null = null;
 let dbInstancePath: string | null = null;
 
@@ -340,7 +644,11 @@ function buildOverviewFromParts(
   allObs: AssetObservationWithSoil[],
   allScores: AssetRiskScore[],
   alerts: UnifiedAlert[],
-  lastIngest: IngestRunRecord | null
+  lastIngest: IngestRunRecord | null,
+  dataSources: DataSourceRecord[],
+  assetLinks: AssetLinkRecord[],
+  assetFootprints: AssetFootprintRecord[],
+  fireHotspots: FireHotspotRecord[]
 ): OverviewPayload {
   const observationsByAsset: Record<string, AssetObservation[]> = {};
   const scoresByAsset: Record<string, AssetRiskScore[]> = {};
@@ -381,74 +689,32 @@ function buildOverviewFromParts(
     else syncMode = 'mixed';
   }
 
-  const connectors: ConnectorStatusItem[] = [
-    {
-      id: 'open-meteo-forecast',
-      name: 'Open-Meteo Weather Forecast',
-      category: 'Weather & ET₀',
-      status:
-        lastIngest?.sources?.['open-meteo-forecast'] === 'live'
-          ? 'live'
-          : lastIngest?.sources?.['open-meteo-forecast'] === 'unavailable'
-          ? 'unavailable'
-          : allObs.length > 0
-          ? 'mixed'
-          : 'unavailable',
-      lastSync: lastIngest?.finishedAt ?? null,
-      url: 'https://api.open-meteo.com/v1/forecast',
-      detail: '14-day observed history + 8-day forecast (precip, tmax, tmin, ET₀, wind) across all 10 assets.',
-    },
-    {
-      id: 'open-meteo-flood',
-      name: 'Open-Meteo GloFAS Flood API',
-      category: 'River Discharge',
-      status:
-        lastIngest?.sources?.['open-meteo-flood'] === 'live'
-          ? 'live'
-          : lastIngest?.sources?.['open-meteo-flood'] === 'unavailable'
-          ? 'unavailable'
-          : 'unavailable',
-      lastSync: lastIngest?.finishedAt ?? null,
-      url: 'https://flood-api.open-meteo.com/v1/flood',
-      detail: 'Daily modelled river discharge (m³/s) for river and basin assets.',
-    },
-    {
-      id: 'pc-sentinel2',
-      name: 'Planetary Computer Sentinel-2 L2A',
-      category: 'Earth Observation',
-      status: 'planned',
-      lastSync: null,
-      url: 'https://planetarycomputer.microsoft.com/api/stac/v1/search',
-      detail: 'On-demand AOI optical & NDVI map layer; planned for automated time-series ingestion.',
-    },
-    {
-      id: 'dea-wofs',
-      name: 'Digital Earth Africa WOfS',
-      category: 'Surface Water',
-      status: 'planned',
-      lastSync: null,
-      url: 'https://explorer.digitalearth.africa/stac/search',
-      detail: 'On-demand Gaborone Dam & Notwane observed water tiles; planned for automated timeseries.',
-    },
-    {
-      id: 'nasa-firms',
-      name: 'NASA FIRMS Active Fire',
-      category: 'Thermal / Wildfire',
-      status: 'planned',
-      lastSync: null,
-      url: 'https://firms.modaps.eosdis.nasa.gov/api/',
-      detail: 'Planned thermal anomaly hotspot connector (requires FIRMS_MAP_KEY).',
-    },
-    {
-      id: 'dem-elevation',
-      name: 'Copernicus / SRTM DEM',
-      category: 'Terrain / Elevation',
-      status: 'planned',
-      lastSync: null,
-      url: 'https://portal.opentopography.org/',
-      detail: 'Not connected; 3D viewer honestly operates on WGS84 Ellipsoid (No DEM).',
-    },
-  ];
+  const connectors: ConnectorStatusItem[] = dataSources.map((src) => ({
+    id: src.key,
+    key: src.key,
+    name: src.name,
+    category: src.category,
+    mode: src.mode,
+    status: src.status,
+    lastSync: src.lastSyncAt,
+    lastSyncAt: src.lastSyncAt,
+    lastError: src.lastError,
+    recordCount: src.recordCount,
+    latencyMs: src.latencyMs,
+    licence: src.licence,
+    attribution: src.attribution,
+    feedsLayers: src.feedsLayers,
+    feedsAssets: src.feedsAssets,
+    url: src.url,
+    detail: src.lastError
+      ? `${src.detail || src.attribution} (Error: ${src.lastError})`
+      : src.detail || src.attribution,
+  }));
+
+  const sourceStates: Record<string, DataSourceStatus> = {};
+  for (const src of dataSources) {
+    sourceStates[src.key] = src.status;
+  }
 
   return {
     syncMode,
@@ -460,6 +726,10 @@ function buildOverviewFromParts(
     alerts,
     lastIngest,
     connectors,
+    assetLinks,
+    assetFootprints,
+    fireHotspots,
+    meta: { sourceStates },
   };
 }
 
@@ -621,6 +891,137 @@ function mapRiskScoreRow(r: Record<string, unknown>): AssetRiskScore {
     compositeRisk: Number(r.compositeRisk),
     riskLevel: String(r.riskLevel) as RiskLevel,
     computedAt: String(r.computedAt),
+  };
+}
+
+function parseJsonArray(val: unknown): string[] {
+  if (Array.isArray(val)) return val.map(String);
+  if (typeof val === 'string' && val.trim()) {
+    try {
+      const parsed = JSON.parse(val);
+      return Array.isArray(parsed) ? parsed.map(String) : [];
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
+function mapDataSourceRow(r: Record<string, unknown>): DataSourceRecord {
+  const key = String(r.key);
+  return {
+    key,
+    name: String(r.name),
+    category: String(r.category),
+    mode: String(r.mode) as DataSourceMode,
+    status: String(r.status) as DataSourceStatus,
+    url: String(r.url),
+    licence: String(r.licence),
+    attribution: String(r.attribution),
+    lastSyncAt: r.lastSyncAt ? String(r.lastSyncAt) : null,
+    lastError: r.lastError ? String(r.lastError) : null,
+    recordCount: Number(r.recordCount ?? 0),
+    latencyMs: r.latencyMs === null || r.latencyMs === undefined ? null : Number(r.latencyMs),
+    feedsLayers: parseJsonArray(r.feedsLayers),
+    feedsAssets: parseJsonArray(r.feedsAssets),
+    detail: SOURCE_DETAIL_MAP.get(key) || String(r.attribution),
+  };
+}
+
+function mapAssetLinkRow(r: Record<string, unknown>): AssetLinkRecord {
+  return {
+    assetId: String(r.assetId),
+    h3Res4: r.h3Res4 ? String(r.h3Res4) : null,
+    h3Res5: r.h3Res5 ? String(r.h3Res5) : null,
+    catchmentId: r.catchmentId ? String(r.catchmentId) : null,
+    adm1Id: r.adm1Id ? String(r.adm1Id) : null,
+    adm2Id: r.adm2Id ? String(r.adm2Id) : null,
+    aoiId: r.aoiId ? String(r.aoiId) : null,
+    aoiStatus: String(r.aoiStatus) as AoiLinkStatus,
+    neededBoundarySource: r.neededBoundarySource ? String(r.neededBoundarySource) : null,
+    openMeteoLat: Number(r.openMeteoLat),
+    openMeteoLon: Number(r.openMeteoLon),
+    glofasLat: r.glofasLat === null || r.glofasLat === undefined ? null : Number(r.glofasLat),
+    glofasLon: r.glofasLon === null || r.glofasLon === undefined ? null : Number(r.glofasLon),
+    era5Zone: r.era5Zone ? String(r.era5Zone) : null,
+    latestS2SceneId: r.latestS2SceneId ? String(r.latestS2SceneId) : null,
+    latestWofsSceneId: r.latestWofsSceneId ? String(r.latestWofsSceneId) : null,
+    updatedAt: String(r.updatedAt),
+  };
+}
+
+function mapAssetFootprintRow(r: Record<string, unknown>): AssetFootprintRecord {
+  const geom =
+    typeof r.geometry === 'string'
+      ? (JSON.parse(r.geometry) as GeoJsonPolygonGeometry)
+      : (r.geometry as GeoJsonPolygonGeometry);
+  return {
+    assetId: String(r.assetId),
+    source: String(r.source),
+    osmId: String(r.osmId),
+    geometry: geom,
+    fetchedAt: String(r.fetchedAt),
+  };
+}
+
+function mapEoSceneRow(r: Record<string, unknown>): EoSceneRecord {
+  let bbox: [number, number, number, number] = [20, -27, 29, -18];
+  if (typeof r.bbox === 'string' && r.bbox.trim()) {
+    try {
+      const parsed = JSON.parse(r.bbox) as number[];
+      if (Array.isArray(parsed) && parsed.length >= 4) {
+        bbox = [Number(parsed[0]), Number(parsed[1]), Number(parsed[2]), Number(parsed[3])];
+      }
+    } catch {
+      // keep default bbox
+    }
+  } else if (Array.isArray(r.bbox) && r.bbox.length >= 4) {
+    bbox = [Number(r.bbox[0]), Number(r.bbox[1]), Number(r.bbox[2]), Number(r.bbox[3])];
+  }
+  return {
+    id: String(r.id),
+    aoiId: String(r.aoiId),
+    provider: String(r.provider) as EoSceneRecord['provider'],
+    datetime: String(r.datetime),
+    cloudCover: r.cloudCover === null || r.cloudCover === undefined ? null : Number(r.cloudCover),
+    bbox,
+    fetchedAt: String(r.fetchedAt),
+  };
+}
+
+function mapFireHotspotRow(r: Record<string, unknown>): FireHotspotRecord {
+  return {
+    id: String(r.id),
+    provider: String(r.provider) as FireHotspotRecord['provider'],
+    title: String(r.title),
+    lat: Number(r.lat),
+    lon: Number(r.lon),
+    detectedAt: String(r.detectedAt),
+    confidence: r.confidence ? String(r.confidence) : null,
+    frp: r.frp === null || r.frp === undefined ? null : Number(r.frp),
+    fetchedAt: String(r.fetchedAt),
+  };
+}
+
+function mapModel3DRow(r: Record<string, unknown>): Model3DRecord {
+  return {
+    id: String(r.id),
+    name: String(r.name),
+    assetId: r.assetId ? String(r.assetId) : null,
+    format: String(r.format) as Model3DFormat,
+    filePath: String(r.filePath),
+    fileSizeBytes: Number(r.fileSizeBytes ?? 0),
+    lon: Number(r.lon),
+    lat: Number(r.lat),
+    heightOffsetM: Number(r.heightOffsetM ?? 0),
+    headingDeg: Number(r.headingDeg ?? 0),
+    pitchDeg: Number(r.pitchDeg ?? 0),
+    rollDeg: Number(r.rollDeg ?? 0),
+    scale: Number(r.scale ?? 1),
+    accuracyClass: String(r.accuracyClass) as Model3DAccuracyClass,
+    sourceNote: String(r.sourceNote || ''),
+    createdAt: String(r.createdAt),
+    updatedAt: String(r.updatedAt),
   };
 }
 
@@ -912,6 +1313,94 @@ export function getDb(): DatabaseSync {
       note TEXT NOT NULL DEFAULT '',
       createdAt TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS data_sources (
+      key TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      category TEXT NOT NULL,
+      mode TEXT NOT NULL,
+      status TEXT NOT NULL,
+      url TEXT NOT NULL,
+      licence TEXT NOT NULL,
+      attribution TEXT NOT NULL,
+      lastSyncAt TEXT,
+      lastError TEXT,
+      recordCount INTEGER NOT NULL DEFAULT 0,
+      latencyMs INTEGER,
+      feedsLayers TEXT NOT NULL DEFAULT '[]',
+      feedsAssets TEXT NOT NULL DEFAULT '[]'
+    );
+
+    CREATE TABLE IF NOT EXISTS asset_links (
+      assetId TEXT PRIMARY KEY REFERENCES assets(id) ON DELETE CASCADE,
+      h3Res4 TEXT,
+      h3Res5 TEXT,
+      catchmentId TEXT,
+      adm1Id TEXT,
+      adm2Id TEXT,
+      aoiId TEXT,
+      aoiStatus TEXT NOT NULL,
+      neededBoundarySource TEXT,
+      openMeteoLat REAL NOT NULL,
+      openMeteoLon REAL NOT NULL,
+      glofasLat REAL,
+      glofasLon REAL,
+      era5Zone TEXT,
+      latestS2SceneId TEXT,
+      latestWofsSceneId TEXT,
+      updatedAt TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS asset_footprints (
+      assetId TEXT PRIMARY KEY REFERENCES assets(id) ON DELETE CASCADE,
+      source TEXT NOT NULL,
+      osmId TEXT NOT NULL,
+      geometry TEXT NOT NULL,
+      fetchedAt TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS eo_scenes (
+      id TEXT NOT NULL,
+      aoiId TEXT NOT NULL,
+      provider TEXT NOT NULL,
+      datetime TEXT NOT NULL,
+      cloudCover REAL,
+      bbox TEXT NOT NULL,
+      fetchedAt TEXT NOT NULL,
+      PRIMARY KEY (id, aoiId)
+    );
+
+    CREATE TABLE IF NOT EXISTS fire_hotspots (
+      id TEXT PRIMARY KEY,
+      provider TEXT NOT NULL,
+      title TEXT NOT NULL,
+      lat REAL NOT NULL,
+      lon REAL NOT NULL,
+      detectedAt TEXT NOT NULL,
+      confidence TEXT,
+      frp REAL,
+      fetchedAt TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS models_3d (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      assetId TEXT,
+      format TEXT NOT NULL,
+      filePath TEXT NOT NULL,
+      fileSizeBytes INTEGER NOT NULL DEFAULT 0,
+      lon REAL NOT NULL,
+      lat REAL NOT NULL,
+      heightOffsetM REAL NOT NULL DEFAULT 0,
+      headingDeg REAL NOT NULL DEFAULT 0,
+      pitchDeg REAL NOT NULL DEFAULT 0,
+      rollDeg REAL NOT NULL DEFAULT 0,
+      scale REAL NOT NULL DEFAULT 1,
+      accuracyClass TEXT NOT NULL DEFAULT 'approximate',
+      sourceNote TEXT NOT NULL DEFAULT '',
+      createdAt TEXT NOT NULL,
+      updatedAt TEXT NOT NULL
+    );
   `);
 
   // Safe migrations for existing SQLite databases
@@ -925,6 +1414,7 @@ export function getDb(): DatabaseSync {
   }
 
   seedInitialAssets(db);
+  seedDataSourcesSqlite(db);
   dbInstance = db;
   dbInstancePath = dbPath;
   return db;
@@ -963,6 +1453,66 @@ function seedInitialAssets(db: DatabaseSync): void {
       a.sensitivityIsPlaceholder ? 1 : 0,
       a.notes,
       now
+    );
+  }
+}
+
+function seedDataSourcesSqlite(db: DatabaseSync): void {
+  const hasIon = Boolean(process.env.VITE_CESIUM_ION_TOKEN?.trim());
+  const hasGoogleFlood = Boolean(process.env.GOOGLE_FLOOD_API_KEY?.trim());
+  const nowIso = new Date().toISOString();
+
+  // Never overwrite runtime status, lastSyncAt, lastError, recordCount, latencyMs on existing rows,
+  // except migrating legacy 'planned' statuses and reflecting env-configured terrain/flood keys.
+  const stmt = db.prepare(`
+    INSERT INTO data_sources (
+      key, name, category, mode, status, url, licence, attribution,
+      lastSyncAt, lastError, recordCount, latencyMs, feedsLayers, feedsAssets
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(key) DO UPDATE SET
+      name = excluded.name,
+      category = excluded.category,
+      mode = excluded.mode,
+      status = CASE
+        WHEN data_sources.status = 'planned' THEN excluded.status
+        WHEN data_sources.key = 'cesium-terrain' THEN excluded.status
+        WHEN data_sources.key = 'google-flood' AND excluded.status = 'unavailable' AND data_sources.status != 'live' THEN excluded.status
+        ELSE data_sources.status
+      END,
+      url = excluded.url,
+      licence = excluded.licence,
+      attribution = excluded.attribution,
+      feedsLayers = excluded.feedsLayers,
+      feedsAssets = excluded.feedsAssets
+  `);
+
+  for (const s of SEEDED_DATA_SOURCES) {
+    const initialStatus: DataSourceStatus =
+      s.key === 'cesium-terrain'
+        ? hasIon
+          ? 'live'
+          : s.defaultStatus
+        : s.key === 'google-flood' && hasGoogleFlood
+        ? 'on-demand'
+        : s.defaultStatus;
+    const initialLastSync =
+      s.defaultStatus === 'live' || (s.key === 'cesium-terrain' && hasIon) ? nowIso : null;
+
+    stmt.run(
+      s.key,
+      s.name,
+      s.category,
+      s.mode,
+      initialStatus,
+      s.url,
+      s.licence,
+      s.attribution,
+      initialLastSync,
+      null,
+      s.defaultRecordCount,
+      null,
+      JSON.stringify(s.feedsLayers),
+      JSON.stringify(s.feedsAssets)
     );
   }
 }
@@ -1466,13 +2016,372 @@ export function listRiskScores(assetId?: string): AssetRiskScore[] {
   return rows.map(mapRiskScoreRow);
 }
 
+export function listDataSources(): DataSourceRecord[] {
+  const db = getDb();
+  const rows = db.prepare('SELECT * FROM data_sources ORDER BY key ASC').all() as Array<
+    Record<string, unknown>
+  >;
+  return rows.map(mapDataSourceRow);
+}
+
+export function updateDataSourceState(
+  key: string,
+  patch: Partial<
+    Pick<DataSourceRecord, 'status' | 'mode' | 'lastSyncAt' | 'lastError' | 'recordCount' | 'latencyMs'>
+  >
+): DataSourceRecord | null {
+  const db = getDb();
+  const curRow = db.prepare('SELECT * FROM data_sources WHERE key = ?').get(key) as
+    | Record<string, unknown>
+    | undefined;
+  if (!curRow) return null;
+  const cur = mapDataSourceRow(curRow);
+
+  const nextStatus = patch.status ?? cur.status;
+  const nextMode = patch.mode ?? cur.mode;
+  const nextLastSync = patch.lastSyncAt !== undefined ? patch.lastSyncAt : cur.lastSyncAt;
+  const nextLastError = patch.lastError !== undefined ? patch.lastError : cur.lastError;
+  const nextRecordCount = patch.recordCount !== undefined ? patch.recordCount : cur.recordCount;
+  const nextLatencyMs = patch.latencyMs !== undefined ? patch.latencyMs : cur.latencyMs;
+
+  db.prepare(
+    `UPDATE data_sources
+     SET status = ?, mode = ?, lastSyncAt = ?, lastError = ?, recordCount = ?, latencyMs = ?
+     WHERE key = ?`
+  ).run(nextStatus, nextMode, nextLastSync, nextLastError, nextRecordCount, nextLatencyMs, key);
+
+  const updated = db.prepare('SELECT * FROM data_sources WHERE key = ?').get(key) as
+    | Record<string, unknown>
+    | undefined;
+  return updated ? mapDataSourceRow(updated) : null;
+}
+
+export function upsertAssetLinks(rows: AssetLinkRecord[]): number {
+  if (rows.length === 0) return 0;
+  const db = getDb();
+  const stmt = db.prepare(`
+    INSERT INTO asset_links (
+      assetId, h3Res4, h3Res5, catchmentId, adm1Id, adm2Id, aoiId, aoiStatus,
+      neededBoundarySource, openMeteoLat, openMeteoLon, glofasLat, glofasLon,
+      era5Zone, latestS2SceneId, latestWofsSceneId, updatedAt
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(assetId) DO UPDATE SET
+      h3Res4 = excluded.h3Res4,
+      h3Res5 = excluded.h3Res5,
+      catchmentId = excluded.catchmentId,
+      adm1Id = excluded.adm1Id,
+      adm2Id = excluded.adm2Id,
+      aoiId = excluded.aoiId,
+      aoiStatus = excluded.aoiStatus,
+      neededBoundarySource = excluded.neededBoundarySource,
+      openMeteoLat = excluded.openMeteoLat,
+      openMeteoLon = excluded.openMeteoLon,
+      glofasLat = excluded.glofasLat,
+      glofasLon = excluded.glofasLon,
+      era5Zone = excluded.era5Zone,
+      latestS2SceneId = COALESCE(excluded.latestS2SceneId, asset_links.latestS2SceneId),
+      latestWofsSceneId = COALESCE(excluded.latestWofsSceneId, asset_links.latestWofsSceneId),
+      updatedAt = excluded.updatedAt
+  `);
+  db.exec('BEGIN;');
+  try {
+    for (const r of rows) {
+      stmt.run(
+        r.assetId,
+        r.h3Res4,
+        r.h3Res5,
+        r.catchmentId,
+        r.adm1Id,
+        r.adm2Id,
+        r.aoiId,
+        r.aoiStatus,
+        r.neededBoundarySource,
+        r.openMeteoLat,
+        r.openMeteoLon,
+        r.glofasLat,
+        r.glofasLon,
+        r.era5Zone,
+        r.latestS2SceneId,
+        r.latestWofsSceneId,
+        r.updatedAt
+      );
+    }
+    db.exec('COMMIT;');
+  } catch (err) {
+    db.exec('ROLLBACK;');
+    throw err;
+  }
+  return rows.length;
+}
+
+export function listAssetLinks(): AssetLinkRecord[] {
+  const db = getDb();
+  const rows = db.prepare('SELECT * FROM asset_links ORDER BY assetId ASC').all() as Array<
+    Record<string, unknown>
+  >;
+  return rows.map(mapAssetLinkRow);
+}
+
+export function getAssetLink(assetId: string): AssetLinkRecord | null {
+  const db = getDb();
+  const row = db.prepare('SELECT * FROM asset_links WHERE assetId = ?').get(assetId) as
+    | Record<string, unknown>
+    | undefined;
+  return row ? mapAssetLinkRow(row) : null;
+}
+
+export function updateAssetLatestScenes(
+  assetId: string,
+  patch: { latestS2SceneId?: string | null; latestWofsSceneId?: string | null }
+): void {
+  const db = getDb();
+  const nowIso = new Date().toISOString();
+  if (patch.latestS2SceneId !== undefined) {
+    db.prepare('UPDATE asset_links SET latestS2SceneId = ?, updatedAt = ? WHERE assetId = ?').run(
+      patch.latestS2SceneId,
+      nowIso,
+      assetId
+    );
+  }
+  if (patch.latestWofsSceneId !== undefined) {
+    db.prepare('UPDATE asset_links SET latestWofsSceneId = ?, updatedAt = ? WHERE assetId = ?').run(
+      patch.latestWofsSceneId,
+      nowIso,
+      assetId
+    );
+  }
+}
+
+export function upsertAssetFootprint(row: AssetFootprintRecord): void {
+  const db = getDb();
+  db.prepare(`
+    INSERT INTO asset_footprints (assetId, source, osmId, geometry, fetchedAt)
+    VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(assetId) DO UPDATE SET
+      source = excluded.source,
+      osmId = excluded.osmId,
+      geometry = excluded.geometry,
+      fetchedAt = excluded.fetchedAt
+  `).run(row.assetId, row.source, row.osmId, JSON.stringify(row.geometry), row.fetchedAt);
+}
+
+export function listAssetFootprints(): AssetFootprintRecord[] {
+  const db = getDb();
+  const rows = db.prepare('SELECT * FROM asset_footprints ORDER BY assetId ASC').all() as Array<
+    Record<string, unknown>
+  >;
+  return rows.map(mapAssetFootprintRow);
+}
+
+export function getAssetFootprint(assetId: string): AssetFootprintRecord | null {
+  const db = getDb();
+  const row = db.prepare('SELECT * FROM asset_footprints WHERE assetId = ?').get(assetId) as
+    | Record<string, unknown>
+    | undefined;
+  return row ? mapAssetFootprintRow(row) : null;
+}
+
+export function upsertEoScenes(rows: EoSceneRecord[]): number {
+  if (rows.length === 0) return 0;
+  const db = getDb();
+  const stmt = db.prepare(`
+    INSERT INTO eo_scenes (id, aoiId, provider, datetime, cloudCover, bbox, fetchedAt)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id, aoiId) DO UPDATE SET
+      provider = excluded.provider,
+      datetime = excluded.datetime,
+      cloudCover = excluded.cloudCover,
+      bbox = excluded.bbox,
+      fetchedAt = excluded.fetchedAt
+  `);
+  db.exec('BEGIN;');
+  try {
+    for (const r of rows) {
+      stmt.run(
+        r.id,
+        r.aoiId,
+        r.provider,
+        r.datetime,
+        r.cloudCover,
+        JSON.stringify(r.bbox),
+        r.fetchedAt
+      );
+    }
+    db.exec('COMMIT;');
+  } catch (err) {
+    db.exec('ROLLBACK;');
+    throw err;
+  }
+  return rows.length;
+}
+
+export function listEoScenes(aoiId?: string): EoSceneRecord[] {
+  const db = getDb();
+  const rows = (
+    aoiId
+      ? db.prepare('SELECT * FROM eo_scenes WHERE aoiId = ? ORDER BY datetime DESC').all(aoiId)
+      : db.prepare('SELECT * FROM eo_scenes ORDER BY datetime DESC').all()
+  ) as Array<Record<string, unknown>>;
+  return rows.map(mapEoSceneRow);
+}
+
+export function replaceFireHotspots(rows: FireHotspotRecord[]): number {
+  const db = getDb();
+  const stmt = db.prepare(`
+    INSERT INTO fire_hotspots (id, provider, title, lat, lon, detectedAt, confidence, frp, fetchedAt)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+  db.exec('BEGIN;');
+  try {
+    db.exec('DELETE FROM fire_hotspots;');
+    for (const r of rows) {
+      stmt.run(
+        r.id,
+        r.provider,
+        r.title,
+        r.lat,
+        r.lon,
+        r.detectedAt,
+        r.confidence,
+        r.frp,
+        r.fetchedAt
+      );
+    }
+    db.exec('COMMIT;');
+  } catch (err) {
+    db.exec('ROLLBACK;');
+    throw err;
+  }
+  return rows.length;
+}
+
+export function listFireHotspots(): FireHotspotRecord[] {
+  const db = getDb();
+  const rows = db
+    .prepare('SELECT * FROM fire_hotspots ORDER BY detectedAt DESC')
+    .all() as Array<Record<string, unknown>>;
+  return rows.map(mapFireHotspotRow);
+}
+
+function syncModels3DSourceCountSqlite(db: DatabaseSync): void {
+  const cntRow = db.prepare('SELECT COUNT(*) as cnt FROM models_3d').get() as { cnt: number };
+  const cnt = Number(cntRow?.cnt ?? 0);
+  db.prepare(
+    `UPDATE data_sources SET recordCount = ?, lastSyncAt = COALESCE(lastSyncAt, ?) WHERE key = 'models-3d'`
+  ).run(cnt, new Date().toISOString());
+}
+
+export function insertModel3D(record: Model3DRecord): Model3DRecord {
+  const db = getDb();
+  db.prepare(
+    `INSERT INTO models_3d (
+      id, name, assetId, format, filePath, fileSizeBytes,
+      lon, lat, heightOffsetM, headingDeg, pitchDeg, rollDeg, scale,
+      accuracyClass, sourceNote, createdAt, updatedAt
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    record.id,
+    record.name,
+    record.assetId,
+    record.format,
+    record.filePath,
+    record.fileSizeBytes,
+    record.lon,
+    record.lat,
+    record.heightOffsetM,
+    record.headingDeg,
+    record.pitchDeg,
+    record.rollDeg,
+    record.scale,
+    record.accuracyClass,
+    record.sourceNote,
+    record.createdAt,
+    record.updatedAt
+  );
+  syncModels3DSourceCountSqlite(db);
+  return record;
+}
+
+export function listModels3D(): Model3DRecord[] {
+  const db = getDb();
+  const rows = db
+    .prepare('SELECT * FROM models_3d ORDER BY createdAt DESC')
+    .all() as Array<Record<string, unknown>>;
+  return rows.map(mapModel3DRow);
+}
+
+export function getModel3D(id: string): Model3DRecord | null {
+  const db = getDb();
+  const row = db.prepare('SELECT * FROM models_3d WHERE id = ?').get(id) as
+    | Record<string, unknown>
+    | undefined;
+  return row ? mapModel3DRow(row) : null;
+}
+
+export function updateModel3D(id: string, patch: Model3DPatch): Model3DRecord | null {
+  const db = getDb();
+  const current = getModel3D(id);
+  if (!current) return null;
+  const nowIso = new Date().toISOString();
+  const next: Model3DRecord = {
+    ...current,
+    name: patch.name !== undefined ? patch.name : current.name,
+    assetId: patch.assetId !== undefined ? patch.assetId : current.assetId,
+    lon: patch.lon !== undefined ? patch.lon : current.lon,
+    lat: patch.lat !== undefined ? patch.lat : current.lat,
+    heightOffsetM: patch.heightOffsetM !== undefined ? patch.heightOffsetM : current.heightOffsetM,
+    headingDeg: patch.headingDeg !== undefined ? patch.headingDeg : current.headingDeg,
+    pitchDeg: patch.pitchDeg !== undefined ? patch.pitchDeg : current.pitchDeg,
+    rollDeg: patch.rollDeg !== undefined ? patch.rollDeg : current.rollDeg,
+    scale: patch.scale !== undefined ? patch.scale : current.scale,
+    accuracyClass: patch.accuracyClass !== undefined ? patch.accuracyClass : current.accuracyClass,
+    sourceNote: patch.sourceNote !== undefined ? patch.sourceNote : current.sourceNote,
+    updatedAt: nowIso,
+  };
+  db.prepare(
+    `UPDATE models_3d SET
+      name = ?, assetId = ?, lon = ?, lat = ?, heightOffsetM = ?,
+      headingDeg = ?, pitchDeg = ?, rollDeg = ?, scale = ?,
+      accuracyClass = ?, sourceNote = ?, updatedAt = ?
+     WHERE id = ?`
+  ).run(
+    next.name,
+    next.assetId,
+    next.lon,
+    next.lat,
+    next.heightOffsetM,
+    next.headingDeg,
+    next.pitchDeg,
+    next.rollDeg,
+    next.scale,
+    next.accuracyClass,
+    next.sourceNote,
+    next.updatedAt,
+    id
+  );
+  return getModel3D(id);
+}
+
+export function deleteModel3D(id: string): Model3DRecord | null {
+  const db = getDb();
+  const current = getModel3D(id);
+  if (!current) return null;
+  db.prepare('DELETE FROM models_3d WHERE id = ?').run(id);
+  syncModels3DSourceCountSqlite(db);
+  return current;
+}
+
 export function getOverviewPayload(): OverviewPayload {
   return buildOverviewFromParts(
     listAssets(),
     listObservations(),
     listRiskScores(),
     listAlerts(),
-    getLastIngestRun()
+    getLastIngestRun(),
+    listDataSources(),
+    listAssetLinks(),
+    listAssetFootprints(),
+    listFireHotspots()
   );
 }
 
@@ -1624,6 +2533,86 @@ class SqliteDbAdapter implements DbAdapter {
 
   async listRiskScores(assetId?: string): Promise<AssetRiskScore[]> {
     return listRiskScores(assetId);
+  }
+
+  async listDataSources(): Promise<DataSourceRecord[]> {
+    return listDataSources();
+  }
+
+  async updateDataSourceState(
+    key: string,
+    patch: Partial<
+      Pick<DataSourceRecord, 'status' | 'mode' | 'lastSyncAt' | 'lastError' | 'recordCount' | 'latencyMs'>
+    >
+  ): Promise<DataSourceRecord | null> {
+    return updateDataSourceState(key, patch);
+  }
+
+  async upsertAssetLinks(rows: AssetLinkRecord[]): Promise<number> {
+    return upsertAssetLinks(rows);
+  }
+
+  async listAssetLinks(): Promise<AssetLinkRecord[]> {
+    return listAssetLinks();
+  }
+
+  async getAssetLink(assetId: string): Promise<AssetLinkRecord | null> {
+    return getAssetLink(assetId);
+  }
+
+  async updateAssetLatestScenes(
+    assetId: string,
+    patch: { latestS2SceneId?: string | null; latestWofsSceneId?: string | null }
+  ): Promise<void> {
+    updateAssetLatestScenes(assetId, patch);
+  }
+
+  async upsertAssetFootprint(row: AssetFootprintRecord): Promise<void> {
+    upsertAssetFootprint(row);
+  }
+
+  async listAssetFootprints(): Promise<AssetFootprintRecord[]> {
+    return listAssetFootprints();
+  }
+
+  async getAssetFootprint(assetId: string): Promise<AssetFootprintRecord | null> {
+    return getAssetFootprint(assetId);
+  }
+
+  async upsertEoScenes(rows: EoSceneRecord[]): Promise<number> {
+    return upsertEoScenes(rows);
+  }
+
+  async listEoScenes(aoiId?: string): Promise<EoSceneRecord[]> {
+    return listEoScenes(aoiId);
+  }
+
+  async replaceFireHotspots(rows: FireHotspotRecord[]): Promise<number> {
+    return replaceFireHotspots(rows);
+  }
+
+  async listFireHotspots(): Promise<FireHotspotRecord[]> {
+    return listFireHotspots();
+  }
+
+  async insertModel3D(record: Model3DRecord): Promise<Model3DRecord> {
+    return insertModel3D(record);
+  }
+
+  async listModels3D(): Promise<Model3DRecord[]> {
+    return listModels3D();
+  }
+
+  async getModel3D(id: string): Promise<Model3DRecord | null> {
+    return getModel3D(id);
+  }
+
+  async updateModel3D(id: string, patch: Model3DPatch): Promise<Model3DRecord | null> {
+    return updateModel3D(id, patch);
+  }
+
+  async deleteModel3D(id: string): Promise<Model3DRecord | null> {
+    return deleteModel3D(id);
   }
 
   async getOverviewPayload(): Promise<OverviewPayload> {
@@ -1787,6 +2776,94 @@ class PostgresDbAdapter implements DbAdapter {
             "createdAt" TEXT NOT NULL
           );
 
+          CREATE TABLE IF NOT EXISTS data_sources (
+            key TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            category TEXT NOT NULL,
+            mode TEXT NOT NULL,
+            status TEXT NOT NULL,
+            url TEXT NOT NULL,
+            licence TEXT NOT NULL,
+            attribution TEXT NOT NULL,
+            "lastSyncAt" TEXT,
+            "lastError" TEXT,
+            "recordCount" INTEGER NOT NULL DEFAULT 0,
+            "latencyMs" INTEGER,
+            "feedsLayers" TEXT NOT NULL DEFAULT '[]',
+            "feedsAssets" TEXT NOT NULL DEFAULT '[]'
+          );
+
+          CREATE TABLE IF NOT EXISTS asset_links (
+            "assetId" TEXT PRIMARY KEY REFERENCES assets(id) ON DELETE CASCADE,
+            "h3Res4" TEXT,
+            "h3Res5" TEXT,
+            "catchmentId" TEXT,
+            "adm1Id" TEXT,
+            "adm2Id" TEXT,
+            "aoiId" TEXT,
+            "aoiStatus" TEXT NOT NULL,
+            "neededBoundarySource" TEXT,
+            "openMeteoLat" DOUBLE PRECISION NOT NULL,
+            "openMeteoLon" DOUBLE PRECISION NOT NULL,
+            "glofasLat" DOUBLE PRECISION,
+            "glofasLon" DOUBLE PRECISION,
+            "era5Zone" TEXT,
+            "latestS2SceneId" TEXT,
+            "latestWofsSceneId" TEXT,
+            "updatedAt" TEXT NOT NULL
+          );
+
+          CREATE TABLE IF NOT EXISTS asset_footprints (
+            "assetId" TEXT PRIMARY KEY REFERENCES assets(id) ON DELETE CASCADE,
+            source TEXT NOT NULL,
+            "osmId" TEXT NOT NULL,
+            geometry TEXT NOT NULL,
+            "fetchedAt" TEXT NOT NULL
+          );
+
+          CREATE TABLE IF NOT EXISTS eo_scenes (
+            id TEXT NOT NULL,
+            "aoiId" TEXT NOT NULL,
+            provider TEXT NOT NULL,
+            datetime TEXT NOT NULL,
+            "cloudCover" DOUBLE PRECISION,
+            bbox TEXT NOT NULL,
+            "fetchedAt" TEXT NOT NULL,
+            PRIMARY KEY (id, "aoiId")
+          );
+
+          CREATE TABLE IF NOT EXISTS fire_hotspots (
+            id TEXT PRIMARY KEY,
+            provider TEXT NOT NULL,
+            title TEXT NOT NULL,
+            lat DOUBLE PRECISION NOT NULL,
+            lon DOUBLE PRECISION NOT NULL,
+            "detectedAt" TEXT NOT NULL,
+            confidence TEXT,
+            frp DOUBLE PRECISION,
+            "fetchedAt" TEXT NOT NULL
+          );
+
+          CREATE TABLE IF NOT EXISTS models_3d (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            "assetId" TEXT,
+            format TEXT NOT NULL,
+            "filePath" TEXT NOT NULL,
+            "fileSizeBytes" BIGINT NOT NULL DEFAULT 0,
+            lon DOUBLE PRECISION NOT NULL,
+            lat DOUBLE PRECISION NOT NULL,
+            "heightOffsetM" DOUBLE PRECISION NOT NULL DEFAULT 0,
+            "headingDeg" DOUBLE PRECISION NOT NULL DEFAULT 0,
+            "pitchDeg" DOUBLE PRECISION NOT NULL DEFAULT 0,
+            "rollDeg" DOUBLE PRECISION NOT NULL DEFAULT 0,
+            scale DOUBLE PRECISION NOT NULL DEFAULT 1,
+            "accuracyClass" TEXT NOT NULL DEFAULT 'approximate',
+            "sourceNote" TEXT NOT NULL DEFAULT '',
+            "createdAt" TEXT NOT NULL,
+            "updatedAt" TEXT NOT NULL
+          );
+
           ALTER TABLE observations ADD COLUMN IF NOT EXISTS soil_moisture DOUBLE PRECISION;
           ALTER TABLE simulation_runs ADD COLUMN IF NOT EXISTS "polygonResultsJson" TEXT;
         `);
@@ -1824,6 +2901,59 @@ class PostgresDbAdapter implements DbAdapter {
               ]
             );
           }
+        }
+
+        const hasIon = Boolean(process.env.VITE_CESIUM_ION_TOKEN?.trim());
+        const hasGoogleFlood = Boolean(process.env.GOOGLE_FLOOD_API_KEY?.trim());
+        const nowIso = new Date().toISOString();
+        for (const s of SEEDED_DATA_SOURCES) {
+          const initialStatus: DataSourceStatus =
+            s.key === 'cesium-terrain'
+              ? hasIon
+                ? 'live'
+                : s.defaultStatus
+              : s.key === 'google-flood' && hasGoogleFlood
+              ? 'on-demand'
+              : s.defaultStatus;
+          const initialLastSync =
+            s.defaultStatus === 'live' || (s.key === 'cesium-terrain' && hasIon) ? nowIso : null;
+          await client.query(
+            `INSERT INTO data_sources (
+              key, name, category, mode, status, url, licence, attribution,
+              "lastSyncAt", "lastError", "recordCount", "latencyMs", "feedsLayers", "feedsAssets"
+            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+            ON CONFLICT (key) DO UPDATE SET
+              name = EXCLUDED.name,
+              category = EXCLUDED.category,
+              mode = EXCLUDED.mode,
+              status = CASE
+                WHEN data_sources.status = 'planned' THEN EXCLUDED.status
+                WHEN data_sources.key = 'cesium-terrain' THEN EXCLUDED.status
+                WHEN data_sources.key = 'google-flood' AND EXCLUDED.status = 'unavailable' AND data_sources.status != 'live' THEN EXCLUDED.status
+                ELSE data_sources.status
+              END,
+              url = EXCLUDED.url,
+              licence = EXCLUDED.licence,
+              attribution = EXCLUDED.attribution,
+              "feedsLayers" = EXCLUDED."feedsLayers",
+              "feedsAssets" = EXCLUDED."feedsAssets"`,
+            [
+              s.key,
+              s.name,
+              s.category,
+              s.mode,
+              initialStatus,
+              s.url,
+              s.licence,
+              s.attribution,
+              initialLastSync,
+              null,
+              s.defaultRecordCount,
+              null,
+              JSON.stringify(s.feedsLayers),
+              JSON.stringify(s.feedsAssets),
+            ]
+          );
         }
         this.initialized = true;
       } finally {
@@ -2379,15 +3509,364 @@ class PostgresDbAdapter implements DbAdapter {
     return res.rows.map(mapRiskScoreRow);
   }
 
+  async listDataSources(): Promise<DataSourceRecord[]> {
+    await this.init();
+    const res = await this.pool.query<Record<string, unknown>>(
+      'SELECT * FROM data_sources ORDER BY key ASC'
+    );
+    return res.rows.map(mapDataSourceRow);
+  }
+
+  async updateDataSourceState(
+    key: string,
+    patch: Partial<
+      Pick<DataSourceRecord, 'status' | 'mode' | 'lastSyncAt' | 'lastError' | 'recordCount' | 'latencyMs'>
+    >
+  ): Promise<DataSourceRecord | null> {
+    await this.init();
+    const curRes = await this.pool.query<Record<string, unknown>>(
+      'SELECT * FROM data_sources WHERE key = $1',
+      [key]
+    );
+    if (!curRes.rows[0]) return null;
+    const cur = mapDataSourceRow(curRes.rows[0]);
+    const nextStatus = patch.status ?? cur.status;
+    const nextMode = patch.mode ?? cur.mode;
+    const nextLastSync = patch.lastSyncAt !== undefined ? patch.lastSyncAt : cur.lastSyncAt;
+    const nextLastError = patch.lastError !== undefined ? patch.lastError : cur.lastError;
+    const nextRecordCount = patch.recordCount !== undefined ? patch.recordCount : cur.recordCount;
+    const nextLatencyMs = patch.latencyMs !== undefined ? patch.latencyMs : cur.latencyMs;
+
+    await this.pool.query(
+      `UPDATE data_sources
+       SET status = $1, mode = $2, "lastSyncAt" = $3, "lastError" = $4, "recordCount" = $5, "latencyMs" = $6
+       WHERE key = $7`,
+      [nextStatus, nextMode, nextLastSync, nextLastError, nextRecordCount, nextLatencyMs, key]
+    );
+    const updated = await this.pool.query<Record<string, unknown>>(
+      'SELECT * FROM data_sources WHERE key = $1',
+      [key]
+    );
+    return updated.rows[0] ? mapDataSourceRow(updated.rows[0]) : null;
+  }
+
+  async upsertAssetLinks(rows: AssetLinkRecord[]): Promise<number> {
+    if (rows.length === 0) return 0;
+    await this.withTx(async (client) => {
+      for (const r of rows) {
+        await client.query(
+          `INSERT INTO asset_links (
+            "assetId", "h3Res4", "h3Res5", "catchmentId", "adm1Id", "adm2Id", "aoiId", "aoiStatus",
+            "neededBoundarySource", "openMeteoLat", "openMeteoLon", "glofasLat", "glofasLon",
+            "era5Zone", "latestS2SceneId", "latestWofsSceneId", "updatedAt"
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
+          ON CONFLICT ("assetId") DO UPDATE SET
+            "h3Res4" = EXCLUDED."h3Res4",
+            "h3Res5" = EXCLUDED."h3Res5",
+            "catchmentId" = EXCLUDED."catchmentId",
+            "adm1Id" = EXCLUDED."adm1Id",
+            "adm2Id" = EXCLUDED."adm2Id",
+            "aoiId" = EXCLUDED."aoiId",
+            "aoiStatus" = EXCLUDED."aoiStatus",
+            "neededBoundarySource" = EXCLUDED."neededBoundarySource",
+            "openMeteoLat" = EXCLUDED."openMeteoLat",
+            "openMeteoLon" = EXCLUDED."openMeteoLon",
+            "glofasLat" = EXCLUDED."glofasLat",
+            "glofasLon" = EXCLUDED."glofasLon",
+            "era5Zone" = EXCLUDED."era5Zone",
+            "latestS2SceneId" = COALESCE(EXCLUDED."latestS2SceneId", asset_links."latestS2SceneId"),
+            "latestWofsSceneId" = COALESCE(EXCLUDED."latestWofsSceneId", asset_links."latestWofsSceneId"),
+            "updatedAt" = EXCLUDED."updatedAt"`,
+          [
+            r.assetId,
+            r.h3Res4,
+            r.h3Res5,
+            r.catchmentId,
+            r.adm1Id,
+            r.adm2Id,
+            r.aoiId,
+            r.aoiStatus,
+            r.neededBoundarySource,
+            r.openMeteoLat,
+            r.openMeteoLon,
+            r.glofasLat,
+            r.glofasLon,
+            r.era5Zone,
+            r.latestS2SceneId,
+            r.latestWofsSceneId,
+            r.updatedAt,
+          ]
+        );
+      }
+    });
+    return rows.length;
+  }
+
+  async listAssetLinks(): Promise<AssetLinkRecord[]> {
+    await this.init();
+    const res = await this.pool.query<Record<string, unknown>>(
+      'SELECT * FROM asset_links ORDER BY "assetId" ASC'
+    );
+    return res.rows.map(mapAssetLinkRow);
+  }
+
+  async getAssetLink(assetId: string): Promise<AssetLinkRecord | null> {
+    await this.init();
+    const res = await this.pool.query<Record<string, unknown>>(
+      'SELECT * FROM asset_links WHERE "assetId" = $1',
+      [assetId]
+    );
+    return res.rows[0] ? mapAssetLinkRow(res.rows[0]) : null;
+  }
+
+  async updateAssetLatestScenes(
+    assetId: string,
+    patch: { latestS2SceneId?: string | null; latestWofsSceneId?: string | null }
+  ): Promise<void> {
+    await this.init();
+    const nowIso = new Date().toISOString();
+    if (patch.latestS2SceneId !== undefined) {
+      await this.pool.query(
+        'UPDATE asset_links SET "latestS2SceneId" = $1, "updatedAt" = $2 WHERE "assetId" = $3',
+        [patch.latestS2SceneId, nowIso, assetId]
+      );
+    }
+    if (patch.latestWofsSceneId !== undefined) {
+      await this.pool.query(
+        'UPDATE asset_links SET "latestWofsSceneId" = $1, "updatedAt" = $2 WHERE "assetId" = $3',
+        [patch.latestWofsSceneId, nowIso, assetId]
+      );
+    }
+  }
+
+  async upsertAssetFootprint(row: AssetFootprintRecord): Promise<void> {
+    await this.init();
+    await this.pool.query(
+      `INSERT INTO asset_footprints ("assetId", source, "osmId", geometry, "fetchedAt")
+       VALUES ($1,$2,$3,$4,$5)
+       ON CONFLICT ("assetId") DO UPDATE SET
+         source = EXCLUDED.source,
+         "osmId" = EXCLUDED."osmId",
+         geometry = EXCLUDED.geometry,
+         "fetchedAt" = EXCLUDED."fetchedAt"`,
+      [row.assetId, row.source, row.osmId, JSON.stringify(row.geometry), row.fetchedAt]
+    );
+  }
+
+  async listAssetFootprints(): Promise<AssetFootprintRecord[]> {
+    await this.init();
+    const res = await this.pool.query<Record<string, unknown>>(
+      'SELECT * FROM asset_footprints ORDER BY "assetId" ASC'
+    );
+    return res.rows.map(mapAssetFootprintRow);
+  }
+
+  async getAssetFootprint(assetId: string): Promise<AssetFootprintRecord | null> {
+    await this.init();
+    const res = await this.pool.query<Record<string, unknown>>(
+      'SELECT * FROM asset_footprints WHERE "assetId" = $1',
+      [assetId]
+    );
+    return res.rows[0] ? mapAssetFootprintRow(res.rows[0]) : null;
+  }
+
+  async upsertEoScenes(rows: EoSceneRecord[]): Promise<number> {
+    if (rows.length === 0) return 0;
+    await this.withTx(async (client) => {
+      for (const r of rows) {
+        await client.query(
+          `INSERT INTO eo_scenes (id, "aoiId", provider, datetime, "cloudCover", bbox, "fetchedAt")
+           VALUES ($1,$2,$3,$4,$5,$6,$7)
+           ON CONFLICT (id, "aoiId") DO UPDATE SET
+             provider = EXCLUDED.provider,
+             datetime = EXCLUDED.datetime,
+             "cloudCover" = EXCLUDED."cloudCover",
+             bbox = EXCLUDED.bbox,
+             "fetchedAt" = EXCLUDED."fetchedAt"`,
+          [r.id, r.aoiId, r.provider, r.datetime, r.cloudCover, JSON.stringify(r.bbox), r.fetchedAt]
+        );
+      }
+    });
+    return rows.length;
+  }
+
+  async listEoScenes(aoiId?: string): Promise<EoSceneRecord[]> {
+    await this.init();
+    const res = aoiId
+      ? await this.pool.query<Record<string, unknown>>(
+          'SELECT * FROM eo_scenes WHERE "aoiId" = $1 ORDER BY datetime DESC',
+          [aoiId]
+        )
+      : await this.pool.query<Record<string, unknown>>(
+          'SELECT * FROM eo_scenes ORDER BY datetime DESC'
+        );
+    return res.rows.map(mapEoSceneRow);
+  }
+
+  async replaceFireHotspots(rows: FireHotspotRecord[]): Promise<number> {
+    await this.withTx(async (client) => {
+      await client.query('DELETE FROM fire_hotspots');
+      for (const r of rows) {
+        await client.query(
+          `INSERT INTO fire_hotspots (id, provider, title, lat, lon, "detectedAt", confidence, frp, "fetchedAt")
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+          [r.id, r.provider, r.title, r.lat, r.lon, r.detectedAt, r.confidence, r.frp, r.fetchedAt]
+        );
+      }
+    });
+    return rows.length;
+  }
+
+  async listFireHotspots(): Promise<FireHotspotRecord[]> {
+    await this.init();
+    const res = await this.pool.query<Record<string, unknown>>(
+      'SELECT * FROM fire_hotspots ORDER BY "detectedAt" DESC'
+    );
+    return res.rows.map(mapFireHotspotRow);
+  }
+
+  private async syncModels3DSourceCountPg(): Promise<void> {
+    const cntRes = await this.pool.query<{ cnt: string }>('SELECT COUNT(*) AS cnt FROM models_3d');
+    const cnt = Number(cntRes.rows[0]?.cnt ?? 0);
+    await this.pool.query(
+      `UPDATE data_sources SET "recordCount" = $1, "lastSyncAt" = COALESCE("lastSyncAt", $2) WHERE key = 'models-3d'`,
+      [cnt, new Date().toISOString()]
+    );
+  }
+
+  async insertModel3D(record: Model3DRecord): Promise<Model3DRecord> {
+    await this.init();
+    await this.pool.query(
+      `INSERT INTO models_3d (
+        id, name, "assetId", format, "filePath", "fileSizeBytes",
+        lon, lat, "heightOffsetM", "headingDeg", "pitchDeg", "rollDeg", scale,
+        "accuracyClass", "sourceNote", "createdAt", "updatedAt"
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`,
+      [
+        record.id,
+        record.name,
+        record.assetId,
+        record.format,
+        record.filePath,
+        record.fileSizeBytes,
+        record.lon,
+        record.lat,
+        record.heightOffsetM,
+        record.headingDeg,
+        record.pitchDeg,
+        record.rollDeg,
+        record.scale,
+        record.accuracyClass,
+        record.sourceNote,
+        record.createdAt,
+        record.updatedAt,
+      ]
+    );
+    await this.syncModels3DSourceCountPg();
+    return record;
+  }
+
+  async listModels3D(): Promise<Model3DRecord[]> {
+    await this.init();
+    const res = await this.pool.query<Record<string, unknown>>(
+      'SELECT * FROM models_3d ORDER BY "createdAt" DESC'
+    );
+    return res.rows.map(mapModel3DRow);
+  }
+
+  async getModel3D(id: string): Promise<Model3DRecord | null> {
+    await this.init();
+    const res = await this.pool.query<Record<string, unknown>>(
+      'SELECT * FROM models_3d WHERE id = $1',
+      [id]
+    );
+    return res.rows[0] ? mapModel3DRow(res.rows[0]) : null;
+  }
+
+  async updateModel3D(id: string, patch: Model3DPatch): Promise<Model3DRecord | null> {
+    const current = await this.getModel3D(id);
+    if (!current) return null;
+    const next: Model3DRecord = {
+      ...current,
+      name: patch.name !== undefined ? patch.name : current.name,
+      assetId: patch.assetId !== undefined ? patch.assetId : current.assetId,
+      lon: patch.lon !== undefined ? patch.lon : current.lon,
+      lat: patch.lat !== undefined ? patch.lat : current.lat,
+      heightOffsetM: patch.heightOffsetM !== undefined ? patch.heightOffsetM : current.heightOffsetM,
+      headingDeg: patch.headingDeg !== undefined ? patch.headingDeg : current.headingDeg,
+      pitchDeg: patch.pitchDeg !== undefined ? patch.pitchDeg : current.pitchDeg,
+      rollDeg: patch.rollDeg !== undefined ? patch.rollDeg : current.rollDeg,
+      scale: patch.scale !== undefined ? patch.scale : current.scale,
+      accuracyClass: patch.accuracyClass !== undefined ? patch.accuracyClass : current.accuracyClass,
+      sourceNote: patch.sourceNote !== undefined ? patch.sourceNote : current.sourceNote,
+      updatedAt: new Date().toISOString(),
+    };
+    await this.pool.query(
+      `UPDATE models_3d SET
+        name = $1, "assetId" = $2, lon = $3, lat = $4, "heightOffsetM" = $5,
+        "headingDeg" = $6, "pitchDeg" = $7, "rollDeg" = $8, scale = $9,
+        "accuracyClass" = $10, "sourceNote" = $11, "updatedAt" = $12
+       WHERE id = $13`,
+      [
+        next.name,
+        next.assetId,
+        next.lon,
+        next.lat,
+        next.heightOffsetM,
+        next.headingDeg,
+        next.pitchDeg,
+        next.rollDeg,
+        next.scale,
+        next.accuracyClass,
+        next.sourceNote,
+        next.updatedAt,
+        id,
+      ]
+    );
+    return this.getModel3D(id);
+  }
+
+  async deleteModel3D(id: string): Promise<Model3DRecord | null> {
+    const current = await this.getModel3D(id);
+    if (!current) return null;
+    await this.pool.query('DELETE FROM models_3d WHERE id = $1', [id]);
+    await this.syncModels3DSourceCountPg();
+    return current;
+  }
+
   async getOverviewPayload(): Promise<OverviewPayload> {
-    const [assets, allObs, allScores, alerts, lastIngest] = await Promise.all([
+    const [
+      assets,
+      allObs,
+      allScores,
+      alerts,
+      lastIngest,
+      dataSources,
+      assetLinks,
+      assetFootprints,
+      fireHotspots,
+    ] = await Promise.all([
       this.listAssets(),
       this.listObservations(),
       this.listRiskScores(),
       this.listAlerts(),
       this.getLastIngestRun(),
+      this.listDataSources(),
+      this.listAssetLinks(),
+      this.listAssetFootprints(),
+      this.listFireHotspots(),
     ]);
-    return buildOverviewFromParts(assets, allObs, allScores, alerts, lastIngest);
+    return buildOverviewFromParts(
+      assets,
+      allObs,
+      allScores,
+      alerts,
+      lastIngest,
+      dataSources,
+      assetLinks,
+      assetFootprints,
+      fireHotspots
+    );
   }
 }
 

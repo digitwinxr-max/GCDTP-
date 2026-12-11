@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import {
   BookOpen,
+  Box,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -18,12 +19,13 @@ import {
 import type { DemoModeId, PolygonRiskRecord } from '../types/gcdtp';
 import { LayerManagerDrawer, type LayerManagerDrawerProps } from './LayerManagerDrawer';
 
-export type ActiveLeftDrawer = 'views' | 'layers' | 'advisor' | 'story' | null;
+export type ActiveLeftDrawer = 'views' | 'layers' | 'models' | 'advisor' | 'story' | null;
 
 interface IconRailProps {
   activeDrawer: ActiveLeftDrawer;
   onSelectDrawer: (drawer: Exclude<ActiveLeftDrawer, null>) => void;
   activeLayerCount: number;
+  modelCount?: number;
   storyTourActive: boolean;
 }
 
@@ -31,6 +33,7 @@ export const IconRail: React.FC<IconRailProps> = ({
   activeDrawer,
   onSelectDrawer,
   activeLayerCount,
+  modelCount = 0,
   storyTourActive,
 }) => {
   const items: Array<{
@@ -50,6 +53,12 @@ export const IconRail: React.FC<IconRailProps> = ({
       label: 'Layers',
       icon: <Layers className="w-4 h-4" />,
       badge: activeLayerCount > 0 ? activeLayerCount : undefined,
+    },
+    {
+      id: 'models',
+      label: '3D Models',
+      icon: <Box className="w-4 h-4" />,
+      badge: modelCount > 0 ? modelCount : undefined,
     },
     {
       id: 'advisor',
@@ -487,6 +496,7 @@ export const LeftWorkspaceDock: React.FC<{
   onSelectDrawer: (drawer: Exclude<ActiveLeftDrawer, null>) => void;
   onCloseDrawer: () => void;
   activeLayerCount: number;
+  modelCount?: number;
   storyTourActive: boolean;
   demoMode: DemoModeId;
   onChangeDemoMode: (mode: DemoModeId) => void;
@@ -495,6 +505,7 @@ export const LeftWorkspaceDock: React.FC<{
   catchmentSummary: ViewsPanelProps['catchmentSummary'];
   heatAdvisory: ViewsPanelProps['heatAdvisory'];
   layerDrawerProps: LayerManagerDrawerProps;
+  modelsDrawerContent?: React.ReactNode;
   advisorDrawerContent?: React.ReactNode;
   storyStops: StoryStopItem[];
   storyStopIdx: number;
@@ -505,6 +516,7 @@ export const LeftWorkspaceDock: React.FC<{
   onSelectDrawer,
   onCloseDrawer,
   activeLayerCount,
+  modelCount = 0,
   storyTourActive,
   demoMode,
   onChangeDemoMode,
@@ -513,6 +525,7 @@ export const LeftWorkspaceDock: React.FC<{
   catchmentSummary,
   heatAdvisory,
   layerDrawerProps,
+  modelsDrawerContent,
   advisorDrawerContent,
   storyStops,
   storyStopIdx,
@@ -524,6 +537,7 @@ export const LeftWorkspaceDock: React.FC<{
       activeDrawer={activeDrawer}
       onSelectDrawer={onSelectDrawer}
       activeLayerCount={activeLayerCount}
+      modelCount={modelCount}
       storyTourActive={storyTourActive}
     />
     {activeDrawer && (
@@ -540,6 +554,7 @@ export const LeftWorkspaceDock: React.FC<{
           />
         )}
         {activeDrawer === 'layers' && <LayerManagerDrawer {...layerDrawerProps} />}
+        {activeDrawer === 'models' && modelsDrawerContent}
         {activeDrawer === 'advisor' && advisorDrawerContent}
         {activeDrawer === 'story' && (
           <StoryPanel

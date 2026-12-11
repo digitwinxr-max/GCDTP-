@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -6,18 +6,40 @@ import {
   Compass,
   Database,
   Layers,
+  Navigation,
   PlayCircle,
+  RefreshCw,
+  Satellite,
   X,
 } from 'lucide-react';
 import type {
   AlertLogRecord,
   AlertStatus,
+  AssetFootprintRecord,
+  AssetLinkRecord,
   AssetRecord,
+  DataSourceRecord,
   InspectedPolygonInfo,
   OverviewPayload,
   UnifiedAlert,
 } from '../types/gcdtp';
 import { RightTelemetryPanel } from './RightTelemetryPanel';
+
+interface AssetLineageResponse {
+  link: AssetLinkRecord | null;
+  footprint: AssetFootprintRecord | null;
+  boundaryRecord: {
+    id: string;
+    name: string;
+    placeType: string;
+    source: string;
+    license: string;
+    verificationStatus: string;
+    bbox: [number, number, number, number] | null;
+    neededBoundarySource: string | null;
+  } | null;
+  sources: DataSourceRecord[];
+}
 
 export type ContextPanelTab = 'overview' | 'timeline' | 'lineage' | 'actions';
 
@@ -33,6 +55,8 @@ interface ContextPanelProps {
   onOpenAdvisor: () => void;
   onOpenSimulationLab: () => void;
   onOpenSourcesModal: () => void;
+  onRefreshOverview?: () => Promise<void> | void;
+  onFlyToTarget?: (target: string) => void;
   onClose: () => void;
   activeTab?: ContextPanelTab;
   onChangeTab?: (tab: ContextPanelTab) => void;
@@ -60,6 +84,8 @@ export const ContextPanel: React.FC<ContextPanelProps> = ({
   onOpenAdvisor,
   onOpenSimulationLab,
   onOpenSourcesModal,
+  onRefreshOverview,
+  onFlyToTarget,
   onClose,
   activeTab: controlledTab,
   onChangeTab,
@@ -67,6 +93,77 @@ export const ContextPanel: React.FC<ContextPanelProps> = ({
   const [localTab, setLocalTab] = useState<ContextPanelTab>('overview');
   const activeTab = controlledTab ?? localTab;
   const setActiveTab = onChangeTab ?? setLocalTab;
+  const [lineageData, setLineageData] = useState<AssetLineageResponse | null>(null);
+  const [lineageLoading, setLineageLoading] = useState(false);
+  const [eoQuerying, setEoQuerying] = useState(false);
+  const [eoQueryNotice, setEoQueryNotice] = useState<string | null>(null);
+
+  const selectedAssetIdForLineage = selectedAsset?.asset.id ?? null;
+
+  const handleQueryAssetEo = async (assetId: string) => {
+    setEoQuerying(true);
+    setEoQueryNotice(null);
+    try {
+      const res = await fetch(`/api/lineage/${encodeURIComponent(assetId)}/query-eo`, {
+        method: 'POST',
+      });
+      const data = (await res.json()) as AssetLineageResponse & {
+        error?: string;
+        queryResult?: {
+          s2Scenes?: unknown[];
+          wofsScenes?: unknown[];
+          errors?: string[];
+        };
+      };
+      if (!res.ok) {
+        setEoQueryNotice(data.error || `EO query failed (HTTP ${res.status})`);
+      } else {
+        setLineageData({
+          link: data.link,
+          footprint: data.footprint,
+          boundaryRecord: data.boundaryRecord,
+          sources: data.sources,
+        });
+        const s2Count = data.queryResult?.s2Scenes?.length ?? 0;
+        const wofsCount = data.queryResult?.wofsScenes?.length ?? 0;
+        const errList = data.queryResult?.errors ?? [];
+        setEoQueryNotice(
+          errList.length > 0
+            ? errList.join(' · ')
+            : `Synced ${s2Count} Sentinel-2 and ${wofsCount} WOfS scenes.`
+        );
+        await onRefreshOverview?.();
+      }
+    } catch (err) {
+      setEoQueryNotice(err instanceof Error ? err.message : 'EO STAC query failed.');
+    } finally {
+      setEoQuerying(false);
+    }
+  };
+
+  useEffect(() => {
+    setEoQueryNotice(null);
+    if (activeTab !== 'lineage' || !selectedAssetIdForLineage) {
+      setLineageData(null);
+      return;
+    }
+    let active = true;
+    setLineageLoading(true);
+    fetch(`/api/lineage/${encodeURIComponent(selectedAssetIdForLineage)}`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: AssetLineageResponse | null) => {
+        if (active && data) {
+          setLineageData(data);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setLineageLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [activeTab, selectedAssetIdForLineage]);
 
   const portfolioSummary = useMemo(() => {
     const assets = overview?.assets ?? [];
@@ -484,40 +581,220 @@ export const ContextPanel: React.FC<ContextPanelProps> = ({
 
         {activeTab === 'lineage' && (
           <div className="p-4 space-y-3">
-            <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-3.5 space-y-2.5">
-              <div className="flex items-center gap-2 text-teal-300 font-semibold">
-                <Database className="w-4 h-4 shrink-0" />
-                <span>Data Lineage &amp; Provenance</span>
-              </div>
-              <p className="text-xs text-slate-300 leading-relaxed">
-                Full interactive provenance graph and upstream sensor lineage view is scheduled for Sprint 5. Current selection provenance is read directly from SQLite records below:
-              </p>
-              <div className="bg-slate-950/80 border border-slate-800 rounded-lg p-3 space-y-1.5 text-xs font-mono">
-                <div className="flex justify-between gap-2">
-                  <span className="font-sans text-slate-400">Sync mode</span>
-                  <span className="text-slate-100">{overview?.syncMode ?? 'no-data'}</span>
+            <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-3.5 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-teal-300 font-semibold">
+                  <Database className="w-4 h-4 shrink-0" />
+                  <span>Data Lineage &amp; Provenance</span>
                 </div>
-                <div className="flex justify-between gap-2">
-                  <span className="font-sans text-slate-400">Last ingest</span>
-                  <span className="text-slate-100 tabular-nums">
-                    {overview?.lastSyncAt
-                      ? overview.lastSyncAt.slice(0, 16).replace('T', ' ')
-                      : 'none'}
-                  </span>
-                </div>
-                {inspectedPolygon?.record && (
-                  <div className="flex justify-between gap-2">
-                    <span className="font-sans text-slate-400">Polygon source</span>
-                    <span className="text-teal-300 truncate">{inspectedPolygon.record.source}</span>
-                  </div>
-                )}
-                {selectedLatestObs && (
-                  <div className="flex justify-between gap-2">
-                    <span className="font-sans text-slate-400">Asset feed</span>
-                    <span className="text-teal-300 truncate">{selectedLatestObs.source}</span>
-                  </div>
+                {selectedAsset && onFlyToTarget && (
+                  <button
+                    type="button"
+                    onClick={() => onFlyToTarget(selectedAsset.asset.id)}
+                    className="px-2.5 py-1 rounded-md bg-slate-950 border border-slate-700 hover:border-[#1B7F79] text-xs text-teal-300 hover:text-white flex items-center gap-1 cursor-pointer"
+                  >
+                    <Navigation className="w-3 h-3" />
+                    <span>Fly to</span>
+                  </button>
                 )}
               </div>
+
+              {selectedAsset ? (
+                lineageLoading && !lineageData ? (
+                  <p className="text-xs text-slate-300">Loading lineage from SQLite...</p>
+                ) : (
+                  (() => {
+                    const link =
+                      lineageData?.link ??
+                      overview?.assetLinks?.find((l) => l.assetId === selectedAsset.asset.id) ??
+                      null;
+                    const boundary = lineageData?.boundaryRecord ?? null;
+                    const fp = lineageData?.footprint ?? null;
+                    return (
+                      <div className="space-y-2.5 text-xs">
+                        <div className="bg-slate-950/80 border border-slate-800 rounded-lg p-3 space-y-1.5 font-mono">
+                          <div className="flex justify-between gap-2">
+                            <span className="font-sans text-slate-400">H3 Res-4 / Res-5</span>
+                            <span className="text-slate-100 truncate">
+                              {link?.h3Res4 ?? '—'} · {link?.h3Res5 ?? '—'}
+                            </span>
+                          </div>
+                          <div className="flex justify-between gap-2">
+                            <span className="font-sans text-slate-400">Catchment</span>
+                            <span className="text-slate-100 truncate">{link?.catchmentId ?? '—'}</span>
+                          </div>
+                          <div className="flex justify-between gap-2">
+                            <span className="font-sans text-slate-400">ADM1 District</span>
+                            <span className="text-slate-100 truncate">{link?.adm1Id ?? '—'}</span>
+                          </div>
+                          <div className="flex justify-between gap-2">
+                            <span className="font-sans text-slate-400">ADM2 Sub-district</span>
+                            <span className="text-slate-100 truncate">{link?.adm2Id ?? '—'}</span>
+                          </div>
+                          <div className="flex justify-between gap-2">
+                            <span className="font-sans text-slate-400">Open-Meteo Grid</span>
+                            <span className="text-slate-100 tabular-nums">
+                              {link
+                                ? `${link.openMeteoLat.toFixed(3)}, ${link.openMeteoLon.toFixed(3)}`
+                                : '—'}
+                            </span>
+                          </div>
+                          <div className="flex justify-between gap-2">
+                            <span className="font-sans text-slate-400">GloFAS Grid</span>
+                            <span className="text-slate-100 tabular-nums">
+                              {link?.glofasLat !== null && link?.glofasLon !== null && link
+                                ? `${link.glofasLat.toFixed(3)}, ${link.glofasLon.toFixed(3)}`
+                                : 'N/A (non-hydro)'}
+                            </span>
+                          </div>
+                          <div className="flex justify-between gap-2">
+                            <span className="font-sans text-slate-400">ERA5 Zone</span>
+                            <span className="text-slate-100">{link?.era5Zone ?? '—'}</span>
+                          </div>
+                          <div className="flex justify-between gap-2">
+                            <span className="font-sans text-slate-400">Latest Sentinel-2</span>
+                            <span className="text-teal-300 truncate">
+                              {eoQuerying
+                                ? 'Querying...'
+                                : link?.latestS2SceneId ?? 'No scene in lookback'}
+                            </span>
+                          </div>
+                          <div className="flex justify-between gap-2">
+                            <span className="font-sans text-slate-400">Latest WOfS</span>
+                            <span className="text-teal-300 truncate">
+                              {eoQuerying
+                                ? 'Querying...'
+                                : link?.latestWofsSceneId ?? 'No scene in lookback'}
+                            </span>
+                          </div>
+                          <div className="pt-1.5 border-t border-slate-800/80 flex items-center justify-between gap-2 font-sans">
+                            <span className="text-slate-400 truncate">
+                              {eoQueryNotice ?? 'Planetary Computer S2 + DE Africa WOfS'}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => void handleQueryAssetEo(selectedAsset.asset.id)}
+                              disabled={eoQuerying}
+                              className="px-2.5 py-1 rounded-md bg-slate-900 border border-slate-700 hover:border-[#1B7F79] text-xs text-teal-200 hover:text-white flex items-center gap-1 cursor-pointer disabled:opacity-50 shrink-0"
+                            >
+                              {eoQuerying ? (
+                                <RefreshCw className="w-3 h-3 animate-spin" />
+                              ) : (
+                                <Satellite className="w-3 h-3" />
+                              )}
+                              <span>{eoQuerying ? 'Querying...' : 'Query EO'}</span>
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="bg-slate-950/80 border border-slate-800 rounded-lg p-3 space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-semibold text-slate-200">Boundary / Footprint</span>
+                            <span
+                              className={`px-2 py-0.5 rounded border text-xs ${
+                                link?.aoiStatus === 'verified'
+                                  ? 'bg-emerald-950/60 border-emerald-500/40 text-emerald-300'
+                                  : link?.aoiStatus === 'osm-unofficial'
+                                  ? 'bg-amber-950/60 border-amber-500/40 text-amber-300'
+                                  : 'bg-slate-900 border-slate-700 text-slate-300'
+                              }`}
+                            >
+                              {link?.aoiStatus ?? 'pending'}
+                            </span>
+                          </div>
+                          {fp && (
+                            <div className="text-xs text-amber-200">
+                              OSM Footprint: <span className="font-mono">{fp.osmId}</span> (ODbL · unofficial, synced{' '}
+                              {fp.fetchedAt.slice(0, 16).replace('T', ' ')})
+                            </div>
+                          )}
+                          {boundary && boundary.verificationStatus === 'verified' && (
+                            <div className="text-xs text-emerald-200">
+                              Verified AOI: <span className="font-mono">{boundary.id}</span> ({boundary.source})
+                            </div>
+                          )}
+                          {link?.neededBoundarySource && (
+                            <div className="text-xs text-slate-400 leading-snug">
+                              Needed official polygon: {link.neededBoundarySource}
+                            </div>
+                          )}
+                        </div>
+
+                        {lineageData?.sources && lineageData.sources.length > 0 && (
+                          <div className="bg-slate-950/80 border border-slate-800 rounded-lg p-3 space-y-1.5">
+                            <div className="font-semibold text-slate-200">Linked feeds ({lineageData.sources.length})</div>
+                            {lineageData.sources.map((src) => (
+                              <div key={src.key} className="flex items-center justify-between gap-2 text-xs">
+                                <span className="text-slate-300 truncate">{src.name}</span>
+                                <span className="font-mono text-teal-300 shrink-0">
+                                  {src.status} · {src.lastSyncAt ? src.lastSyncAt.slice(11, 16) : '—'}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()
+                )
+              ) : (
+                <div className="space-y-2.5">
+                  <div className="bg-slate-950/80 border border-slate-800 rounded-lg p-3 space-y-1.5 text-xs font-mono">
+                    <div className="flex justify-between gap-2">
+                      <span className="font-sans text-slate-400">Sync mode</span>
+                      <span className="text-slate-100">{overview?.syncMode ?? 'no-data'}</span>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <span className="font-sans text-slate-400">Last ingest</span>
+                      <span className="text-slate-100 tabular-nums">
+                        {overview?.lastSyncAt
+                          ? overview.lastSyncAt.slice(0, 16).replace('T', ' ')
+                          : 'none'}
+                      </span>
+                    </div>
+                    {inspectedPolygon?.record && (
+                      <div className="flex justify-between gap-2">
+                        <span className="font-sans text-slate-400">Polygon source</span>
+                        <span className="text-teal-300 truncate">{inspectedPolygon.record.source}</span>
+                      </div>
+                    )}
+                  </div>
+
+                  {overview?.assetLinks && overview.assetLinks.length > 0 && (
+                    <div className="bg-slate-950/80 border border-slate-800 rounded-lg p-3 space-y-1.5">
+                      <div className="font-semibold text-slate-200 text-xs">
+                        Portfolio AOI &amp; Footprint Lineage ({overview.assetLinks.length})
+                      </div>
+                      <div className="space-y-1 max-h-48 overflow-y-auto">
+                        {overview.assetLinks.map((lnk) => (
+                          <div key={lnk.assetId} className="flex items-center justify-between gap-2 text-xs">
+                            <button
+                              type="button"
+                              onClick={() => onSelectAssetById(lnk.assetId)}
+                              className="font-mono text-teal-300 hover:underline cursor-pointer"
+                            >
+                              {lnk.assetId}
+                            </button>
+                            <span className="text-slate-400 truncate flex-1">{lnk.catchmentId ?? lnk.h3Res4 ?? '—'}</span>
+                            <span className="font-mono text-slate-200 shrink-0">{lnk.aoiStatus}</span>
+                            {onFlyToTarget && (
+                              <button
+                                type="button"
+                                onClick={() => onFlyToTarget(lnk.assetId)}
+                                className="text-teal-300 hover:text-white cursor-pointer"
+                                title={`Fly to ${lnk.assetId}`}
+                              >
+                                <Navigation className="w-3 h-3" />
+                              </button>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
               <button
                 type="button"
                 onClick={onOpenSourcesModal}

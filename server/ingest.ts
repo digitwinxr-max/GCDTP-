@@ -5,8 +5,10 @@ import type {
   PolygonRiskRecord,
   TwinAsset,
 } from '../src/types/gcdtp.ts';
+import { activateAllSources, activateEnsembleProbeConnector } from './connectors.ts';
 import { getDbAdapter, type AssetObservationWithSoil } from './db.ts';
 import { getGeoCatalog, type GeoPolygonCentroid } from './geoCatalog.ts';
+import { computeAssetLinks, syncOsmAssetFootprints } from './lineage.ts';
 import {
   buildBaselineLookupByRegion,
   computePolygonRiskSeries,
@@ -139,6 +141,26 @@ async function fetchJsonWithTimeout(url: string, timeoutMs = 15000): Promise<unk
   }
 }
 
+async function fetchJsonWithRetry(
+  url: string,
+  timeoutMs = 15000,
+  retries = 2
+): Promise<unknown> {
+  let lastErr: unknown = null;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      return await fetchJsonWithTimeout(url, timeoutMs);
+    } catch (err) {
+      lastErr = err;
+      if (attempt < retries) {
+        await new Promise((r) => setTimeout(r, 450 * (attempt + 1)));
+        continue;
+      }
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error('Open-Meteo request failed');
+}
+
 function aggregateHourlySoilMoistureToDaily(
   hourly?: OpenMeteoDailyPayload['hourly']
 ): Map<string, number> {
@@ -199,7 +221,7 @@ export async function ensureEra5Baselines(options?: {
     const payloads = await Promise.all(
       climateZones.map(async (z) => {
         const url = `${archiveHost}?latitude=${z.lat.toFixed(4)}&longitude=${z.lon.toFixed(4)}&start_date=1995-01-01&end_date=2024-12-31&daily=temperature_2m_max,precipitation_sum&timezone=Africa%2FGaborone`;
-        const raw = await fetchJsonWithTimeout(url, 20000);
+        const raw = await fetchJsonWithRetry(url, 28000, 1);
         return (Array.isArray(raw) ? raw[0] : raw) as OpenMeteoDailyPayload;
       })
     );
@@ -347,7 +369,8 @@ export async function ingestPolygonRisks(options?: {
   const hasEra5Baseline = baselines.length > 0;
   const fallbackBaseline = baselineMap.values().next().value;
 
-  const forecastBatches = chunkArray(targets, OPEN_METEO_MAX_BATCH);
+  const polyBatchSize = 60;
+  const forecastBatches = chunkArray(targets, polyBatchSize);
   const forecastByTargetIdx = new Map<number, OpenMeteoDailyPayload>();
 
   for (let bIdx = 0; bIdx < forecastBatches.length; bIdx++) {
@@ -355,17 +378,17 @@ export async function ingestPolygonRisks(options?: {
     const lats = batch.map((t) => t.lat.toFixed(4)).join(',');
     const lons = batch.map((t) => t.lon.toFixed(4)).join(',');
     const url = `${forecastHost}?latitude=${lats}&longitude=${lons}&daily=precipitation_sum,temperature_2m_max,et0_fao_evapotranspiration&hourly=soil_moisture_0_to_7cm&past_days=14&forecast_days=8&timezone=Africa%2FGaborone`;
-    const raw = await fetchJsonWithTimeout(url, 18000);
+    const raw = await fetchJsonWithRetry(url, 20000, 2);
     const payloads = (Array.isArray(raw) ? raw : [raw]) as OpenMeteoDailyPayload[];
     batch.forEach((_, idx) => {
-      const globalIdx = bIdx * OPEN_METEO_MAX_BATCH + idx;
+      const globalIdx = bIdx * polyBatchSize + idx;
       forecastByTargetIdx.set(globalIdx, payloads[idx] ?? payloads[0]);
     });
   }
 
   // Fetch GloFAS river discharge for catchments + adm1
   const hydroTargets = [...catalog.catchments, ...catalog.adm1];
-  const hydroBatches = chunkArray(hydroTargets, OPEN_METEO_MAX_BATCH);
+  const hydroBatches = chunkArray(hydroTargets, polyBatchSize);
   const dischargeByPolygonKey = new Map<string, Map<string, number | null>>();
   let floodLive = false;
 
@@ -374,7 +397,7 @@ export async function ingestPolygonRisks(options?: {
       const lats = batch.map((t) => t.lat.toFixed(4)).join(',');
       const lons = batch.map((t) => t.lon.toFixed(4)).join(',');
       const url = `${floodHost}?latitude=${lats}&longitude=${lons}&daily=river_discharge&past_days=14&forecast_days=8`;
-      const raw = await fetchJsonWithTimeout(url, 15000);
+      const raw = await fetchJsonWithRetry(url, 18000, 2);
       const payloads = (Array.isArray(raw) ? raw : [raw]) as OpenMeteoDailyPayload[];
       batch.forEach((t, idx) => {
         const daily = (payloads[idx] ?? payloads[0])?.daily;
@@ -528,11 +551,13 @@ export async function runIngest(options?: {
 
     let forecastPayloads: OpenMeteoDailyPayload[] | null = null;
     let floodPayloads: OpenMeteoDailyPayload[] | null = null;
+    const reqStartMs = Date.now();
 
     const [forecastRes, floodRes] = await Promise.allSettled([
-      fetchJsonWithTimeout(forecastUrl, 12000),
-      fetchJsonWithTimeout(floodUrl, 12000),
+      fetchJsonWithRetry(forecastUrl, 15000, 2),
+      fetchJsonWithRetry(floodUrl, 15000, 2),
     ]);
+    const reqLatencyMs = Date.now() - reqStartMs;
 
     if (forecastRes.status === 'fulfilled') {
       const raw = forecastRes.value;
@@ -540,13 +565,24 @@ export async function runIngest(options?: {
         ? (raw as OpenMeteoDailyPayload[])
         : [raw as OpenMeteoDailyPayload];
       sources['open-meteo-forecast'] = 'live';
+      await db.updateDataSourceState('open-meteo-forecast', {
+        status: 'live',
+        lastSyncAt: fetchedAt,
+        lastError: null,
+        latencyMs: reqLatencyMs,
+      });
     } else {
       sources['open-meteo-forecast'] = 'unavailable';
-      errors.push(
+      const msg =
         forecastRes.reason instanceof Error
           ? forecastRes.reason.message
-          : 'Open-Meteo Forecast unavailable'
-      );
+          : 'Open-Meteo Forecast unavailable';
+      errors.push(msg);
+      await db.updateDataSourceState('open-meteo-forecast', {
+        status: 'error',
+        lastError: msg,
+        latencyMs: reqLatencyMs,
+      });
     }
 
     if (floodRes.status === 'fulfilled') {
@@ -555,13 +591,24 @@ export async function runIngest(options?: {
         ? (raw as OpenMeteoDailyPayload[])
         : [raw as OpenMeteoDailyPayload];
       sources['open-meteo-flood'] = 'live';
+      await db.updateDataSourceState('open-meteo-flood', {
+        status: 'live',
+        lastSyncAt: fetchedAt,
+        lastError: null,
+        latencyMs: reqLatencyMs,
+      });
     } else {
       sources['open-meteo-flood'] = 'unavailable';
-      errors.push(
+      const msg =
         floodRes.reason instanceof Error
           ? floodRes.reason.message
-          : 'Open-Meteo Flood API unavailable'
-      );
+          : 'Open-Meteo Flood API unavailable';
+      errors.push(msg);
+      await db.updateDataSourceState('open-meteo-flood', {
+        status: 'unavailable',
+        lastError: msg,
+        latencyMs: reqLatencyMs,
+      });
     }
 
     // Never silently fabricate data if live forecast fails!
@@ -607,17 +654,32 @@ export async function runIngest(options?: {
 
     const hadEra5Before = (await db.countEra5Baselines()) >= 365;
     if (!options?.skipPolygons) {
+      const era5StartMs = Date.now();
       try {
         const era5Res = await ensureEra5Baselines({
           archiveBaseUrl: options?.archiveBaseUrl,
         });
         sources['open-meteo-era5'] = era5Res.ok ? 'live' : 'unavailable';
+        const era5Count = await db.countEra5Baselines();
+        await db.updateDataSourceState('open-meteo-era5', {
+          status: era5Res.ok ? 'live' : 'unavailable',
+          lastSyncAt: era5Res.ok ? fetchedAt : undefined,
+          lastError: era5Res.error ?? null,
+          recordCount: era5Count,
+          latencyMs: Date.now() - era5StartMs,
+        });
         if (!era5Res.ok && era5Res.error) {
           errors.push(`ERA5 baseline: ${era5Res.error}`);
         }
       } catch (err) {
         sources['open-meteo-era5'] = 'unavailable';
-        errors.push(err instanceof Error ? err.message : 'ERA5 baseline failed');
+        const msg = err instanceof Error ? err.message : 'ERA5 baseline failed';
+        errors.push(msg);
+        await db.updateDataSourceState('open-meteo-era5', {
+          status: 'error',
+          lastError: msg,
+          latencyMs: Date.now() - era5StartMs,
+        });
       }
     }
     const era5NewlyLoaded = !hadEra5Before && (await db.countEra5Baselines()) >= 365;
@@ -682,8 +744,27 @@ export async function runIngest(options?: {
     const rowsUpserted = await db.upsertObservationsAndScores(allObservations, allScores);
     await db.syncAlertsFromRiskScores(assets, allScores);
 
+    await db.updateDataSourceState('open-meteo-forecast', {
+      status: 'live',
+      lastSyncAt: fetchedAt,
+      lastError: null,
+      recordCount: allObservations.length,
+      latencyMs: reqLatencyMs,
+    });
+    if (sources['open-meteo-flood'] === 'live') {
+      const hydroRows = allObservations.filter((o) => o.riverDischargeM3s !== null).length;
+      await db.updateDataSourceState('open-meteo-flood', {
+        status: 'live',
+        lastSyncAt: fetchedAt,
+        lastError: null,
+        recordCount: hydroRows,
+        latencyMs: reqLatencyMs,
+      });
+    }
+
     let polygonRowsUpserted = 0;
     if (!options?.skipPolygons) {
+      const polyStartMs = Date.now();
       const polyStats = await db.getPolygonRiskStats();
       const polyAgeMs = polyStats.latestFetchedAt
         ? Date.now() - Date.parse(polyStats.latestFetchedAt)
@@ -694,6 +775,13 @@ export async function runIngest(options?: {
       if (isPolygonFresh) {
         polygonRowsUpserted = polyStats.count;
         sources['polygon-risk'] = 'live';
+        await db.updateDataSourceState('polygon-risk', {
+          status: 'live',
+          lastSyncAt: polyStats.latestFetchedAt ?? fetchedAt,
+          lastError: null,
+          recordCount: polygonRowsUpserted,
+          latencyMs: 0,
+        });
       } else {
         try {
           const polyRes = await ingestPolygonRisks({
@@ -703,11 +791,41 @@ export async function runIngest(options?: {
           });
           polygonRowsUpserted = polyRes.rowsUpserted;
           sources['polygon-risk'] = polygonRowsUpserted > 0 ? 'live' : 'unavailable';
+          await db.updateDataSourceState('polygon-risk', {
+            status: polygonRowsUpserted > 0 ? 'live' : 'unavailable',
+            lastSyncAt: fetchedAt,
+            lastError: polyRes.error,
+            recordCount: polygonRowsUpserted,
+            latencyMs: Date.now() - polyStartMs,
+          });
         } catch (err) {
           sources['polygon-risk'] = polyStats.count > 0 ? 'live' : 'unavailable';
-          errors.push(err instanceof Error ? err.message : 'Polygon risk ingest failed');
+          const msg = err instanceof Error ? err.message : 'Polygon risk ingest failed';
+          errors.push(msg);
+          await db.updateDataSourceState('polygon-risk', {
+            status: polyStats.count > 0 ? 'stale' : 'error',
+            lastError: msg,
+            recordCount: polyStats.count,
+            latencyMs: Date.now() - polyStartMs,
+          });
         }
       }
+
+      // Compute asset lineage, best-effort OSM footprints, and activate satellite/fire/ensemble connectors
+      try {
+        await computeAssetLinks(assets);
+        const fpCount = (await db.listAssetFootprints()).length;
+        if (fpCount < 4) {
+          await syncOsmAssetFootprints();
+        }
+        const ensOutcome = await activateEnsembleProbeConnector();
+        sources['open-meteo-ensemble'] = ensOutcome.ok ? 'live' : ensOutcome.status;
+        await activateAllSources();
+      } catch {
+        // Non-fatal lineage/connector activation failure
+      }
+    } else {
+      await computeAssetLinks(assets);
     }
 
     const status = sources['open-meteo-flood'] === 'live' ? 'ok' : 'partial';
@@ -744,10 +862,24 @@ export async function shouldAutoIngest(nowMs: number = Date.now()): Promise<bool
   if (consecutiveFailures > 0 && nowMs < nextRetryAtMs) {
     return false;
   }
-  const last = await getDbAdapter().getLastIngestRun();
+  const db = getDbAdapter();
+  const [last, sources] = await Promise.all([db.getLastIngestRun(), db.listDataSources()]);
   if (!last || last.status === 'failed' || !last.finishedAt) return true;
   if (last.sources?.['open-meteo-forecast'] === 'synthetic') return true;
   if (last.sources?.['polygon-risk'] !== 'live') return true;
+  const requiredLiveKeys = [
+    'open-meteo-forecast',
+    'open-meteo-flood',
+    'open-meteo-era5',
+    'polygon-risk',
+  ];
+  if (
+    sources.some(
+      (s) => requiredLiveKeys.includes(s.key) && (s.status !== 'live' || s.recordCount === 0)
+    )
+  ) {
+    return true;
+  }
   const age = nowMs - Date.parse(last.finishedAt);
   return Number.isNaN(age) || age >= THREE_HOURS_MS;
 }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, Bell, HelpCircle, Menu, RefreshCw, X } from 'lucide-react';
 import { useTwinOverview } from './hooks/useTwinOverview';
 import {
@@ -7,6 +7,7 @@ import {
   AssetRiskScore,
   DemoModeId,
   InspectedPolygonInfo,
+  Model3DRecord,
   ProviderSummarySnapshot,
   RenderedLayerItem,
   SimulationRunRecord,
@@ -14,6 +15,8 @@ import {
   TwinAsset,
   UnifiedAlert,
 } from './types/gcdtp';
+
+const SplatViewerLazy = lazy(() => import('./components/SplatViewer'));
 import {
   BriefingSource,
   BriefingToolAction,
@@ -29,6 +32,7 @@ import { DataIntegrationView } from './components/DataIntegrationView';
 import { PlatformAuditView } from './components/PlatformAuditView';
 import { SourcesLicencesModal } from './components/SourcesLicencesModal';
 import { ContextPanel } from './components/ContextPanel';
+import { ModelsWorkspace } from './components/ModelsWorkspace';
 import type { ActiveLeftDrawer, StoryStopItem } from './components/IconRail';
 import type { TimelineMode } from './components/TimelineBar';
 
@@ -120,6 +124,7 @@ export function App() {
     overview,
     alertLogs,
     syncing,
+    refreshOverview,
     triggerSyncNow,
     updateAlertStatus,
     updateAssetSensitivity,
@@ -176,6 +181,46 @@ export function App() {
     email: 'anonymous@local',
     role: 'viewer',
   });
+
+  const [models, setModels] = useState<Model3DRecord[]>([]);
+  const [modelsLoading, setModelsLoading] = useState(false);
+  const [modelsError, setModelsError] = useState<string | null>(null);
+  const [activeSplatModel, setActiveSplatModel] = useState<Model3DRecord | null>(null);
+  const [flyToModelRequest, setFlyToModelRequest] = useState<{
+    lon: number;
+    lat: number;
+    heightOffsetM: number;
+    nonce: number;
+  } | null>(null);
+
+  const refreshModels = useCallback(async () => {
+    setModelsLoading(true);
+    setModelsError(null);
+    try {
+      const res = await fetch('/api/models');
+      if (!res.ok) throw new Error(`Failed to load 3D models (${res.status})`);
+      const data = (await res.json()) as { models?: Model3DRecord[] };
+      setModels(Array.isArray(data.models) ? data.models : []);
+    } catch (err) {
+      setModelsError(err instanceof Error ? err.message : 'Unable to fetch 3D models.');
+    } finally {
+      setModelsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshModels();
+  }, [refreshModels]);
+
+  const handleFlyToModel = useCallback((model: Model3DRecord) => {
+    setActiveTab('command-centre');
+    setFlyToModelRequest({
+      lon: model.lon,
+      lat: model.lat,
+      heightOffsetM: model.heightOffsetM,
+      nonce: Date.now(),
+    });
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -720,6 +765,25 @@ export function App() {
             onSelectStoryStop={handleSelectStoryStop}
             onStepStoryTour={handleStoryStep}
             externalFlyRequest={externalFlyRequest}
+            models={models}
+            onOpenSplat={(m) => setActiveSplatModel(m)}
+            flyToModelRequest={flyToModelRequest}
+            modelsDrawerContent={
+              <ModelsWorkspace
+                compact
+                models={models}
+                assets={overview?.assets ?? []}
+                loading={modelsLoading}
+                error={modelsError}
+                onRefreshModels={async () => {
+                  await refreshModels();
+                  await refreshOverview();
+                }}
+                onFlyToModel={handleFlyToModel}
+                onOpenSplat={(m) => setActiveSplatModel(m)}
+                onClose={() => setActiveLeftDrawer(null)}
+              />
+            }
             advisorDrawerContent={
               <AiAdvisorPanel
                 selectedAsset={selectedAsset}
@@ -759,6 +823,11 @@ export function App() {
                 onOpenAdvisor={() => handleSelectLeftDrawer('advisor')}
                 onOpenSimulationLab={() => setActiveTab('simulation-lab')}
                 onOpenSourcesModal={() => setSourcesModalOpen(true)}
+                onRefreshOverview={refreshOverview}
+                onFlyToTarget={(target) => {
+                  setActiveTab('command-centre');
+                  setExternalFlyRequest({ target, nonce: Date.now() });
+                }}
                 onClose={() => setRightDrawerOpen(false)}
               />
             }
@@ -785,9 +854,19 @@ export function App() {
             overview={overview}
             syncing={syncing}
             onSyncNow={() => void triggerSyncNow()}
+            onRefreshOverview={refreshOverview}
             onUpdateAssetSensitivity={updateAssetSensitivity}
             onFocusAssetOnGlobe={handleSelectAssetById}
             onOpenSourcesModal={() => setSourcesModalOpen(true)}
+            models={models}
+            modelsLoading={modelsLoading}
+            modelsError={modelsError}
+            onRefreshModels={async () => {
+              await refreshModels();
+              await refreshOverview();
+            }}
+            onFlyToModel={handleFlyToModel}
+            onOpenSplat={(m) => setActiveSplatModel(m)}
           />
         )}
 
@@ -820,7 +899,23 @@ export function App() {
       <SourcesLicencesModal
         isOpen={sourcesModalOpen}
         onClose={() => setSourcesModalOpen(false)}
+        sources={overview?.connectors ?? []}
       />
+
+      {activeSplatModel && (
+        <Suspense
+          fallback={
+            <div className="fixed inset-0 z-50 bg-slate-950/85 flex items-center justify-center text-xs text-slate-200">
+              Loading Gaussian Splat viewer...
+            </div>
+          }
+        >
+          <SplatViewerLazy
+            model={activeSplatModel}
+            onClose={() => setActiveSplatModel(null)}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

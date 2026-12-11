@@ -51,6 +51,7 @@ export const RightTelemetryPanel: React.FC<RightTelemetryPanelProps> = ({
   const [ensemble, setEnsemble] = useState<EnsembleForecastPayload | null>(null);
   const [ensembleLoading, setEnsembleLoading] = useState(false);
   const [ensembleError, setEnsembleError] = useState<string | null>(null);
+  const [ensembleRetryNonce, setEnsembleRetryNonce] = useState(0);
   const [actorInput, setActorInput] = useState('Operator');
   const [noteInput, setNoteInput] = useState('');
 
@@ -93,7 +94,7 @@ export const RightTelemetryPanel: React.FC<RightTelemetryPanelProps> = ({
     return () => {
       active = false;
     };
-  }, [chartAssetId]);
+  }, [chartAssetId, ensembleRetryNonce]);
 
   const twinAsset = overview?.assets?.find((a) => a.id === chartAssetId) ?? null;
   const latestScore = overview?.latestScores?.[chartAssetId] ?? null;
@@ -386,8 +387,15 @@ export const RightTelemetryPanel: React.FC<RightTelemetryPanelProps> = ({
               Loading 40-member ensemble spread...
             </div>
           ) : ensembleError || ensembleChartData.length === 0 ? (
-            <div className="h-24 flex items-center justify-center bg-slate-950/60 rounded-lg border border-slate-800 text-amber-300 px-3 text-center">
-              Ensemble forecast unavailable ({ensembleError || 'no members returned'}).
+            <div className="h-24 flex flex-col items-center justify-center gap-1.5 bg-slate-950/60 rounded-lg border border-slate-800 text-amber-300 px-3 text-center">
+              <span>Ensemble forecast unavailable ({ensembleError || 'no members returned'}).</span>
+              <button
+                type="button"
+                onClick={() => setEnsembleRetryNonce((n) => n + 1)}
+                className="px-2.5 py-0.5 rounded bg-slate-900 border border-slate-700 hover:border-[#1B7F79] text-xs text-teal-200 hover:text-white cursor-pointer"
+              >
+                Retry ensemble
+              </button>
             </div>
           ) : (
             <div className="w-full h-36 select-none">

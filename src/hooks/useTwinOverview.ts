@@ -59,13 +59,34 @@ export function useTwinOverview(): UseTwinOverviewResult {
     }
   }, []);
 
+  const isWarmingUp =
+    !overview ||
+    overview.syncMode !== 'live' ||
+    (overview.connectors ?? []).some(
+      (c) =>
+        [
+          'open-meteo-forecast',
+          'open-meteo-flood',
+          'open-meteo-era5',
+          'open-meteo-ensemble',
+          'polygon-risk',
+          'pc-sentinel2',
+          'dea-wofs',
+          'nasa-firms',
+        ].includes(c.id) && c.status !== 'live'
+    );
+
   useEffect(() => {
     void refreshOverview();
+  }, [refreshOverview]);
+
+  useEffect(() => {
+    const intervalMs = isWarmingUp ? 4000 : 60 * 1000;
     const timer = window.setInterval(() => {
       void refreshOverview();
-    }, 60 * 1000);
+    }, intervalMs);
     return () => window.clearInterval(timer);
-  }, [refreshOverview]);
+  }, [refreshOverview, isWarmingUp]);
 
   const triggerSyncNow = useCallback(async () => {
     setSyncing(true);
