@@ -4,8 +4,20 @@ import type {
   FireHotspotFilterState,
   FireHotspotRecord,
   FirePeriodFilter,
+  FirmsWmsLayerOption,
 } from '../types/gcdtp';
 import { getCesium } from './viewer';
+
+export const FIRMS_WMS_LAYER_OPTIONS: readonly FirmsWmsLayerOption[] = [
+  { id: 'fires_viirs_noaa20_24', label: 'VIIRS NOAA-20 (24 h)', windowLabel: '24 h' },
+  { id: 'fires_viirs_noaa21_24', label: 'VIIRS NOAA-21 (24 h)', windowLabel: '24 h' },
+  { id: 'fires_viirs_24', label: 'All VIIRS combined (24 h)', windowLabel: '24 h' },
+  { id: 'fires_modis_24', label: 'MODIS Aqua/Terra (24 h)', windowLabel: '24 h' },
+  { id: 'fires_viirs_noaa20_7', label: 'VIIRS NOAA-20 (7 days)', windowLabel: '7 d' },
+  { id: 'fires_viirs_noaa21_7', label: 'VIIRS NOAA-21 (7 days)', windowLabel: '7 d' },
+  { id: 'fires_modis_7', label: 'MODIS Aqua/Terra (7 days)', windowLabel: '7 d' },
+  { id: 'fires_landsat_24', label: 'Landsat thermal (24 h)', windowLabel: '24 h' },
+] as const;
 
 export function normalizeFireConfidence(
   raw: string | null | undefined
@@ -303,14 +315,17 @@ export function flyCameraToFire(viewer: any, fire: FireHotspotRecord): void {
   const Cesium = getCesium();
   if (!viewer || !Cesium || viewer.isDestroyed()) return;
   if (!Number.isFinite(fire.lat) || !Number.isFinite(fire.lon)) return;
+  const is2D = viewer.scene.mode === Cesium.SceneMode.SCENE2D;
   viewer.camera.flyTo({
-    destination: Cesium.Cartesian3.fromDegrees(fire.lon, fire.lat - 0.25, 42000),
+    destination: Cesium.Cartesian3.fromDegrees(fire.lon, is2D ? fire.lat : fire.lat - 0.25, 42000),
     duration: 1.4,
-    orientation: {
-      heading: Cesium.Math.toRadians(0),
-      pitch: Cesium.Math.toRadians(-45),
-      roll: 0,
-    },
+    orientation: is2D
+      ? undefined
+      : {
+          heading: Cesium.Math.toRadians(0),
+          pitch: Cesium.Math.toRadians(-45),
+          roll: 0,
+        },
   });
   viewer.scene.requestRender();
 }
@@ -341,4 +356,75 @@ export function flyCameraToFireHotspots(viewer: any, hotspots: FireHotspotRecord
     duration: 1.5,
   });
   viewer.scene.requestRender();
+}
+
+export function mountFirmsWmsImagery(params: {
+  viewer: any;
+  currentLayer: any;
+  enabled: boolean;
+  layerId: string;
+  overlayOpacity: number;
+  onTileStatus?: (status: 'ok' | 'throttled' | 'error', message?: string) => void;
+}): any {
+  const { viewer, currentLayer, enabled, layerId, overlayOpacity, onTileStatus } = params;
+  const Cesium = getCesium();
+  if (!viewer || !Cesium || viewer.isDestroyed()) return null;
+
+  if (currentLayer) {
+    try {
+      viewer.imageryLayers.remove(currentLayer, true);
+    } catch {
+      // Ignore already removed layer
+    }
+  }
+
+  if (!enabled) {
+    onTileStatus?.('ok');
+    viewer.scene.requestRender();
+    return null;
+  }
+
+  const validLayer = FIRMS_WMS_LAYER_OPTIONS.some((l) => l.id === layerId)
+    ? layerId
+    : FIRMS_WMS_LAYER_OPTIONS[0].id;
+
+  const provider = new Cesium.WebMapServiceImageryProvider({
+    url: '/api/firms/wms',
+    layers: validLayer,
+    parameters: {
+      service: 'WMS',
+      version: '1.1.1',
+      format: 'image/png',
+      transparent: 'true',
+      styles: '',
+    },
+    tilingScheme: new Cesium.GeographicTilingScheme(),
+    rectangle: Cesium.Rectangle.fromDegrees(10, -36, 42, -7),
+    tileWidth: 256,
+    tileHeight: 256,
+    maximumLevel: 10,
+    enablePickFeatures: false,
+    credit: new Cesium.Credit('NASA FIRMS WMS (server proxy)'),
+  });
+
+  if (onTileStatus && provider.errorEvent?.addEventListener) {
+    provider.errorEvent.addEventListener((err: { error?: { statusCode?: number } }) => {
+      const code = err?.error?.statusCode;
+      if (code === 429) {
+        onTileStatus(
+          'throttled',
+          'NASA FIRMS WMS quota reached or rate-limited; retry after the 10-minute window resets.'
+        );
+      } else if (code === 503) {
+        onTileStatus('error', 'FIRMS_MAP_KEY is not configured on the server for WMS tiles.');
+      } else {
+        onTileStatus('error', 'Unable to load one or more NASA FIRMS WMS tiles.');
+      }
+    });
+  }
+
+  const layer = viewer.imageryLayers.addImageryProvider(provider);
+  layer.alpha = Math.min(0.95, overlayOpacity + 0.25);
+  viewer.scene.requestRender();
+  return layer;
 }

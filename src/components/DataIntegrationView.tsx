@@ -19,9 +19,11 @@ import { AOI_REGISTRY } from '../data/aoiRegistry';
 import type {
   CesiumServiceStatus,
   DynamicWorldAnalysisResult,
+  FirmsDataAvailabilityItem,
   FirmsIngestSummary,
   FirmsKeyStatus,
   FirmsStudyArea,
+  FirmsWmsLayerOption,
   Model3DRecord,
   OverviewPayload,
   ProviderSummarySnapshot,
@@ -113,6 +115,8 @@ export const DataIntegrationView: React.FC<DataIntegrationViewProps> = ({
   const [firmsStatus, setFirmsStatus] = useState<{
     keyStatus: FirmsKeyStatus;
     studyAreas: FirmsStudyArea[];
+    dataAvailability: FirmsDataAvailabilityItem[];
+    wmsLayers: FirmsWmsLayerOption[];
     storedCount: number;
     checkedAt: string;
   } | null>(null);
@@ -157,6 +161,8 @@ export const DataIntegrationView: React.FC<DataIntegrationViewProps> = ({
         | {
             keyStatus?: FirmsKeyStatus;
             studyAreas?: FirmsStudyArea[];
+            dataAvailability?: FirmsDataAvailabilityItem[];
+            wmsLayers?: FirmsWmsLayerOption[];
             storedCount?: number;
             checkedAt?: string;
             error?: string;
@@ -168,6 +174,8 @@ export const DataIntegrationView: React.FC<DataIntegrationViewProps> = ({
         setFirmsStatus({
           keyStatus: data.keyStatus,
           studyAreas: Array.isArray(data.studyAreas) ? data.studyAreas : [],
+          dataAvailability: Array.isArray(data.dataAvailability) ? data.dataAvailability : [],
+          wmsLayers: Array.isArray(data.wmsLayers) ? data.wmsLayers : [],
           storedCount: typeof data.storedCount === 'number' ? data.storedCount : 0,
           checkedAt: data.checkedAt ?? new Date().toISOString(),
         });
@@ -682,7 +690,8 @@ export const DataIntegrationView: React.FC<DataIntegrationViewProps> = ({
                         NASA FIRMS active-fire feed
                       </h2>
                       <p className="text-xs text-slate-300">
-                        Server-side VIIRS &amp; MODIS area ingestion (key kept server-side).
+                        Server-side VIIRS/MODIS ingestion, WMS raster proxy &amp; GeoJSON feed (key
+                        kept server-side).
                       </p>
                     </div>
                   </div>
@@ -832,6 +841,55 @@ export const DataIntegrationView: React.FC<DataIntegrationViewProps> = ({
                           </span>
                         ))}
                       </div>
+                    </div>
+                  )}
+
+                  {firmsStatus && firmsStatus.dataAvailability.length > 0 && (
+                    <div className="p-2.5 rounded-lg bg-slate-900/60 border border-slate-800 space-y-1.5">
+                      <div className="text-slate-300 font-medium">
+                        NASA FIRMS NRT archive availability
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 font-mono tabular-nums">
+                        {['VIIRS_NOAA20_NRT', 'VIIRS_NOAA21_NRT', 'MODIS_NRT', 'VIIRS_SNPP_NRT', 'LANDSAT_NRT']
+                          .map((id) => firmsStatus.dataAvailability.find((item) => item.dataId === id))
+                          .filter((item): item is FirmsDataAvailabilityItem => Boolean(item))
+                          .map((item) => {
+                            const ageDays = Math.floor(
+                              (Date.now() - Date.parse(`${item.maxDate}T00:00:00Z`)) / 86400000
+                            );
+                            const isLagging = Number.isFinite(ageDays) && ageDays > 7;
+                            return (
+                              <div
+                                key={item.dataId}
+                                className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-slate-950/70 border border-slate-800"
+                              >
+                                <span className="text-slate-200 truncate">{item.dataId}</span>
+                                <span
+                                  className={
+                                    isLagging ? 'text-amber-300 shrink-0' : 'text-emerald-300 shrink-0'
+                                  }
+                                >
+                                  to {item.maxDate}
+                                </span>
+                              </div>
+                            );
+                          })}
+                      </div>
+                    </div>
+                  )}
+
+                  {firmsStatus && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-slate-400">
+                      <span className="font-mono tabular-nums">
+                        WMS proxy: /api/firms/wms ({firmsStatus.wmsLayers.length} layers)
+                      </span>
+                      <a
+                        href="/api/firms/hotspots?days=5&format=geojson"
+                        download="gcdtp-firms-hotspots-5d.geojson"
+                        className="text-orange-300 hover:text-orange-200 underline underline-offset-2"
+                      >
+                        Download GeoJSON (5 d)
+                      </a>
                     </div>
                   )}
 

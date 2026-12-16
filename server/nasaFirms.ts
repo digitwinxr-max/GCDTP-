@@ -4,17 +4,24 @@ import path from 'node:path';
 import { AOI_REGISTRY } from '../src/data/aoiRegistry.ts';
 import type {
   FireHotspotRecord,
+  FirmsDataAvailabilityItem,
   FirmsIngestSummary,
   FirmsKeyStatus,
   FirmsProductId,
   FirmsProductIngestStat,
   FirmsStudyArea,
+  FirmsWmsLayerOption,
 } from '../src/types/gcdtp.ts';
 import { getDbAdapter } from './db.ts';
 
 const FIRMS_ORIGIN = 'https://firms.modaps.eosdis.nasa.gov';
 const REQUEST_TIMEOUT_MS = 15000;
 const KEY_STATUS_CACHE_TTL_MS = 60 * 1000;
+const AVAILABILITY_CACHE_TTL_MS = 15 * 60 * 1000;
+const WMS_TILE_CACHE_TTL_MS = 10 * 60 * 1000;
+const WMS_TILE_CACHE_MAX_ENTRIES = 200;
+const WMS_UPSTREAM_WINDOW_MS = 10 * 60 * 1000;
+const WMS_UPSTREAM_MAX_PER_WINDOW = 60;
 
 export const FIRMS_ALL_PRODUCTS: readonly FirmsProductId[] = [
   'VIIRS_SNPP_NRT',
@@ -32,6 +39,22 @@ export const FIRMS_VIIRS_PRODUCTS: readonly FirmsProductId[] = [
 export const FIRMS_DEFAULT_PRODUCTS: readonly FirmsProductId[] = FIRMS_ALL_PRODUCTS;
 export const FIRMS_MAX_DAY_RANGE = 5;
 export const FIRMS_DEFAULT_DAY_RANGE = 2;
+
+export const FIRMS_WMS_LAYERS: readonly FirmsWmsLayerOption[] = [
+  { id: 'fires_viirs_noaa20_24', label: 'VIIRS NOAA-20 (24 h)', windowLabel: '24 h' },
+  { id: 'fires_viirs_noaa21_24', label: 'VIIRS NOAA-21 (24 h)', windowLabel: '24 h' },
+  { id: 'fires_viirs_24', label: 'All VIIRS combined (24 h)', windowLabel: '24 h' },
+  { id: 'fires_modis_24', label: 'MODIS Aqua/Terra (24 h)', windowLabel: '24 h' },
+  { id: 'fires_viirs_noaa20_7', label: 'VIIRS NOAA-20 (7 days)', windowLabel: '7 d' },
+  { id: 'fires_viirs_noaa21_7', label: 'VIIRS NOAA-21 (7 days)', windowLabel: '7 d' },
+  { id: 'fires_modis_7', label: 'MODIS Aqua/Terra (7 days)', windowLabel: '7 d' },
+  { id: 'fires_landsat_24', label: 'Landsat thermal (24 h)', windowLabel: '24 h' },
+] as const;
+
+const WMS_LAYER_SET = new Set<string>(FIRMS_WMS_LAYERS.map((l) => l.id));
+const ALLOWED_WMS_VERSIONS = new Set(['1.1.1', '1.3.0']);
+const ALLOWED_WMS_CRS = new Set(['EPSG:4326', 'EPSG:3857', 'CRS:84']);
+const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
 
 // Verified fallback bounding box derived from public/geo/botswana-adm0.geojson (BWA, geoBoundaries gbOpen ADM0).
 // Always recomputed dynamically from the GeoJSON file at runtime when present.
@@ -59,10 +82,16 @@ export interface ParsedFirmsCsvResult {
 
 let cachedBotswanaBbox: [number, number, number, number] | null = null;
 let cachedKeyStatus: { expiresAt: number; value: FirmsKeyStatus } | null = null;
+let cachedAvailability: { expiresAt: number; value: FirmsDataAvailabilityItem[] } | null = null;
+const wmsTileCache = new Map<string, { expiresAt: number; buffer: Buffer }>();
+const wmsUpstreamTimestamps: number[] = [];
 
 export function clearFirmsCaches(): void {
   cachedBotswanaBbox = null;
   cachedKeyStatus = null;
+  cachedAvailability = null;
+  wmsTileCache.clear();
+  wmsUpstreamTimestamps.length = 0;
 }
 
 export function sanitizeFirmsError(err: unknown, extraKey?: string): string {
@@ -76,6 +105,9 @@ export function sanitizeFirmsError(err: unknown, extraKey?: string): string {
   }
   msg = msg.replace(/MAP_KEY=[^&\s'"]+/gi, 'MAP_KEY=[REDACTED]');
   msg = msg.replace(/\/area\/csv\/[^/\s]+\//gi, '/area/csv/[REDACTED]/');
+  msg = msg.replace(/\/data_availability\/csv\/[^/\s]+\//gi, '/data_availability/csv/[REDACTED]/');
+  msg = msg.replace(/\/wms\/fires\/[^/\s]+\//gi, '/wms/fires/[REDACTED]/');
+  msg = msg.replace(/\/wfs\/[^/\s]+\/[^/\s]+\//gi, '/wfs/[REGION]/[REDACTED]/');
   msg = msg.replace(/\b[0-9a-fA-F]{32}\b/g, '[REDACTED]');
   return msg.slice(0, 400);
 }
@@ -474,14 +506,15 @@ export function parseFirmsCsvRows(
 async function fetchWithTimeout(
   fetchImpl: typeof fetch,
   url: string,
-  timeoutMs = REQUEST_TIMEOUT_MS
+  timeoutMs = REQUEST_TIMEOUT_MS,
+  accept = 'application/json, text/csv, text/plain;q=0.9'
 ): Promise<Response> {
   const controller = new AbortController();
   const tid = setTimeout(() => controller.abort(), timeoutMs);
   try {
     return await fetchImpl(url, {
       method: 'GET',
-      headers: { Accept: 'application/json, text/csv, text/plain;q=0.9' },
+      headers: { Accept: accept },
       signal: controller.signal,
     });
   } finally {
@@ -521,6 +554,25 @@ export async function checkFirmsKeyStatus(
     const res = await fetchWithTimeout(fetchImpl, url, 10000);
     const bodyText = await res.text();
     const safeBody = sanitizeFirmsError(bodyText, apiKey);
+
+    const isRateLimited =
+      /exceeded.*transaction|exceeding allowed transaction|transaction\/time limit/i.test(safeBody);
+
+    if (res.status === 429 || (res.status === 403 && isRateLimited)) {
+      return {
+        configured: true,
+        status: 'unavailable',
+        valid: false,
+        transactionLimit: null,
+        currentTransactions: null,
+        transactionInterval: '10 minutes',
+        checkedAt,
+        error:
+          'NASA FIRMS 10-minute transaction limit exceeded or key temporarily rejected (HTTP ' +
+          res.status +
+          '). Wait for the 10-minute window to reset and retry.',
+      };
+    }
 
     if (res.status === 401 || res.status === 403 || /invalid\s+map[_\s]?key/i.test(safeBody)) {
       const value: FirmsKeyStatus = {
@@ -616,6 +668,242 @@ export async function checkFirmsKeyStatus(
       transactionInterval: null,
       checkedAt,
       error: `Unable to reach NASA FIRMS status endpoint: ${sanitizeFirmsError(err, apiKey)}`,
+    };
+  }
+}
+
+export async function fetchFirmsDataAvailability(
+  deps?: FirmsDeps & { forceRefresh?: boolean }
+): Promise<FirmsDataAvailabilityItem[]> {
+  const apiKey = (deps?.apiKey ?? process.env.FIRMS_MAP_KEY ?? '').trim();
+  if (!apiKey) return [];
+
+  const isDefaultRuntime = !deps?.apiKey && !deps?.fetchImpl;
+  if (isDefaultRuntime && !deps?.forceRefresh && cachedAvailability && Date.now() < cachedAvailability.expiresAt) {
+    return cachedAvailability.value;
+  }
+
+  const fetchImpl = deps?.fetchImpl ?? fetch;
+  const url = `${FIRMS_ORIGIN}/api/data_availability/csv/${encodeURIComponent(apiKey)}/all`;
+  try {
+    const res = await fetchWithTimeout(fetchImpl, url, 10000);
+    if (!res.ok) return cachedAvailability?.value ?? [];
+    const text = await res.text();
+    const lines = text
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    if (lines.length < 2) return [];
+    const header = splitCsvLine(lines[0]).map((h) => h.toLowerCase());
+    const idIdx = header.indexOf('data_id');
+    const minIdx = header.indexOf('min_date');
+    const maxIdx = header.indexOf('max_date');
+    if (idIdx < 0 || minIdx < 0 || maxIdx < 0) return [];
+    const items: FirmsDataAvailabilityItem[] = [];
+    for (let i = 1; i < lines.length; i++) {
+      const cols = splitCsvLine(lines[i]);
+      const dataId = (cols[idIdx] ?? '').trim();
+      const minDate = (cols[minIdx] ?? '').trim();
+      const maxDate = (cols[maxIdx] ?? '').trim();
+      if (dataId && /^\d{4}-\d{2}-\d{2}$/.test(minDate) && /^\d{4}-\d{2}-\d{2}$/.test(maxDate)) {
+        items.push({ dataId, minDate, maxDate });
+      }
+    }
+    if (isDefaultRuntime && items.length > 0) {
+      cachedAvailability = { expiresAt: Date.now() + AVAILABILITY_CACHE_TTL_MS, value: items };
+    }
+    return items;
+  } catch {
+    return cachedAvailability?.value ?? [];
+  }
+}
+
+export interface ValidatedFirmsWmsParams {
+  version: '1.1.1' | '1.3.0';
+  layers: string;
+  crs: 'EPSG:4326' | 'EPSG:3857' | 'CRS:84';
+  bbox: [number, number, number, number];
+  width: number;
+  height: number;
+  transparent: boolean;
+}
+
+export function validateFirmsWmsQuery(
+  rawQuery: Record<string, unknown>
+): { ok: true; params: ValidatedFirmsWmsParams } | { ok: false; error: string } {
+  const pick = (name: string): string => {
+    const target = name.toLowerCase();
+    for (const [k, v] of Object.entries(rawQuery)) {
+      if (k.toLowerCase() === target && typeof v === 'string') return v.trim();
+    }
+    return '';
+  };
+
+  const service = (pick('service') || 'WMS').toUpperCase();
+  if (service !== 'WMS') {
+    return { ok: false, error: 'Only SERVICE=WMS is supported.' };
+  }
+  const request = (pick('request') || 'GetMap').toLowerCase();
+  if (request !== 'getmap') {
+    return { ok: false, error: 'Only REQUEST=GetMap is supported on this proxy.' };
+  }
+  const version = pick('version') || '1.1.1';
+  if (!ALLOWED_WMS_VERSIONS.has(version)) {
+    return { ok: false, error: 'VERSION must be 1.1.1 or 1.3.0.' };
+  }
+  const format = (pick('format') || 'image/png').toLowerCase();
+  if (format !== 'image/png') {
+    return { ok: false, error: 'Only FORMAT=image/png is supported.' };
+  }
+  const layers = pick('layers');
+  if (!layers || !WMS_LAYER_SET.has(layers)) {
+    return { ok: false, error: 'Requested LAYERS value is not in the verified FIRMS WMS allowlist.' };
+  }
+  const crs = (version === '1.3.0' ? pick('crs') || pick('srs') : pick('srs') || pick('crs')).toUpperCase() || 'EPSG:4326';
+  if (!ALLOWED_WMS_CRS.has(crs)) {
+    return { ok: false, error: 'SRS/CRS must be EPSG:4326, EPSG:3857, or CRS:84.' };
+  }
+  const widthRaw = Number(pick('width') || '256');
+  const heightRaw = Number(pick('height') || '256');
+  if (!Number.isFinite(widthRaw) || !Number.isFinite(heightRaw)) {
+    return { ok: false, error: 'WIDTH and HEIGHT must be finite integers between 64 and 512.' };
+  }
+  const width = Math.round(widthRaw);
+  const height = Math.round(heightRaw);
+  if (width < 64 || width > 512 || height < 64 || height > 512) {
+    return { ok: false, error: 'WIDTH and HEIGHT must be between 64 and 512 pixels.' };
+  }
+  const bboxParts = pick('bbox').split(',').map((s) => Number(s.trim()));
+  if (bboxParts.length !== 4 || bboxParts.some((n) => !Number.isFinite(n))) {
+    return { ok: false, error: 'BBOX must contain 4 finite comma-separated numbers.' };
+  }
+  const [minX, minY, maxX, maxY] = bboxParts as [number, number, number, number];
+  if (minX >= maxX || minY >= maxY) {
+    return { ok: false, error: 'BBOX minimum coordinates must be less than maximum coordinates.' };
+  }
+  const isGeographic = crs === 'EPSG:4326' || crs === 'CRS:84';
+  if (isGeographic) {
+    const isLatFirst = version === '1.3.0' && crs === 'EPSG:4326';
+    const latMin = isLatFirst ? minX : minY;
+    const latMax = isLatFirst ? maxX : maxY;
+    const lonMin = isLatFirst ? minY : minX;
+    const lonMax = isLatFirst ? maxY : maxX;
+    if (latMin < -90.001 || latMax > 90.001 || lonMin < -180.001 || lonMax > 180.001) {
+      return { ok: false, error: 'Geographic BBOX is outside valid longitude/latitude bounds.' };
+    }
+  } else {
+    const limit = 20037508.5;
+    if (minX < -limit || maxX > limit || minY < -limit || maxY > limit) {
+      return { ok: false, error: 'EPSG:3857 BBOX is outside valid Web Mercator bounds.' };
+    }
+  }
+  const transparent = pick('transparent').toLowerCase() !== 'false';
+  return {
+    ok: true,
+    params: {
+      version: version as '1.1.1' | '1.3.0',
+      layers,
+      crs: crs as 'EPSG:4326' | 'EPSG:3857' | 'CRS:84',
+      bbox: [minX, minY, maxX, maxY],
+      width,
+      height,
+      transparent,
+    },
+  };
+}
+
+export async function proxyFirmsWmsGetMap(
+  params: ValidatedFirmsWmsParams,
+  deps?: FirmsDeps
+): Promise<
+  | { ok: true; status: 200; buffer: Buffer; cached: boolean }
+  | { ok: false; status: 429 | 502 | 503; error: string }
+> {
+  const apiKey = (deps?.apiKey ?? process.env.FIRMS_MAP_KEY ?? '').trim();
+  if (!apiKey) {
+    return { ok: false, status: 503, error: 'FIRMS_MAP_KEY is not configured on the server.' };
+  }
+
+  const cacheKey = `${params.version}|${params.layers}|${params.crs}|${params.bbox.map((n) => n.toFixed(4)).join(',')}|${params.width}x${params.height}|${params.transparent ? '1' : '0'}`;
+  const useCache = !deps?.apiKey && !deps?.fetchImpl;
+  const nowMs = Date.now();
+  if (useCache) {
+    const hit = wmsTileCache.get(cacheKey);
+    if (hit && nowMs < hit.expiresAt) {
+      return { ok: true, status: 200, buffer: hit.buffer, cached: true };
+    }
+    if (hit) wmsTileCache.delete(cacheKey);
+
+    while (wmsUpstreamTimestamps.length > 0 && nowMs - wmsUpstreamTimestamps[0] > WMS_UPSTREAM_WINDOW_MS) {
+      wmsUpstreamTimestamps.shift();
+    }
+    if (wmsUpstreamTimestamps.length >= WMS_UPSTREAM_MAX_PER_WINDOW) {
+      return {
+        ok: false,
+        status: 429,
+        error: 'Server WMS tile budget reached (max 60 uncached NASA FIRMS tiles per 10 minutes).',
+      };
+    }
+  }
+
+  const qs = new URLSearchParams({
+    SERVICE: 'WMS',
+    REQUEST: 'GetMap',
+    VERSION: params.version,
+    LAYERS: params.layers,
+    STYLES: '',
+    FORMAT: 'image/png',
+    TRANSPARENT: params.transparent ? 'TRUE' : 'FALSE',
+    WIDTH: String(params.width),
+    HEIGHT: String(params.height),
+    BBOX: params.bbox.join(','),
+  });
+  qs.set(params.version === '1.3.0' ? 'CRS' : 'SRS', params.crs);
+  const url = `${FIRMS_ORIGIN}/mapserver/wms/fires/${encodeURIComponent(apiKey)}/?${qs.toString()}`;
+
+  if (useCache) {
+    wmsUpstreamTimestamps.push(nowMs);
+  }
+
+  const fetchImpl = deps?.fetchImpl ?? fetch;
+  try {
+    const res = await fetchWithTimeout(fetchImpl, url, REQUEST_TIMEOUT_MS, 'image/png');
+    if (res.status === 403 || res.status === 429) {
+      return {
+        ok: false,
+        status: 429,
+        error: 'NASA FIRMS WMS temporarily rejected the request (quota exceeded or invalid key).',
+      };
+    }
+    if (!res.ok) {
+      return {
+        ok: false,
+        status: 502,
+        error: `NASA FIRMS WMS upstream returned HTTP ${res.status}.`,
+      };
+    }
+    const contentType = (res.headers.get('content-type') || '').toLowerCase();
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (!contentType.includes('image/png') || buf.length < 8 || !buf.subarray(0, 4).equals(PNG_MAGIC)) {
+      return {
+        ok: false,
+        status: 502,
+        error: 'NASA FIRMS WMS returned a non-PNG response.',
+      };
+    }
+    if (useCache) {
+      if (wmsTileCache.size >= WMS_TILE_CACHE_MAX_ENTRIES) {
+        const oldestKey = wmsTileCache.keys().next().value;
+        if (oldestKey) wmsTileCache.delete(oldestKey);
+      }
+      wmsTileCache.set(cacheKey, { expiresAt: Date.now() + WMS_TILE_CACHE_TTL_MS, buffer: buf });
+    }
+    return { ok: true, status: 200, buffer: buf, cached: false };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 502,
+      error: `Unable to reach NASA FIRMS WMS: ${sanitizeFirmsError(err, apiKey)}`,
     };
   }
 }
@@ -717,13 +1005,24 @@ async function runFirmsIngest(options?: {
   }
 
   const keyStatus = await checkFirmsKeyStatus({ ...deps, forceRefresh: true });
-  if (keyStatus.status === 'auth-failed') {
+  if (
+    keyStatus.status === 'auth-failed' ||
+    (keyStatus.status === 'unavailable' && /transaction limit/i.test(keyStatus.error ?? ''))
+  ) {
+    const isQuota = keyStatus.status === 'unavailable';
     const errMsg = keyStatus.error || 'NASA FIRMS MAP_KEY authentication failed.';
-    await db.updateDataSourceState('nasa-firms', {
-      status: 'error',
-      lastError: errMsg,
-      recordCount: existingCount,
-    });
+    if (!isQuota || existingCount === 0) {
+      await db.updateDataSourceState('nasa-firms', {
+        status: 'error',
+        lastError: errMsg,
+        recordCount: existingCount,
+      });
+    } else {
+      await db.updateDataSourceState('nasa-firms', {
+        lastError: errMsg,
+        recordCount: existingCount,
+      });
+    }
     return {
       ok: false,
       status: 'error',

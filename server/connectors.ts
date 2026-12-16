@@ -15,8 +15,8 @@ import {
   type EarthEngineDeps,
 } from './googleEarthEngine.ts';
 import {
-  FIRMS_DEFAULT_DAY_RANGE,
   FIRMS_DEFAULT_PRODUCTS,
+  FIRMS_MAX_DAY_RANGE,
   ingestFirmsHotspots,
   resolveFirmsStudyArea,
   sanitizeFirmsError,
@@ -519,7 +519,7 @@ export async function activateActiveFireConnector(): Promise<ConnectorActivation
       const summary = await ingestFirmsHotspots({
         areaId: 'botswana',
         products: [...FIRMS_DEFAULT_PRODUCTS],
-        dayRange: FIRMS_DEFAULT_DAY_RANGE,
+        dayRange: FIRMS_MAX_DAY_RANGE,
       });
       const latencyMs = Date.now() - startMs;
       return {

@@ -24,13 +24,17 @@ import { getIngestHealthSummary, runIngest, startIngestScheduler } from './serve
 import { computeAssetLinks, syncOsmAssetFootprints } from './server/lineage.ts';
 import {
   checkFirmsKeyStatus,
+  fetchFirmsDataAvailability,
   FIRMS_ALL_PRODUCTS,
   FIRMS_MAX_DAY_RANGE,
+  FIRMS_WMS_LAYERS,
   getFirmsStudyAreas,
   ingestFirmsHotspots,
   normalizeFireConfidence,
+  proxyFirmsWmsGetMap,
   resolveFirmsStudyArea,
   sanitizeFirmsError,
+  validateFirmsWmsQuery,
 } from './server/nasaFirms.ts';
 import { runScenarioSimulation } from './server/riskEngine.ts';
 import { generateGroundedBriefing } from './server/briefing.ts';
@@ -1092,8 +1096,9 @@ async function startServer() {
       const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
       const db = getDbAdapter();
       await db.init();
-      const [keyStatus, sources, hotspots] = await Promise.all([
+      const [keyStatus, dataAvailability, sources, hotspots] = await Promise.all([
         checkFirmsKeyStatus({ forceRefresh }),
+        fetchFirmsDataAvailability({ forceRefresh }),
         db.listDataSources(),
         db.listFireHotspots(),
       ]);
@@ -1103,12 +1108,36 @@ async function startServer() {
         connector,
         studyAreas: getFirmsStudyAreas(),
         products: FIRMS_ALL_PRODUCTS,
+        dataAvailability,
+        wmsLayers: FIRMS_WMS_LAYERS,
         maxDayRange: FIRMS_MAX_DAY_RANGE,
         storedCount: hotspots.length,
         checkedAt: new Date().toISOString(),
       });
     } catch (err) {
       res.status(500).json({ error: sanitizeFirmsError(err) });
+    }
+  });
+
+  app.get('/api/firms/wms', async (req, res) => {
+    try {
+      const validated = validateFirmsWmsQuery(req.query as Record<string, unknown>);
+      if (validated.ok === false) {
+        res.status(400).json({ error: validated.error });
+        return;
+      }
+      const result = await proxyFirmsWmsGetMap(validated.params);
+      if (result.ok === false) {
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
+      res.setHeader('Content-Type', 'image/png');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'public, max-age=300');
+      res.setHeader('X-Firms-Wms-Cache', result.cached ? 'HIT' : 'MISS');
+      res.status(200).send(result.buffer);
+    } catch (err) {
+      res.status(502).json({ error: sanitizeFirmsError(err) });
     }
   });
 
@@ -1179,8 +1208,54 @@ async function startServer() {
         return true;
       });
 
+      const sliced = filtered.slice(0, limit);
+      const formatParam =
+        typeof req.query.format === 'string' ? req.query.format.trim().toLowerCase() : '';
+      if (formatParam === 'geojson') {
+        res.setHeader('Content-Type', 'application/geo+json; charset=utf-8');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.json({
+          type: 'FeatureCollection',
+          features: sliced.map((row) => ({
+            type: 'Feature',
+            id: row.id,
+            geometry: {
+              type: 'Point',
+              coordinates: [row.lon, row.lat],
+            },
+            properties: {
+              id: row.id,
+              provider: row.provider,
+              source: row.source ?? null,
+              title: row.title,
+              detectedAt: row.detectedAt,
+              confidence: row.confidence,
+              frp: row.frp,
+              brightness: row.brightness ?? null,
+              brightness2: row.brightness2 ?? null,
+              satellite: row.satellite ?? null,
+              instrument: row.instrument ?? null,
+              daynight: row.daynight ?? null,
+              scan: row.scan ?? null,
+              track: row.track ?? null,
+              version: row.version ?? null,
+              areaTag: row.areaTag ?? null,
+              attribution: row.attribution ?? null,
+            },
+          })),
+          metadata: {
+            totalStored: all.length,
+            matchedCount: filtered.length,
+            returnedCount: sliced.length,
+            truncated: filtered.length > limit,
+            fetchedAt: new Date().toISOString(),
+          },
+        });
+        return;
+      }
+
       res.json({
-        hotspots: filtered.slice(0, limit),
+        hotspots: sliced,
         totalStored: all.length,
         matchedCount: filtered.length,
         truncated: filtered.length > limit,
@@ -1873,18 +1948,32 @@ async function startServer() {
           const missingScenesOnAssets = links.some(
             (l) => !l.latestS2SceneId || !l.latestWofsSceneId
           );
+          const hasFirmsKey = Boolean(process.env.FIRMS_MAP_KEY?.trim());
           const needsActivation =
             missingScenesOnAssets ||
-            sources.some(
-              (s) =>
-                (s.key === 'pc-sentinel2' ||
-                  s.key === 'dea-wofs' ||
-                  s.key === 'nasa-firms' ||
-                  s.key === 'open-meteo-ensemble') &&
-                (s.status !== 'live' ||
-                  !s.lastSyncAt ||
-                  ((s.key === 'pc-sentinel2' || s.key === 'dea-wofs') && s.recordCount === 0))
-            );
+            sources.some((s) => {
+              if (
+                s.key !== 'pc-sentinel2' &&
+                s.key !== 'dea-wofs' &&
+                s.key !== 'nasa-firms' &&
+                s.key !== 'open-meteo-ensemble'
+              ) {
+                return false;
+              }
+              if (s.status !== 'live' || !s.lastSyncAt) return true;
+              if ((s.key === 'pc-sentinel2' || s.key === 'dea-wofs') && s.recordCount === 0) {
+                return true;
+              }
+              if (
+                s.key === 'nasa-firms' &&
+                hasFirmsKey &&
+                (s.recordCount === 0 ||
+                  /FIRMS_MAP_KEY not set|EONET fallback/i.test(s.lastError ?? ''))
+              ) {
+                return true;
+              }
+              return false;
+            });
           if (process.env.VITE_CESIUM_ION_TOKEN?.trim()) {
             void verifyCesiumIonServices().catch(() => {});
           }

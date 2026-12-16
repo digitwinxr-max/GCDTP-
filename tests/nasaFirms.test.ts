@@ -477,3 +477,96 @@ test('client fire helpers: normalizeFireConfidence and filterFireHotspots', () =
     'f3'
   );
 });
+
+test('FIRMS WMS proxy validation, error redaction, rate-limit handling, and availability parsing', async () => {
+  const {
+    checkFirmsKeyStatus,
+    clearFirmsCaches,
+    fetchFirmsDataAvailability,
+    proxyFirmsWmsGetMap,
+    sanitizeFirmsError,
+    validateFirmsWmsQuery,
+  } = await import('../server/nasaFirms');
+  clearFirmsCaches();
+
+  const wmsLeak = sanitizeFirmsError(
+    'Failed https://firms.modaps.eosdis.nasa.gov/mapserver/wms/fires/my-secret-short-key/ and /api/data_availability/csv/another-secret/all'
+  );
+  assert.ok(!wmsLeak.includes('my-secret-short-key'));
+  assert.ok(!wmsLeak.includes('another-secret'));
+
+  const badLayer = validateFirmsWmsQuery({
+    LAYERS: '../etc/passwd',
+    BBOX: '19,-27,29,-17',
+    WIDTH: '256',
+    HEIGHT: '256',
+  });
+  assert.equal(badLayer.ok, false);
+
+  const badBbox = validateFirmsWmsQuery({
+    LAYERS: 'fires_viirs_noaa20_24',
+    BBOX: '29,-27,19,-17',
+    WIDTH: '256',
+    HEIGHT: '256',
+  });
+  assert.equal(badBbox.ok, false);
+
+  const goodQuery = validateFirmsWmsQuery({
+    SERVICE: 'WMS',
+    REQUEST: 'GetMap',
+    VERSION: '1.1.1',
+    LAYERS: 'fires_viirs_noaa20_24',
+    FORMAT: 'image/png',
+    SRS: 'EPSG:4326',
+    WIDTH: '256',
+    HEIGHT: '256',
+    BBOX: '19.9,-27.0,29.5,-17.7',
+  });
+  assert.equal(goodQuery.ok, true);
+  if (!goodQuery.ok) return;
+
+  const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]);
+  const okTile = await proxyFirmsWmsGetMap(goodQuery.params, {
+    apiKey: FAKE_FIRMS_KEY,
+    fetchImpl: (async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      assert.ok(url.startsWith('https://firms.modaps.eosdis.nasa.gov/mapserver/wms/fires/'));
+      return new Response(pngBytes, { status: 200, headers: { 'content-type': 'image/png' } });
+    }) as typeof fetch,
+  });
+  assert.equal(okTile.ok, true);
+
+  const nonPng = await proxyFirmsWmsGetMap(goodQuery.params, {
+    apiKey: FAKE_FIRMS_KEY,
+    fetchImpl: (async () =>
+      new Response('<ServiceException>err</ServiceException>', {
+        status: 200,
+        headers: { 'content-type': 'application/xml' },
+      })) as typeof fetch,
+  });
+  assert.equal(nonPng.ok, false);
+  if (!nonPng.ok) assert.equal(nonPng.status, 502);
+
+  const rateLimited = await checkFirmsKeyStatus({
+    apiKey: FAKE_FIRMS_KEY,
+    fetchImpl: (async () =>
+      new Response(
+        'MAP_KEY is invalid or your have exceeded your transaction/time limit. Please try again later.',
+        { status: 403 }
+      )) as typeof fetch,
+  });
+  assert.equal(rateLimited.status, 'unavailable');
+  assert.match(rateLimited.error ?? '', /transaction limit/i);
+
+  const avail = await fetchFirmsDataAvailability({
+    apiKey: FAKE_FIRMS_KEY,
+    fetchImpl: (async () =>
+      new Response(
+        'data_id,min_date,max_date\nVIIRS_NOAA20_NRT,2026-10-01,2026-12-16\nVIIRS_SNPP_NRT,2026-10-01,2026-11-02\n',
+        { status: 200 }
+      )) as typeof fetch,
+  });
+  assert.equal(avail.length, 2);
+  assert.equal(avail[0].dataId, 'VIIRS_NOAA20_NRT');
+  assert.equal(avail[1].maxDate, '2026-11-02');
+});

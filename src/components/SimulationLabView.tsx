@@ -15,6 +15,7 @@ interface SimulationLabViewProps {
   onChangeActiveRun: (run: SimulationRunRecord | null) => void;
   onChangeDayIndex: (day: number) => void;
   onFocusAssetOnGlobe: (assetId: string) => void;
+  docked?: boolean;
 }
 
 const PRESETS = [
@@ -52,6 +53,7 @@ export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
   onChangeActiveRun,
   onChangeDayIndex,
   onFocusAssetOnGlobe,
+  docked = false,
 }) => {
   const [targetScope, setTargetScope] = useState<'portfolio' | 'asset'>('portfolio');
   const [targetAssetId, setTargetAssetId] = useState<string>(
@@ -153,16 +155,28 @@ export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
   }, [activeRun, clampedDay]);
 
   return (
-    <div className="h-full w-full overflow-y-auto bg-slate-950 p-4 md:p-6 text-slate-100">
-      <div className="max-w-7xl mx-auto space-y-5">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-4">
+    <div
+      className={`h-full w-full overflow-y-auto bg-slate-950 text-slate-100 ${
+        docked ? 'p-3.5' : 'p-4 md:p-6'
+      }`}
+    >
+      <div className={`${docked ? 'space-y-4' : 'max-w-7xl mx-auto space-y-5'}`}>
+        <div
+          className={`flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 ${
+            docked ? 'pb-3' : 'pb-4'
+          }`}
+        >
           <div>
-            <h1 className="text-lg font-display font-bold text-white">Simulation Lab</h1>
+            <h1 className={`${docked ? 'text-base' : 'text-lg'} font-display font-bold text-white`}>
+              Simulation Lab
+            </h1>
             <p className="text-xs text-slate-300 mt-1">
-              Persisted hydrological water-balance and thermal stress engine. Saved runs sync across the portfolio and 3D globe.
+              {docked
+                ? 'Persisted water-balance and thermal stress runs animate live on the Cesium globe.'
+                : 'Persisted hydrological water-balance and thermal stress engine. Saved runs sync across the portfolio and 3D globe.'}
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
             {PRESETS.map((preset) => (
               <button
                 key={preset.id}
@@ -181,7 +195,7 @@ export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
                     horizonDays: preset.horizonDays,
                   });
                 }}
-                className="px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-800 hover:border-[#1B7F79] text-xs font-medium text-slate-200 hover:text-white cursor-pointer transition disabled:opacity-50"
+                className="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-800 hover:border-[#1B7F79] text-xs font-medium text-slate-200 hover:text-white cursor-pointer transition disabled:opacity-50"
               >
                 {preset.label}
               </button>
@@ -189,9 +203,9 @@ export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
           </div>
         </div>
 
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        <div className={docked ? 'space-y-4' : 'grid grid-cols-1 lg:grid-cols-12 gap-5'}>
           {/* Controls & Run History */}
-          <div className="lg:col-span-5 space-y-4">
+          <div className={docked ? 'space-y-4' : 'lg:col-span-5 space-y-4'}>
             <div className="bg-[#040e1a] border border-slate-800 rounded-xl p-4 space-y-4">
               <div className="flex items-center justify-between border-b border-slate-800 pb-3">
                 <div className="flex items-center gap-2">
@@ -437,7 +451,11 @@ export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
           </div>
 
           {/* Ranked Output */}
-          <div className="lg:col-span-7 bg-[#040e1a] border border-slate-800 rounded-xl p-4 space-y-4">
+          <div
+            className={`${
+              docked ? '' : 'lg:col-span-7'
+            } bg-[#040e1a] border border-slate-800 rounded-xl p-4 space-y-4`}
+          >
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
               <div>
                 <h2 className="text-sm font-display font-semibold text-white">
@@ -473,16 +491,25 @@ export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
                     onClick={() => onFocusAssetOnGlobe(row.assetId)}
                     className="w-full text-left p-3 rounded-lg bg-slate-900/60 border border-slate-800 hover:border-[#1B7F79] transition cursor-pointer space-y-1.5"
                   >
-                    <div className="flex items-center justify-between gap-2 text-xs">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span className="font-mono text-slate-300 shrink-0">{row.assetId}</span>
-                        <span className="font-medium text-white truncate">{row.assetName}</span>
+                    <div className={`flex ${docked ? 'flex-col gap-1' : 'items-center justify-between gap-2'} text-xs`}>
+                      <div className="flex items-center justify-between gap-2 min-w-0">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="font-mono text-slate-300 shrink-0">{row.assetId}</span>
+                          <span className="font-medium text-white truncate">{row.assetName}</span>
+                        </div>
+                        {docked && (
+                          <span className="font-mono text-white font-semibold tabular-nums shrink-0">
+                            {row.compositeRisk}/100
+                          </span>
+                        )}
                       </div>
                       <div className="flex items-center gap-3 font-mono text-slate-200 tabular-nums shrink-0">
                         <span className="text-sky-300">F {row.floodIndex}</span>
                         <span className="text-amber-300">D {row.droughtIndex}</span>
                         <span className="text-rose-300">H {row.heatIndex}</span>
-                        <span className="text-white font-semibold">{row.compositeRisk}/100</span>
+                        {!docked && (
+                          <span className="text-white font-semibold">{row.compositeRisk}/100</span>
+                        )}
                       </div>
                     </div>
                     <div className="w-full h-2 bg-slate-950 rounded-full overflow-hidden">

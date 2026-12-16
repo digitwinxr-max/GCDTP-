@@ -219,7 +219,7 @@ export function App() {
   }, [refreshModels]);
 
   const handleFlyToModel = useCallback((model: Model3DRecord) => {
-    setActiveTab('command-centre');
+    setActiveTab((prev) => (prev === 'simulation-lab' ? prev : 'command-centre'));
     setFlyToModelRequest({
       lon: model.lon,
       lat: model.lat,
@@ -395,8 +395,27 @@ export function App() {
   const handleSelectAssetById = (assetId: string) => {
     const found = assetRecords.find((a) => a.asset.id === assetId) ?? null;
     if (found) {
+      if (activeTab === 'simulation-lab') {
+        setSelectedAssetId(found.asset.id);
+        setSelectedFire(null);
+        setInspectedPolygon(null);
+        if (typeof window !== 'undefined' && window.innerWidth >= 1440) {
+          setRightDrawerOpen(true);
+        }
+        return;
+      }
       setActiveTab('command-centre');
       handleSelectAsset(found);
+    }
+  };
+
+  const handleSelectTab = (tab: TopLevelTab) => {
+    setActiveTab(tab);
+    if (tab === 'simulation-lab') {
+      setActiveLeftDrawer(null);
+      if (typeof window !== 'undefined' && window.innerWidth < 1440) {
+        setRightDrawerOpen(false);
+      }
     }
   };
 
@@ -418,6 +437,20 @@ export function App() {
   const handleSetActiveSimRun = useCallback((run: SimulationRunRecord | null) => {
     setActiveSimRun(run);
     setTimelineMode(run ? 'scenario' : 'observed');
+    if (run) {
+      setActiveLayers((prev) => {
+        const hasSimPolygon =
+          prev.includes('h3-drought') ||
+          prev.includes('h3-heat-anomaly') ||
+          prev.includes('catchments-flood');
+        if (hasSimPolygon) return prev;
+        const rain = run.params.rainMmPerDay ?? 0;
+        const temp = run.params.tempDeltaC ?? 0;
+        if (rain >= 20) return [...prev, 'catchments-flood'];
+        if (temp >= 4 && rain < 10) return [...prev, 'h3-heat-anomaly'];
+        return [...prev, 'h3-drought'];
+      });
+    }
   }, []);
 
   const handleRunDemoPreset = useCallback(
@@ -443,12 +476,11 @@ export function App() {
       if (!res.ok) return;
       const data = (await res.json()) as { run?: SimulationRunRecord };
       if (data.run) {
-        setActiveSimRun(data.run);
-        setTimelineMode('scenario');
+        handleSetActiveSimRun(data.run);
         setSimDayIndex(Math.min(Math.max(0, preset.durationDays - 1), data.run.params.horizonDays - 1));
       }
     },
-    []
+    [handleSetActiveSimRun]
   );
 
   const executeAdvisorToolActions = useCallback(
@@ -581,7 +613,7 @@ export function App() {
               <button
                 key={tab.id}
                 type="button"
-                onClick={() => setActiveTab(tab.id)}
+                onClick={() => handleSelectTab(tab.id)}
                 className={`px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer whitespace-nowrap ${
                   active
                     ? 'bg-[#1B7F79] text-white'
@@ -727,7 +759,7 @@ export function App() {
                 key={tab.id}
                 type="button"
                 onClick={() => {
-                  setActiveTab(tab.id);
+                  handleSelectTab(tab.id);
                   setMobileMenuOpen(false);
                 }}
                 className={`px-3 py-1.5 rounded-lg text-xs font-medium border cursor-pointer ${
@@ -743,10 +775,32 @@ export function App() {
         </div>
       )}
 
-      {/* Main Active Workspace */}
+      {/* Main Active Workspace — Cesium globe remains mounted as the live visualization & simulation layer */}
       <main className="flex-1 min-h-0 relative bg-slate-950">
-        {activeTab === 'command-centre' && (
-          <CesiumGlobe
+        <div
+          className={
+            activeTab === 'command-centre' || activeTab === 'simulation-lab'
+              ? 'flex flex-col lg:flex-row w-full h-full min-h-0'
+              : 'hidden'
+          }
+        >
+          {activeTab === 'simulation-lab' && (
+            <div className="w-full lg:w-[440px] xl:w-[480px] shrink-0 h-[46%] lg:h-full border-b lg:border-b-0 lg:border-r border-slate-800 min-h-0">
+              <SimulationLabView
+                docked
+                assets={overview?.assets ?? []}
+                selectedAsset={selectedAsset}
+                activeRun={activeSimRun}
+                dayIndex={simDayIndex}
+                onChangeActiveRun={handleSetActiveSimRun}
+                onChangeDayIndex={setSimDayIndex}
+                onFocusAssetOnGlobe={handleSelectAssetById}
+              />
+            </div>
+          )}
+          <div className="flex-1 min-w-0 min-h-0 h-full">
+            <CesiumGlobe
+              isVisible={activeTab === 'command-centre' || activeTab === 'simulation-lab'}
             assets={assetRecords}
             overview={overview}
             activeLayers={activeLayers}
@@ -851,7 +905,7 @@ export function App() {
                 }}
                 onSelectAssetById={handleSelectAssetById}
                 onOpenAdvisor={() => handleSelectLeftDrawer('advisor')}
-                onOpenSimulationLab={() => setActiveTab('simulation-lab')}
+                onOpenSimulationLab={() => handleSelectTab('simulation-lab')}
                 onOpenSourcesModal={() => setSourcesModalOpen(true)}
                 onRefreshOverview={refreshOverview}
                 onFlyToTarget={(target) => {
@@ -864,19 +918,8 @@ export function App() {
             onProviderSnapshot={handleProviderSnapshot}
             onRenderedLayersChange={setRenderedLayers}
           />
-        )}
-
-        {activeTab === 'simulation-lab' && (
-          <SimulationLabView
-            assets={overview?.assets ?? []}
-            selectedAsset={selectedAsset}
-            activeRun={activeSimRun}
-            dayIndex={simDayIndex}
-            onChangeActiveRun={handleSetActiveSimRun}
-            onChangeDayIndex={setSimDayIndex}
-            onFocusAssetOnGlobe={handleSelectAssetById}
-          />
-        )}
+          </div>
+        </div>
 
         {activeTab === 'data-integration' && (
           <DataIntegrationView

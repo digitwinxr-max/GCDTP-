@@ -93,3 +93,41 @@
   animation: 1.5s ease-in-out infinite pulse-highlight !important;
   position: relative !important;
 }
+
+.gcdtp-cesium-credits .cesium-widget-credits {
+  position: static !important;
+  display: inline-flex !important;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 1.25;
+  color: #cbd5e1;
+  text-shadow: none;
+  pointer-events: auto;
+}
+
+.gcdtp-cesium-credits .cesium-credit-logoContainer {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.gcdtp-cesium-credits .cesium-credit-logoContainer img {
+  height: 14px;
+  width: auto;
+  vertical-align: middle;
+}
+
+.gcdtp-cesium-credits .cesium-credit-textContainer {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.gcdtp-cesium-credits a {
+  color: #99f6e4;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}

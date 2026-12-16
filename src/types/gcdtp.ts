@@ -310,6 +310,18 @@ export interface FirmsKeyStatus {
   error: string | null;
 }
 
+export interface FirmsDataAvailabilityItem {
+  dataId: string;
+  minDate: string;
+  maxDate: string;
+}
+
+export interface FirmsWmsLayerOption {
+  id: string;
+  label: string;
+  windowLabel: string;
+}
+
 export interface FirmsStudyArea {
   id: string;
   name: string;

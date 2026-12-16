@@ -14,6 +14,7 @@ interface TimelineBarProps {
   onClearScenario: () => void;
   timelineMode: TimelineMode;
   onChangeTimelineMode: (mode: TimelineMode) => void;
+  keyboardEnabled?: boolean;
 }
 
 export const TimelineBar: React.FC<TimelineBarProps> = ({
@@ -26,6 +27,7 @@ export const TimelineBar: React.FC<TimelineBarProps> = ({
   onClearScenario,
   timelineMode,
   onChangeTimelineMode,
+  keyboardEnabled = true,
 }) => {
   const [playing, setPlaying] = useState(false);
 
@@ -54,9 +56,15 @@ export const TimelineBar: React.FC<TimelineBarProps> = ({
     }
   };
 
+  useEffect(() => {
+    if (!keyboardEnabled && playing) {
+      setPlaying(false);
+    }
+  }, [keyboardEnabled, playing]);
+
   // Play / pause at 300 ms per step
   useEffect(() => {
-    if (!playing) return;
+    if (!playing || !keyboardEnabled) return;
     if (!inScenario && dates.length <= 1) {
       setPlaying(false);
       return;
@@ -83,6 +91,7 @@ export const TimelineBar: React.FC<TimelineBarProps> = ({
 
   // Keyboard ArrowLeft / ArrowRight support (ignored when typing inside inputs/selects)
   useEffect(() => {
+    if (!keyboardEnabled) return;
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       if (
@@ -104,7 +113,7 @@ export const TimelineBar: React.FC<TimelineBarProps> = ({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [inScenario, simDayIndex, scenarioHorizon, dateIdx, dates]);
+  }, [keyboardEnabled, inScenario, simDayIndex, scenarioHorizon, dateIdx, dates]);
 
   const observedStartLabel = dates[0]?.slice(5) ?? '-14d';
   const forecastEndLabel = dates[dates.length - 1]?.slice(5) ?? '+7d';

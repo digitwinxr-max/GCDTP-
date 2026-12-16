@@ -209,6 +209,11 @@ export function buildLayerDrawerProps(params: {
   fireRefreshing: boolean;
   fireNotice: string | null;
   onRefreshFirms: () => void;
+  showFirmsWms: boolean;
+  onToggleFirmsWms: () => void;
+  firmsWmsLayer: string;
+  onChangeFirmsWmsLayer: (layerId: string) => void;
+  firmsWmsWarning: string | null;
 }): LayerManagerDrawerProps {
   const { viewer, s2, hydro, ...rest } = params;
   return {
@@ -289,5 +294,10 @@ export function buildLayerDrawerProps(params: {
     fireNotice: rest.fireNotice,
     onRefreshFirms: rest.onRefreshFirms,
     onZoomFires: () => flyCameraToFireHotspots(viewer, rest.filteredFires),
+    showFirmsWms: rest.showFirmsWms,
+    onToggleFirmsWms: rest.onToggleFirmsWms,
+    firmsWmsLayer: rest.firmsWmsLayer,
+    onChangeFirmsWmsLayer: rest.onChangeFirmsWmsLayer,
+    firmsWmsWarning: rest.firmsWmsWarning,
   };
 }

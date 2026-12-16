@@ -42,6 +42,7 @@ import {
   StacSearchStatus,
   WofsAoiId,
 } from '../types/gcdtp';
+import { FIRMS_WMS_LAYER_OPTIONS } from '../globe/fires';
 
 type AccordionKey =
   | 'polygons'
@@ -139,6 +140,11 @@ export interface LayerManagerDrawerProps {
   fireNotice: string | null;
   onRefreshFirms: () => void;
   onZoomFires: () => void;
+  showFirmsWms: boolean;
+  onToggleFirmsWms: () => void;
+  firmsWmsLayer: string;
+  onChangeFirmsWmsLayer: (layerId: string) => void;
+  firmsWmsWarning: string | null;
 }
 
 export const DB_POLYGON_LAYERS = [
@@ -217,6 +223,11 @@ export const LayerManagerDrawer: React.FC<LayerManagerDrawerProps> = ({
   fireNotice,
   onRefreshFirms,
   onZoomFires,
+  showFirmsWms,
+  onToggleFirmsWms,
+  firmsWmsLayer,
+  onChangeFirmsWmsLayer,
+  firmsWmsWarning,
 }) => {
   const [openSection, setOpenSection] = useState<AccordionKey | null>('polygons');
   const [showUnconfiguredAois, setShowUnconfiguredAois] = useState(false);
@@ -562,6 +573,46 @@ export const LayerManagerDrawer: React.FC<LayerManagerDrawerProps> = ({
                   <div className="p-2 rounded-lg bg-amber-950/35 border border-amber-500/35 text-xs text-amber-200 leading-snug">
                     Satellite thermal anomalies / fire observations only — not confirmed wildfires
                     or verified emergencies.
+                  </div>
+
+                  <div className="pt-2 border-t border-slate-800/80 space-y-2">
+                    {renderToggleRow(
+                      showFirmsWms,
+                      onToggleFirmsWms,
+                      'Regional thermal raster (WMS)',
+                      showFirmsWms ? 'On' : 'Opt-in',
+                      showFirmsWms
+                        ? 'bg-orange-950/60 border-orange-500/40 text-orange-200'
+                        : 'bg-slate-950 border-slate-700 text-slate-300'
+                    )}
+                    {showFirmsWms && (
+                      <div className="space-y-1">
+                        <label htmlFor="firms-wms-layer-select" className="text-xs text-slate-300 block">
+                          WMS raster layer (Southern Africa)
+                        </label>
+                        <select
+                          id="firms-wms-layer-select"
+                          value={firmsWmsLayer}
+                          onChange={(e) => onChangeFirmsWmsLayer(e.target.value)}
+                          className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-orange-400 cursor-pointer"
+                        >
+                          {FIRMS_WMS_LAYER_OPTIONS.map((opt) => (
+                            <option key={opt.id} value={opt.id}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+                    {firmsWmsWarning && showFirmsWms && (
+                      <div className="p-2 rounded-lg bg-amber-950/40 border border-amber-500/40 text-xs text-amber-200 leading-snug">
+                        {firmsWmsWarning}
+                      </div>
+                    )}
+                    <p className="text-xs text-slate-400 leading-snug">
+                      Proxied server-side via /api/firms/wms (10 min tile cache); your MAP_KEY is
+                      never sent to the browser.
+                    </p>
                   </div>
 
                   <p className="text-xs text-slate-400 leading-snug">

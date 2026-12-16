@@ -1,22 +1,36 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { PanelRightOpen } from 'lucide-react';
+import { AlertTriangle, PanelRightOpen, Ruler, Trash2, X } from 'lucide-react';
 import { useGaboroneNotwaneHydro } from '../hooks/useGaboroneNotwaneHydro';
 import { usePlanetaryComputerSentinel2 } from '../hooks/usePlanetaryComputerSentinel2';
 import { usePolygonRiskSeries } from '../hooks/usePolygonRiskSeries';
 import type { PolygonColorMetric } from '../utils/colorRamps';
 import {
   applyBasemapImageryAsync,
+  applyGlobeEnvironment,
+  applySplitCompareToLayers,
   attachViewerInteractionHandlers,
   captureMapSnapshotPng,
+  computeGeodesicDistanceMeters,
   createCesiumViewer,
   flyCameraToAsset,
   flyCameraToBbox,
   flyCameraToBotswana,
+  flyCameraToGeocoderResult,
   flyToNamedTarget,
+  getCesium,
   hasCesiumIonToken,
   mountAdm0Outlines,
+  searchCesiumGeocoder,
+  setGlobeSceneMode,
+  syncIonTilesetAsync,
+  syncMeasureEntities,
+  toggleElementFullscreen,
   type BasemapMode,
+  type CursorCoords,
+  type GeocoderResultItem,
+  type GlobeSceneMode,
+  type MeasurePoint,
 } from '../globe/viewer';
 import { declutterAssetLabels, syncAssetEntities } from '../globe/assets';
 import {
@@ -43,6 +57,7 @@ import { deriveWeatherNodes, syncHydroAndStationEntities } from '../globe/hydro'
 import {
   filterFireHotspots,
   flyCameraToFire,
+  mountFirmsWmsImagery,
   syncFireHotspotEntities,
 } from '../globe/fires';
 import { syncOsmEntities } from '../globe/osm';
@@ -69,6 +84,7 @@ import { HoverAssetCard, MapToolbar, SplitCompareOverlay } from './MapToolbar';
 import { TimelineBar, type TimelineMode } from './TimelineBar';
 
 interface CesiumGlobeProps {
+  isVisible?: boolean;
   assets: AssetRecord[];
   overview?: OverviewPayload | null;
   activeLayers: string[];
@@ -129,8 +145,22 @@ interface CesiumGlobeProps {
   } | null;
 }
 
+function formatDistanceLabel(meters: number): string {
+  if (meters >= 1000) return `${(meters / 1000).toFixed(2)} km`;
+  return `${Math.round(meters)} m`;
+}
+
+function buildClockIso(dateStr: string, solarHourCat: number): string {
+  // Botswana uses Central Africa Time (UTC+2, no DST).
+  const baseMs = Date.parse(`${dateStr}T00:00:00Z`);
+  const safeBase = Number.isFinite(baseMs) ? baseMs : Date.now();
+  const utcMs = safeBase + (solarHourCat - 2) * 3600 * 1000;
+  return new Date(utcMs).toISOString();
+}
+
 export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
   const {
+    isVisible = true,
     assets, overview = null, activeLayers, onToggleLayer, selectedAsset, onSelectAsset,
     selectedFire = null, onSelectFire, flyToFireRequest = null, onRefreshOverview,
     inspectedPolygon: inspectedPolygonProp, onInspectedPolygonChange, activeLeftDrawer,
@@ -144,7 +174,9 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
     models = [], onOpenSplat, flyToModelRequest,
   } = props;
 
+  const rootRef = useRef<HTMLDivElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const creditRef = useRef<HTMLDivElement | null>(null);
   const viewerRef = useRef<any>(null);
   const ellipsoidProviderRef = useRef<any>(null);
   const worldTerrainProviderRef = useRef<any>(null);
@@ -152,21 +184,40 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
   const s2LayerRef = useRef<any>(null);
   const wofsLayerRef = useRef<any>(null);
   const chirpsLayerRef = useRef<any>(null);
+  const firmsWmsLayerRef = useRef<any>(null);
+  const osmBuildingsRef = useRef<any>(null);
+  const photorealistic3dRef = useRef<any>(null);
   const polygonRefs = usePolygonPrimitiveRefs();
   const modelsRegistryRef = useRef(createMountedModelsRegistry());
 
   const hasIonToken = useMemo(() => hasCesiumIonToken(), []);
   const [viewerReady, setViewerReady] = useState(false);
+  const [cesiumMissing, setCesiumMissing] = useState(false);
   const [terrainEnabled, setTerrainEnabled] = useState(hasIonToken);
   const [terrainActive, setTerrainActive] = useState(false);
   const [terrainError, setTerrainError] = useState<string | null>(null);
-  const [basemapMode, setBasemapMode] = useState<BasemapMode>(
-    hasIonToken ? 'ion-aerial' : 'satellite'
+  const [basemapMode, setBasemapMode] = useState<BasemapMode>('ion-aerial');
+  const [basemapStatus, setBasemapStatus] = useState<'ok' | 'unavailable' | 'error'>(
+    hasIonToken ? 'ok' : 'unavailable'
   );
   const [basemapLabel, setBasemapLabel] = useState<string>(
-    hasIonToken ? 'Cesium ion Aerial' : 'ArcGIS Imagery'
+    hasIonToken ? 'Ion Aerial' : 'Cesium ion unavailable'
   );
-  const [basemapWarning, setBasemapWarning] = useState<string | null>(null);
+  const [basemapWarning, setBasemapWarning] = useState<string | null>(
+    hasIonToken ? null : 'VITE_CESIUM_ION_TOKEN is required to stream Cesium ion globe imagery.'
+  );
+  const [sceneMode, setSceneMode] = useState<GlobeSceneMode>('3d');
+  const [osmBuildingsEnabled, setOsmBuildingsEnabled] = useState(false);
+  const [photorealistic3dEnabled, setPhotorealistic3dEnabled] = useState(false);
+  const [tilesetError, setTilesetError] = useState<string | null>(null);
+  const [enableLighting, setEnableLighting] = useState(false);
+  const [enableShadows, setEnableShadows] = useState(false);
+  const [enableAtmosphere, setEnableAtmosphere] = useState(true);
+  const [solarHourCat, setSolarHourCat] = useState(12);
+  const [verticalExaggeration, setVerticalExaggeration] = useState(1);
+  const [measureActive, setMeasureActive] = useState(false);
+  const [measurePoints, setMeasurePoints] = useState<MeasurePoint[]>([]);
+  const [isFullscreen, setIsFullscreen] = useState(false);
   const [overlayOpacity, setOverlayOpacity] = useState(0.62);
   const [showWeatherNodes, setShowWeatherNodes] = useState(true);
   const [showFires, setShowFires] = useState(true);
@@ -177,7 +228,10 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
   });
   const [fireRefreshing, setFireRefreshing] = useState(false);
   const [fireNotice, setFireNotice] = useState<string | null>(null);
-  const [cursorCoords, setCursorCoords] = useState<{ lat: number; lon: number } | null>(null);
+  const [showFirmsWms, setShowFirmsWms] = useState(false);
+  const [firmsWmsLayer, setFirmsWmsLayer] = useState<string>('fires_viirs_noaa20_24');
+  const [firmsWmsWarning, setFirmsWmsWarning] = useState<string | null>(null);
+  const [cursorCoords, setCursorCoords] = useState<CursorCoords | null>(null);
   const [altitudeKm, setAltitudeKm] = useState(1800);
   const [hoveredAsset, setHoveredAsset] = useState<AssetRecord | null>(null);
   const [hoverPos, setHoverPos] = useState<{ x: number; y: number } | null>(null);
@@ -196,6 +250,10 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
 
   const terrainEnabledRef = useRef(terrainEnabled);
   terrainEnabledRef.current = terrainEnabled;
+  const measureActiveRef = useRef(measureActive);
+  measureActiveRef.current = measureActive;
+  const splitCompareRef = useRef(splitCompare);
+  splitCompareRef.current = splitCompare;
   const updateInspectedRef = useRef(updateInspectedPolygon);
   updateInspectedRef.current = updateInspectedPolygon;
   const onSelectAssetRef = useRef(onSelectAsset);
@@ -228,6 +286,16 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
     return dates.includes(todayStr) ? todayStr : dates[dates.length - 1] ?? todayStr;
   }, [polygonSeries.availableDates, selectedDate, todayStr]);
   const effectiveSimRun = timelineMode === 'scenario' ? activeSimRun : null;
+
+  const clockDateStr = useMemo(() => {
+    if (effectiveSimRun) {
+      const matched = effectiveSimRun.results.find((pt) => pt.day === simDayIndex);
+      if (matched?.date) return matched.date.slice(0, 10);
+      const startMs = Date.parse(`${todayStr}T00:00:00Z`);
+      return new Date(startMs + simDayIndex * 86400000).toISOString().slice(0, 10);
+    }
+    return activeDate;
+  }, [effectiveSimRun, simDayIndex, activeDate, todayStr]);
 
   const s2 = usePlanetaryComputerSentinel2((aoi) => flyCameraToBbox(viewerRef.current, aoi?.bbox));
   const hydro = useGaboroneNotwaneHydro();
@@ -267,8 +335,11 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
 
   useEffect(() => {
     if (!containerRef.current) return;
-    const init = createCesiumViewer(containerRef.current);
-    if (!init) return;
+    const init = createCesiumViewer(containerRef.current, creditRef.current);
+    if (!init) {
+      setCesiumMissing(true);
+      return;
+    }
     const { viewer, ellipsoidProvider, worldTerrainPromise } = init;
     viewerRef.current = viewer;
     ellipsoidProviderRef.current = ellipsoidProvider;
@@ -290,7 +361,7 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
         .catch(() => {
           if (!viewer.isDestroyed()) {
             setTerrainActive(false);
-            setTerrainError('World Terrain failed to load; using WGS84 Ellipsoid.');
+            setTerrainError('Cesium World Terrain failed to load; using WGS84 Ellipsoid.');
           }
         });
     }
@@ -298,6 +369,9 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
     setViewerReady(true);
     const detach = attachViewerInteractionHandlers({
       viewer,
+      isMeasureMode: () => measureActiveRef.current,
+      onMeasurePoint: (pt) => setMeasurePoints((prev) => [...prev, pt]),
+      onMeasureClear: () => setMeasurePoints([]),
       onPickStringId: (id) => {
         onSelectAssetRef.current(null);
         onSelectFireRef.current?.(null);
@@ -326,13 +400,59 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
       onDeclutter: () => runDeclutterRef.current(),
     });
 
+    const resizeObserver =
+      typeof ResizeObserver !== 'undefined'
+        ? new ResizeObserver(() => {
+            if (!viewer.isDestroyed()) {
+              viewer.resize();
+              viewer.scene.requestRender();
+            }
+          })
+        : null;
+    if (resizeObserver && containerRef.current) {
+      resizeObserver.observe(containerRef.current);
+    }
+
     const modelsReg = modelsRegistryRef.current;
     return () => {
+      resizeObserver?.disconnect();
       clearMountedModels(viewer, modelsReg);
+      if (!viewer.isDestroyed()) {
+        if (osmBuildingsRef.current && viewer.scene.primitives.contains(osmBuildingsRef.current)) {
+          viewer.scene.primitives.remove(osmBuildingsRef.current);
+        }
+        if (
+          photorealistic3dRef.current &&
+          viewer.scene.primitives.contains(photorealistic3dRef.current)
+        ) {
+          viewer.scene.primitives.remove(photorealistic3dRef.current);
+        }
+      }
+      osmBuildingsRef.current = null;
+      photorealistic3dRef.current = null;
       detach();
       if (!viewer.isDestroyed()) viewer.destroy();
     };
   }, []);
+
+  useEffect(() => {
+    const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
+
+  useEffect(() => {
+    const viewer = viewerRef.current;
+    if (!isVisible || !viewerReady || !viewer || viewer.isDestroyed()) return;
+    const id = requestAnimationFrame(() => {
+      if (!viewer.isDestroyed()) {
+        viewer.resize();
+        viewer.scene.requestRender();
+        runDeclutterRef.current();
+      }
+    });
+    return () => cancelAnimationFrame(id);
+  }, [isVisible, viewerReady]);
 
   useEffect(() => {
     if (!viewerReady) return;
@@ -345,7 +465,7 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
     if (!viewer || !viewerReady || viewer.isDestroyed()) return;
     if (terrainEnabled && worldTerrainProviderRef.current) {
       viewer.terrainProvider = worldTerrainProviderRef.current;
-      viewer.scene.globe.depthTestAgainstTerrain = true;
+      viewer.scene.globe.depthTestAgainstTerrain = !photorealistic3dEnabled;
       setTerrainActive(true);
     } else if (ellipsoidProviderRef.current) {
       viewer.terrainProvider = ellipsoidProviderRef.current;
@@ -353,7 +473,7 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
       setTerrainActive(false);
     }
     viewer.scene.requestRender();
-  }, [terrainEnabled, viewerReady]);
+  }, [terrainEnabled, photorealistic3dEnabled, viewerReady]);
 
   useEffect(() => {
     if (!viewerReady) return;
@@ -363,8 +483,9 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
       currentLayer: basemapLayerRef.current,
       basemapMode,
       isCancelled: () => cancelled,
-      onStatus: (_status, label, warning) => {
+      onStatus: (status, label, warning) => {
         if (cancelled) return;
+        setBasemapStatus(status);
         setBasemapLabel(label);
         setBasemapWarning(warning ?? null);
       },
@@ -375,6 +496,105 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
       cancelled = true;
     };
   }, [basemapMode, viewerReady]);
+
+  useEffect(() => {
+    if (!viewerReady) return;
+    setGlobeSceneMode(viewerRef.current, sceneMode);
+    if (sceneMode !== '3d' && photorealistic3dEnabled) {
+      setPhotorealistic3dEnabled(false);
+    }
+  }, [sceneMode, viewerReady, photorealistic3dEnabled]);
+
+  useEffect(() => {
+    if (!viewerReady) return;
+    let cancelled = false;
+    void syncIonTilesetAsync({
+      viewer: viewerRef.current,
+      currentTileset: osmBuildingsRef.current,
+      enabled: osmBuildingsEnabled && !photorealistic3dEnabled && sceneMode !== '2d',
+      kind: 'osm-buildings',
+      isCancelled: () => cancelled,
+      onError: (msg) => {
+        if (!cancelled && msg) setTilesetError(msg);
+        else if (!cancelled && !photorealistic3dEnabled) setTilesetError(null);
+      },
+    }).then((tileset) => {
+      if (!cancelled) osmBuildingsRef.current = tileset;
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [osmBuildingsEnabled, photorealistic3dEnabled, sceneMode, viewerReady]);
+
+  useEffect(() => {
+    const viewer = viewerRef.current;
+    if (!viewerReady || !viewer || viewer.isDestroyed()) return;
+    let cancelled = false;
+    const active = photorealistic3dEnabled && sceneMode === '3d';
+    viewer.scene.globe.show = !active;
+    viewer.scene.requestRender();
+
+    void syncIonTilesetAsync({
+      viewer,
+      currentTileset: photorealistic3dRef.current,
+      enabled: active,
+      kind: 'google-photorealistic',
+      isCancelled: () => cancelled,
+      onError: (msg) => {
+        if (!cancelled) {
+          setTilesetError(msg);
+          if (msg && !viewer.isDestroyed()) {
+            viewer.scene.globe.show = true;
+            setPhotorealistic3dEnabled(false);
+          }
+        }
+      },
+    }).then((tileset) => {
+      if (!cancelled) photorealistic3dRef.current = tileset;
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [photorealistic3dEnabled, sceneMode, viewerReady]);
+
+  useEffect(() => {
+    if (!viewerReady) return;
+    applyGlobeEnvironment(viewerRef.current, {
+      enableLighting,
+      enableShadows,
+      enableAtmosphere,
+      verticalExaggeration,
+      clockIso: buildClockIso(clockDateStr, solarHourCat),
+    });
+  }, [
+    viewerReady,
+    enableLighting,
+    enableShadows,
+    enableAtmosphere,
+    verticalExaggeration,
+    clockDateStr,
+    solarHourCat,
+  ]);
+
+  useEffect(() => {
+    if (!viewerReady) return;
+    syncMeasureEntities(viewerRef.current, measureActive ? measurePoints : []);
+  }, [viewerReady, measureActive, measurePoints]);
+
+  useEffect(() => {
+    if (!viewerReady) return;
+    applySplitCompareToLayers({
+      viewer: viewerRef.current,
+      enabled: splitCompare,
+      splitPct,
+      rightLayers: [
+        s2LayerRef.current,
+        wofsLayerRef.current,
+        chirpsLayerRef.current,
+        firmsWmsLayerRef.current,
+      ],
+    });
+  }, [viewerReady, splitCompare, splitPct]);
 
   useEffect(() => {
     if (viewerReady) return mountAdm0Outlines(viewerRef.current);
@@ -422,6 +642,12 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
       s2Scene: s2.s2Scene, s2Mode: s2.s2Mode, selectedAoi: s2.selectedAoi, overlayOpacity,
       onTileStatus: (st, msg) => (st === 'ok' ? s2.setS2TileWarning((p) => (p ? null : p)) : msg && s2.setS2TileWarning(msg)),
     });
+    const Cesium = getCesium();
+    if (s2LayerRef.current && Cesium) {
+      s2LayerRef.current.splitDirection = splitCompareRef.current
+        ? Cesium.SplitDirection.RIGHT
+        : Cesium.SplitDirection.NONE;
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [s2.showRealS2, s2.s2Scene, s2.s2Mode, s2.selectedAoi?.id, viewerReady]);
 
@@ -431,6 +657,12 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
       viewer: viewerRef.current, currentLayer: chirpsLayerRef.current,
       showChirpsRainfall: hydro.showChirpsRainfall, hydroStatus: hydro.hydroStatus, overlayOpacity,
     });
+    const Cesium = getCesium();
+    if (chirpsLayerRef.current && Cesium) {
+      chirpsLayerRef.current.splitDirection = splitCompareRef.current
+        ? Cesium.SplitDirection.RIGHT
+        : Cesium.SplitDirection.NONE;
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hydro.showChirpsRainfall, hydro.hydroStatus?.chirpsRamp?.observationDate, hydro.hydroStatus?.chirpsRamp?.status, hydro.hydroStatus?.chirpsRamp?.cells, viewerReady]);
 
@@ -442,13 +674,41 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
       hydroStatus: hydro.hydroStatus, overlayOpacity,
       onTileStatus: (st, msg) => (st === 'ok' ? hydro.setWofsTileWarning((p) => (p ? null : p)) : msg && hydro.setWofsTileWarning(msg)),
     });
+    const Cesium = getCesium();
+    if (wofsLayerRef.current && Cesium) {
+      wofsLayerRef.current.splitDirection = splitCompareRef.current
+        ? Cesium.SplitDirection.RIGHT
+        : Cesium.SplitDirection.NONE;
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hydro.showWofsObservedWater, hydro.wofsAoiId, hydro.hydroStatus?.wofs.aoiId, hydro.hydroStatus?.wofs.wmsGetMapTemplate, hydro.hydroStatus?.wofs.renderableWmsScene?.date, viewerReady]);
+
+  useEffect(() => {
+    if (!viewerReady) return;
+    setFirmsWmsWarning(null);
+    firmsWmsLayerRef.current = mountFirmsWmsImagery({
+      viewer: viewerRef.current,
+      currentLayer: firmsWmsLayerRef.current,
+      enabled: showFirmsWms,
+      layerId: firmsWmsLayer,
+      overlayOpacity,
+      onTileStatus: (st, msg) =>
+        st === 'ok' ? setFirmsWmsWarning((p) => (p ? null : p)) : msg && setFirmsWmsWarning(msg),
+    });
+    const Cesium = getCesium();
+    if (firmsWmsLayerRef.current && Cesium) {
+      firmsWmsLayerRef.current.splitDirection = splitCompareRef.current
+        ? Cesium.SplitDirection.RIGHT
+        : Cesium.SplitDirection.NONE;
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showFirmsWms, firmsWmsLayer, viewerReady]);
 
   useEffect(() => {
     if (s2LayerRef.current) s2LayerRef.current.alpha = overlayOpacity;
     if (chirpsLayerRef.current) chirpsLayerRef.current.alpha = Math.min(0.88, overlayOpacity + 0.12);
     if (wofsLayerRef.current) wofsLayerRef.current.alpha = Math.min(0.9, overlayOpacity + 0.15);
+    if (firmsWmsLayerRef.current) firmsWmsLayerRef.current.alpha = Math.min(0.95, overlayOpacity + 0.25);
     const v = viewerRef.current;
     if (v && !v.isDestroyed()) v.scene.requestRender();
   }, [overlayOpacity]);
@@ -626,10 +886,64 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
     fireLastError: fireConnector?.lastError ?? null,
     fireRefreshing, fireNotice,
     onRefreshFirms: () => void handleRefreshFirms(),
+    showFirmsWms,
+    onToggleFirmsWms: () => setShowFirmsWms((p) => !p),
+    firmsWmsLayer,
+    onChangeFirmsWmsLayer: setFirmsWmsLayer,
+    firmsWmsWarning,
   });
 
+  const handleToggleOsmBuildings = useCallback(() => {
+    setOsmBuildingsEnabled((prev) => {
+      const next = !prev;
+      if (next) {
+        setPhotorealistic3dEnabled(false);
+        if (sceneMode === '2d') setSceneMode('3d');
+      }
+      return next;
+    });
+  }, [sceneMode]);
+
+  const handleTogglePhotorealistic3d = useCallback(() => {
+    setPhotorealistic3dEnabled((prev) => {
+      const next = !prev;
+      if (next) {
+        setOsmBuildingsEnabled(false);
+        setSceneMode('3d');
+      }
+      return next;
+    });
+  }, []);
+
+  const handleSearchGeocode = useCallback(async (query: string): Promise<GeocoderResultItem[]> => {
+    return searchCesiumGeocoder(viewerRef.current, query);
+  }, []);
+
+  const handleSelectGeocodeResult = useCallback((item: GeocoderResultItem) => {
+    flyCameraToGeocoderResult(viewerRef.current, item);
+  }, []);
+
+  const totalMeasureMeters = useMemo(
+    () => computeGeodesicDistanceMeters(measurePoints),
+    [measurePoints]
+  );
+
+  const measureElevationDelta = useMemo(() => {
+    if (measurePoints.length < 2) return null;
+    const first = measurePoints[0].elevationM;
+    const last = measurePoints[measurePoints.length - 1].elevationM;
+    if (first === null || last === null) return null;
+    return last - first;
+  }, [measurePoints]);
+
+  const activeWarning = terrainError || basemapWarning || tilesetError;
+
   return (
-    <div id="gis-map-canvas" className="relative flex w-full h-full bg-slate-950 overflow-hidden">
+    <div
+      ref={rootRef}
+      id="gis-map-canvas"
+      className="relative flex w-full h-full bg-slate-950 overflow-hidden"
+    >
       <LeftWorkspaceDock
         activeDrawer={activeLeftDrawer}
         onSelectDrawer={onSelectLeftDrawer}
@@ -653,20 +967,144 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
       />
 
       <div className="flex-1 min-w-0 flex flex-col h-full relative">
-        <div className="relative flex-1 min-h-0">
+        <div className={`relative flex-1 min-h-0 ${measureActive ? 'cursor-crosshair' : ''}`}>
           <div ref={containerRef} className="w-full h-full" />
+
+          {(cesiumMissing || basemapStatus === 'unavailable') && (
+            <div className="absolute inset-0 z-10 pointer-events-none flex items-center justify-center p-6">
+              <div className="pointer-events-auto max-w-md bg-slate-950/94 border border-amber-500/50 rounded-xl p-4 shadow-2xl text-xs text-slate-200 space-y-2">
+                <div className="flex items-center gap-2 text-amber-300 font-semibold">
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  <span>
+                    {cesiumMissing ? 'CesiumJS engine unavailable' : 'Cesium ion token required'}
+                  </span>
+                </div>
+                <p className="text-slate-300 leading-relaxed">
+                  {cesiumMissing
+                    ? 'The CesiumJS runtime could not be loaded from the CDN. Check network access and reload the page.'
+                    : 'This platform runs exclusively on Cesium ion for globe imagery, World Terrain, geocoding, and 3D Tiles. Set VITE_CESIUM_ION_TOKEN in your environment and restart the server.'}
+                </p>
+              </div>
+            </div>
+          )}
+
+          {/* Top-left contextual chips (measurement / photorealistic 3D / tileset or imagery error) */}
+          <div
+            className={`absolute left-3 z-20 flex flex-col items-start gap-2 max-w-[min(360px,calc(100%-96px))] pointer-events-none ${
+              splitCompare ? 'top-[72px]' : 'top-3'
+            }`}
+          >
+            {measureActive && (
+              <div className="pointer-events-auto bg-slate-950/94 border border-[#D9A441]/60 rounded-xl px-3 py-2 shadow-2xl text-xs text-slate-100 flex flex-wrap items-center gap-2">
+                <Ruler className="w-4 h-4 text-[#D9A441] shrink-0" />
+                <div className="space-y-0.5">
+                  <div className="font-mono font-semibold text-amber-200 tabular-nums">
+                    {measurePoints.length >= 2
+                      ? formatDistanceLabel(totalMeasureMeters)
+                      : 'Click points on globe'}
+                    {measureElevationDelta !== null && (
+                      <span className="text-slate-300 font-normal">
+                        {' '}
+                        · Δ {measureElevationDelta >= 0 ? `+${measureElevationDelta}` : measureElevationDelta} m
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-xs text-slate-400">
+                    {measurePoints.length} waypoint{measurePoints.length === 1 ? '' : 's'} · right-click to clear
+                  </div>
+                </div>
+                {measurePoints.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setMeasurePoints([])}
+                    aria-label="Clear measured points"
+                    className="p-1.5 rounded-lg bg-slate-900 border border-slate-700 text-slate-300 hover:text-white cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMeasureActive(false);
+                    setMeasurePoints([]);
+                  }}
+                  aria-label="Close measurement tool"
+                  className="p-1.5 rounded-lg bg-slate-900 border border-slate-700 text-slate-300 hover:text-white cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
+            {photorealistic3dEnabled && (
+              <div className="pointer-events-auto bg-slate-950/94 border border-[#1B7F79]/70 rounded-xl px-3 py-1.5 shadow-xl text-xs text-teal-100 flex items-center gap-2">
+                <span>Google Photorealistic 3D active · 2D raster layers drape on standard globe</span>
+                <button
+                  type="button"
+                  onClick={() => setPhotorealistic3dEnabled(false)}
+                  className="text-teal-300 hover:text-white underline shrink-0 cursor-pointer"
+                >
+                  Exit
+                </button>
+              </div>
+            )}
+
+            {(basemapStatus === 'error' && basemapWarning) || tilesetError ? (
+              <div className="pointer-events-auto bg-amber-950/92 border border-amber-500/50 rounded-xl px-3 py-1.5 shadow-xl text-xs text-amber-100 flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0" />
+                <span>{tilesetError || basemapWarning}</span>
+              </div>
+            ) : null}
+          </div>
 
           <div className="absolute top-3 right-3 z-20">
             <MapToolbar
               basemapMode={basemapMode}
               onChangeBasemapMode={setBasemapMode}
+              sceneMode={sceneMode}
+              onChangeSceneMode={setSceneMode}
               hasIonToken={hasIonToken}
               terrainEnabled={terrainEnabled}
               onToggleTerrain={() => hasIonToken && setTerrainEnabled((v) => !v)}
+              osmBuildingsEnabled={osmBuildingsEnabled}
+              onToggleOsmBuildings={handleToggleOsmBuildings}
+              photorealistic3dEnabled={photorealistic3dEnabled}
+              onTogglePhotorealistic3d={handleTogglePhotorealistic3d}
               extrudePolygons={extrudePolygons}
               onToggleExtrudePolygons={onToggleExtrudePolygons}
+              enableLighting={enableLighting}
+              onToggleLighting={() => setEnableLighting((v) => !v)}
+              enableShadows={enableShadows}
+              onToggleShadows={() =>
+                setEnableShadows((v) => {
+                  const next = !v;
+                  if (next && !enableLighting) setEnableLighting(true);
+                  return next;
+                })
+              }
+              enableAtmosphere={enableAtmosphere}
+              onToggleAtmosphere={() => setEnableAtmosphere((v) => !v)}
+              solarHourCat={solarHourCat}
+              onChangeSolarHourCat={(hour) => {
+                setSolarHourCat(hour);
+                if (!enableLighting) setEnableLighting(true);
+              }}
+              verticalExaggeration={verticalExaggeration}
+              onChangeVerticalExaggeration={setVerticalExaggeration}
+              measureActive={measureActive}
+              onToggleMeasure={() =>
+                setMeasureActive((v) => {
+                  if (v) setMeasurePoints([]);
+                  return !v;
+                })
+              }
               splitCompare={splitCompare}
               onToggleSplitCompare={onToggleSplitCompare}
+              isFullscreen={isFullscreen}
+              onToggleFullscreen={() => void toggleElementFullscreen(rootRef.current)}
+              onSearchGeocode={handleSearchGeocode}
+              onSelectGeocodeResult={handleSelectGeocodeResult}
               onResetCamera={() => {
                 onSelectAsset(null);
                 onSelectFire?.(null);
@@ -678,7 +1116,7 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
                   label: effectiveSimRun
                     ? `Scenario: ${effectiveSimRun.name} (Day ${simDayIndex + 1})`
                     : `Observed/Forecast ${activeDate}`,
-                  filename: `gcdtp-map-${effectiveSimRun ? `sim-d${simDayIndex + 1}` : activeDate}.png`,
+                  filename: `gcdtp-cesium-${effectiveSimRun ? `sim-d${simDayIndex + 1}` : activeDate}.png`,
                 })
               }
             />
@@ -691,7 +1129,7 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
               onClick={onOpenRightDrawer}
               aria-label="Open Context Panel"
               title="Open Context & Telemetry Panel"
-              className="absolute right-3 top-[72px] z-20 min-h-[36px] px-2.5 py-1.5 rounded-lg bg-slate-950/92 border border-slate-800 text-slate-200 hover:text-white hover:border-[#1B7F79] flex items-center gap-1.5 text-xs font-medium shadow-xl cursor-pointer"
+              className="absolute right-3 top-[64px] z-20 min-h-[36px] px-2.5 py-1.5 rounded-lg bg-slate-950/92 border border-slate-800 text-slate-200 hover:text-white hover:border-[#1B7F79] flex items-center gap-1.5 text-xs font-medium shadow-xl cursor-pointer"
             >
               <PanelRightOpen className="w-4 h-4 text-[#1B7F79]" />
               <span>Context</span>
@@ -724,29 +1162,45 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
             />
           </div>
 
-          <div
-            className="hidden sm:flex items-center gap-2 absolute bottom-3 left-3 bg-slate-950/88 backdrop-blur-md border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 select-none z-10 max-w-[calc(100%-290px)]"
-            title={terrainError || basemapWarning || undefined}
-          >
-            {(terrainError || basemapWarning) && (
-              <span
-                className="w-2 h-2 rounded-full bg-amber-400 shrink-0"
-                aria-label="Terrain or imagery warning"
-              />
-            )}
-            {cursorCoords && (
-              <>
-                <span className="font-mono tabular-nums whitespace-nowrap">
-                  {cursorCoords.lat}°, {cursorCoords.lon}° E
-                </span>
-                <span className="text-slate-400">|</span>
-              </>
-            )}
-            <span className="truncate">
-              <span className="font-mono tabular-nums">{altitudeKm.toLocaleString()}</span> km ·{' '}
-              {terrainActive ? 'World DEM' : terrainError ? 'Ellipsoid (DEM error)' : 'Ellipsoid'} ·{' '}
-              {basemapLabel}
-            </span>
+          {/* Bottom-left coordinate/telemetry readout + Cesium ion attribution */}
+          <div className="hidden sm:flex flex-col items-start gap-1 absolute bottom-3 left-3 z-10 max-w-[calc(100%-290px)] pointer-events-none">
+            <div
+              className="pointer-events-auto flex items-center gap-2 bg-slate-950/88 backdrop-blur-md border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 select-none max-w-full"
+              title={activeWarning || undefined}
+            >
+              {activeWarning && (
+                <span
+                  className="w-2 h-2 rounded-full bg-amber-400 shrink-0"
+                  aria-label="Cesium terrain or imagery warning"
+                />
+              )}
+              {cursorCoords && (
+                <>
+                  <span className="font-mono tabular-nums whitespace-nowrap">
+                    {cursorCoords.lat}°, {cursorCoords.lon}° E
+                    {cursorCoords.elevationM !== null ? ` · ${cursorCoords.elevationM.toLocaleString()} m` : ''}
+                  </span>
+                  <span className="text-slate-400">|</span>
+                </>
+              )}
+              <span className="truncate">
+                <span className="font-mono tabular-nums">{altitudeKm.toLocaleString()}</span> km ·{' '}
+                {photorealistic3dEnabled
+                  ? 'Photorealistic 3D'
+                  : terrainActive
+                  ? 'World DEM'
+                  : terrainError
+                  ? 'Ellipsoid (DEM error)'
+                  : 'Ellipsoid'}{' '}
+                · {basemapLabel}
+                {osmBuildingsEnabled && !photorealistic3dEnabled ? ' · OSM 3D' : ''}
+              </span>
+            </div>
+
+            <div
+              ref={creditRef}
+              className="gcdtp-cesium-credits pointer-events-auto bg-slate-950/75 border border-slate-800/70 rounded-md px-2 py-0.5 max-w-full overflow-hidden"
+            />
           </div>
 
           <HoverAssetCard
@@ -766,6 +1220,7 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
           onClearScenario={onClearSimulationOverlay ?? (() => {})}
           timelineMode={timelineMode}
           onChangeTimelineMode={onChangeTimelineMode}
+          keyboardEnabled={isVisible}
         />
       </div>
 
