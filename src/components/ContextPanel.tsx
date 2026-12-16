@@ -5,6 +5,7 @@ import {
   BookOpen,
   Compass,
   Database,
+  Flame,
   Layers,
   Navigation,
   PlayCircle,
@@ -19,10 +20,18 @@ import type {
   AssetLinkRecord,
   AssetRecord,
   DataSourceRecord,
+  FireHotspotRecord,
   InspectedPolygonInfo,
   OverviewPayload,
   UnifiedAlert,
 } from '../types/gcdtp';
+import {
+  formatFireConfidenceLabel,
+  formatFireProductLabel,
+  formatObservationAge,
+  formatSatelliteName,
+  normalizeFireConfidence,
+} from '../globe/fires';
 import { RightTelemetryPanel } from './RightTelemetryPanel';
 
 interface AssetLineageResponse {
@@ -45,6 +54,8 @@ export type ContextPanelTab = 'overview' | 'timeline' | 'lineage' | 'actions';
 
 interface ContextPanelProps {
   selectedAsset: AssetRecord | null;
+  selectedFire?: FireHotspotRecord | null;
+  onFlyToFire?: (fire: FireHotspotRecord) => void;
   inspectedPolygon: InspectedPolygonInfo | null;
   overview: OverviewPayload | null;
   alerts: UnifiedAlert[];
@@ -74,6 +85,8 @@ function formatSyncAge(lastSyncAt: string | null | undefined): string {
 
 export const ContextPanel: React.FC<ContextPanelProps> = ({
   selectedAsset,
+  selectedFire = null,
+  onFlyToFire,
   inspectedPolygon,
   overview,
   alerts,
@@ -97,6 +110,13 @@ export const ContextPanel: React.FC<ContextPanelProps> = ({
   const [lineageLoading, setLineageLoading] = useState(false);
   const [eoQuerying, setEoQuerying] = useState(false);
   const [eoQueryNotice, setEoQueryNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (selectedFire?.id) {
+      setActiveTab('overview');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedFire?.id]);
 
   const selectedAssetIdForLineage = selectedAsset?.asset.id ?? null;
 
@@ -191,12 +211,16 @@ export const ContextPanel: React.FC<ContextPanelProps> = ({
     ? selectedAsset.asset.name
     : inspectedPolygon
     ? inspectedPolygon.title
+    : selectedFire
+    ? 'Fire observation'
     : 'Portfolio Context';
 
   const headerSubtitle = selectedAsset
     ? `${selectedAsset.asset.id} · ${selectedAsset.asset.sector}`
     : inspectedPolygon
     ? `${inspectedPolygon.polygonId} · ${inspectedPolygon.layer}`
+    : selectedFire
+    ? `${formatFireProductLabel(selectedFire.source, selectedFire.provider)} · ${selectedFire.detectedAt.slice(0, 10)}`
     : `${portfolioSummary.totalAssets} assets · ${overview?.syncMode ?? 'no-data'} (${formatSyncAge(overview?.lastSyncAt)})`;
 
   const selectedLatestObs = useMemo(() => {
@@ -227,7 +251,11 @@ export const ContextPanel: React.FC<ContextPanelProps> = ({
       {/* Header */}
       <div className="px-4 py-3 border-b border-slate-800 bg-slate-950/75 flex items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-2 min-w-0">
-          <Activity className="w-4 h-4 text-[#1B7F79] shrink-0" />
+          {selectedFire && !selectedAsset && !inspectedPolygon ? (
+            <Flame className="w-4 h-4 text-orange-400 shrink-0" />
+          ) : (
+            <Activity className="w-4 h-4 text-[#1B7F79] shrink-0" />
+          )}
           <div className="min-w-0">
             <h2 className="text-sm font-display font-semibold text-white truncate">
               {headerTitle}
@@ -236,7 +264,7 @@ export const ContextPanel: React.FC<ContextPanelProps> = ({
           </div>
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
-          {(selectedAsset || inspectedPolygon) && (
+          {(selectedAsset || inspectedPolygon || selectedFire) && (
             <button
               type="button"
               onClick={onClearSelection}
@@ -469,7 +497,179 @@ export const ContextPanel: React.FC<ContextPanelProps> = ({
                   </div>
                 )}
               </div>
-            ) : (
+            ) : selectedFire ? (() => {
+              const age = formatObservationAge(selectedFire.detectedAt);
+              const confNorm = normalizeFireConfidence(selectedFire.confidence);
+              const confTone =
+                confNorm === 'high'
+                  ? 'bg-rose-950/60 border-rose-500/40 text-rose-200'
+                  : confNorm === 'nominal'
+                  ? 'bg-orange-950/60 border-orange-500/40 text-orange-200'
+                  : confNorm === 'low'
+                  ? 'bg-amber-950/60 border-amber-500/40 text-amber-200'
+                  : 'bg-slate-900 border-slate-700 text-slate-300';
+              const dayNightLabel =
+                selectedFire.daynight === 'D'
+                  ? 'Day (D)'
+                  : selectedFire.daynight === 'N'
+                  ? 'Night (N)'
+                  : 'n/a';
+              const scanTrackLabel =
+                selectedFire.scan !== null &&
+                selectedFire.scan !== undefined &&
+                selectedFire.track !== null &&
+                selectedFire.track !== undefined
+                  ? `${selectedFire.scan} × ${selectedFire.track} km`
+                  : 'Not reported';
+
+              return (
+                <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-3.5 space-y-3">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex items-center gap-1.5 text-orange-300 font-semibold">
+                        <Flame className="w-4 h-4 shrink-0" />
+                        <span>Satellite thermal detection</span>
+                      </div>
+                      <h3 className="font-display font-semibold text-sm text-white break-words">
+                        {selectedFire.title}
+                      </h3>
+                    </div>
+                    {onFlyToFire && (
+                      <button
+                        type="button"
+                        onClick={() => onFlyToFire(selectedFire)}
+                        className="px-2.5 py-1 rounded-md bg-slate-950 border border-slate-700 hover:border-orange-400 text-xs text-orange-200 hover:text-white flex items-center gap-1 cursor-pointer shrink-0"
+                      >
+                        <Navigation className="w-3 h-3" />
+                        <span>Fly to</span>
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span
+                      className={`px-2 py-0.5 rounded border text-xs ${
+                        age.isRecent
+                          ? 'bg-emerald-950/60 border-emerald-500/40 text-emerald-200'
+                          : 'bg-slate-950 border-slate-700 text-slate-300'
+                      }`}
+                    >
+                      {age.isRecent ? 'Recent (≤24 h)' : 'Historical (>24 h)'}
+                    </span>
+                    <span className={`px-2 py-0.5 rounded border text-xs ${confTone}`}>
+                      {formatFireConfidenceLabel(selectedFire.confidence)}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-2 font-mono tabular-nums text-center bg-slate-950/70 border border-slate-800 rounded-lg p-2.5">
+                    <div>
+                      <span className="font-sans text-xs text-slate-400 block">FRP</span>
+                      <span className="text-sm font-semibold text-orange-200 mt-0.5 block">
+                        {selectedFire.frp !== null && selectedFire.frp !== undefined
+                          ? `${selectedFire.frp} MW`
+                          : 'n/a'}
+                      </span>
+                    </div>
+                    <div className="border-l border-slate-800">
+                      <span className="font-sans text-xs text-slate-400 block">Brightness</span>
+                      <span className="text-sm font-semibold text-white mt-0.5 block">
+                        {selectedFire.brightness !== null && selectedFire.brightness !== undefined
+                          ? `${selectedFire.brightness} K`
+                          : 'n/a'}
+                      </span>
+                    </div>
+                    <div className="border-l border-slate-800">
+                      <span className="font-sans text-xs text-slate-400 block">Day / night</span>
+                      <span className="text-sm font-semibold text-slate-100 mt-0.5 block">
+                        {dayNightLabel}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="bg-slate-950/60 border border-slate-800 rounded-lg p-2.5 space-y-1.5 text-xs">
+                    <div className="flex justify-between gap-2">
+                      <span className="text-slate-400 shrink-0">Acquisition (UTC)</span>
+                      <span className="font-mono text-slate-100 text-right tabular-nums">
+                        {selectedFire.detectedAt.replace('T', ' ').replace('Z', ' UTC')}
+                      </span>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <span className="text-slate-400 shrink-0">Observation age</span>
+                      <span className="font-mono text-slate-200 text-right tabular-nums">
+                        {age.label}
+                      </span>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <span className="text-slate-400 shrink-0">Satellite</span>
+                      <span className="text-slate-100 text-right">
+                        {formatSatelliteName(selectedFire.satellite)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <span className="text-slate-400 shrink-0">Instrument</span>
+                      <span className="text-slate-100 text-right">
+                        {selectedFire.instrument ?? 'Not reported'}
+                      </span>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <span className="text-slate-400 shrink-0">Product / source</span>
+                      <span className="text-slate-100 text-right">
+                        {formatFireProductLabel(selectedFire.source, selectedFire.provider)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <span className="text-slate-400 shrink-0">Version</span>
+                      <span className="font-mono text-slate-200 text-right">
+                        {selectedFire.version ?? 'Not reported'}
+                      </span>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <span className="text-slate-400 shrink-0">Brightness (TI5/T31)</span>
+                      <span className="font-mono text-slate-200 text-right tabular-nums">
+                        {selectedFire.brightness2 !== null && selectedFire.brightness2 !== undefined
+                          ? `${selectedFire.brightness2} K`
+                          : 'Not reported'}
+                      </span>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <span className="text-slate-400 shrink-0">Scan / track</span>
+                      <span className="font-mono text-slate-200 text-right tabular-nums">
+                        {scanTrackLabel}
+                      </span>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <span className="text-slate-400 shrink-0">Coordinates (WGS84)</span>
+                      <span className="font-mono text-slate-100 text-right tabular-nums">
+                        {selectedFire.lat.toFixed(5)}°, {selectedFire.lon.toFixed(5)}°
+                      </span>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <span className="text-slate-400 shrink-0">Attribution</span>
+                      <span className="text-slate-200 text-right">
+                        {selectedFire.attribution ?? 'NASA FIRMS'}
+                      </span>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <span className="text-slate-400 shrink-0">Ingested (UTC)</span>
+                      <span className="font-mono text-slate-200 text-right tabular-nums">
+                        {selectedFire.fetchedAt.replace('T', ' ').slice(0, 19)} UTC
+                      </span>
+                    </div>
+                    <div className="pt-1 border-t border-slate-800/80 space-y-0.5">
+                      <span className="text-slate-400 block">Record ID</span>
+                      <span className="font-mono text-slate-300 break-all block">
+                        {selectedFire.id}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="p-2.5 rounded-lg bg-amber-950/40 border border-amber-500/35 text-xs text-amber-200 leading-snug">
+                    Satellite-derived thermal anomaly / fire observation only. This does not confirm
+                    an active wildfire or verified emergency without local validation.
+                  </div>
+                </div>
+              );
+            })() : (
               /* Portfolio Empty Selection Summary */
               <div className="space-y-4">
                 <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-3.5 space-y-3">
@@ -828,7 +1028,7 @@ export const ContextPanel: React.FC<ContextPanelProps> = ({
                   <span>Simulate</span>
                 </button>
               </div>
-              {(selectedAsset || inspectedPolygon) && (
+              {(selectedAsset || inspectedPolygon || selectedFire) && (
                 <button
                   type="button"
                   onClick={onClearSelection}

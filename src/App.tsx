@@ -6,6 +6,7 @@ import {
   AssetRecord,
   AssetRiskScore,
   DemoModeId,
+  FireHotspotRecord,
   InspectedPolygonInfo,
   Model3DRecord,
   ProviderSummarySnapshot,
@@ -134,6 +135,11 @@ export function App() {
   const [activeLayers, setActiveLayers] = useState<string[]>(initialUrl.layers);
   const [renderedLayers, setRenderedLayers] = useState<RenderedLayerItem[]>([]);
   const [selectedAssetId, setSelectedAssetId] = useState<string | null>(initialUrl.assetId);
+  const [selectedFire, setSelectedFire] = useState<FireHotspotRecord | null>(null);
+  const [flyToFireRequest, setFlyToFireRequest] = useState<{
+    fire: FireHotspotRecord;
+    nonce: number;
+  } | null>(null);
   const [inspectedPolygon, setInspectedPolygon] = useState<InspectedPolygonInfo | null>(null);
   const [demoMode, setDemoMode] = useState<DemoModeId>(initialUrl.demo);
   const [selectedDate, setSelectedDate] = useState<string | null>(initialUrl.date);
@@ -354,6 +360,19 @@ export function App() {
   const handleSelectAsset = (record: AssetRecord | null) => {
     setSelectedAssetId(record ? record.asset.id : null);
     if (record) {
+      setSelectedFire(null);
+      setInspectedPolygon(null);
+      setRightDrawerOpen(true);
+      if (isCompactViewport()) {
+        setActiveLeftDrawer(null);
+      }
+    }
+  };
+
+  const handleSelectFire = (fire: FireHotspotRecord | null) => {
+    setSelectedFire(fire);
+    if (fire) {
+      setSelectedAssetId(null);
       setInspectedPolygon(null);
       setRightDrawerOpen(true);
       if (isCompactViewport()) {
@@ -365,6 +384,7 @@ export function App() {
   const handleInspectedPolygonChange = (info: InspectedPolygonInfo | null) => {
     setInspectedPolygon(info);
     if (info) {
+      setSelectedFire(null);
       setRightDrawerOpen(true);
       if (isCompactViewport()) {
         setActiveLeftDrawer(null);
@@ -733,6 +753,10 @@ export function App() {
             onToggleLayer={handleToggleLayer}
             selectedAsset={selectedAsset}
             onSelectAsset={handleSelectAsset}
+            selectedFire={selectedFire}
+            onSelectFire={handleSelectFire}
+            flyToFireRequest={flyToFireRequest}
+            onRefreshOverview={refreshOverview}
             inspectedPolygon={inspectedPolygon}
             onInspectedPolygonChange={handleInspectedPolygonChange}
             activeLeftDrawer={activeLeftDrawer}
@@ -810,6 +834,11 @@ export function App() {
             rightDrawerContent={
               <ContextPanel
                 selectedAsset={selectedAsset}
+                selectedFire={selectedFire}
+                onFlyToFire={(fire) => {
+                  setActiveTab('command-centre');
+                  setFlyToFireRequest({ fire, nonce: Date.now() });
+                }}
                 inspectedPolygon={inspectedPolygon}
                 overview={overview}
                 alerts={alerts}
@@ -817,6 +846,7 @@ export function App() {
                 onUpdateAlertStatus={handleUpdateAlertStatus}
                 onClearSelection={() => {
                   setSelectedAssetId(null);
+                  setSelectedFire(null);
                   setInspectedPolygon(null);
                 }}
                 onSelectAssetById={handleSelectAssetById}

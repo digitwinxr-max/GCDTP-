@@ -192,13 +192,34 @@ export async function runPlatformAudit(options?: {
 
   // 10. Elevation model honesty
   const hasIon = Boolean(process.env.VITE_CESIUM_ION_TOKEN?.trim());
+  let cesiumStatus = hasIon ? 'configured' : 'unavailable';
+  let cesiumError: string | null = null;
+  try {
+    const sources = await db.listDataSources();
+    const cesiumSource = sources.find((s) => s.key === 'cesium-terrain');
+    if (cesiumSource) {
+      cesiumStatus = cesiumSource.status;
+      cesiumError = cesiumSource.lastError;
+    }
+  } catch {
+    // ignore; fall back to env state
+  }
   checks.push({
     id: 'terrain-honesty',
     name: 'Elevation model honesty',
-    status: 'pass',
-    detail: hasIon
-      ? 'Cesium World Terrain DEM token configured; asset centroids remain explicitly flagged approximate.'
-      : '3D globe renders on WGS84 Ellipsoid (No DEM). Asset coordinates flagged as approximate.',
+    status:
+      !hasIon || cesiumStatus === 'live'
+        ? 'pass'
+        : cesiumStatus === 'error'
+        ? 'fail'
+        : 'warn',
+    detail: !hasIon
+      ? '3D globe renders on WGS84 Ellipsoid (No DEM). Asset coordinates flagged as approximate.'
+      : cesiumStatus === 'live'
+      ? 'Cesium ion World Terrain verified; asset centroids remain explicitly flagged approximate.'
+      : cesiumStatus === 'error'
+      ? `Cesium ion verification failed (${cesiumError || 'unknown error'}); falling back to WGS84 Ellipsoid.`
+      : 'Cesium ion token configured but not yet verified against api.cesium.com.',
   });
 
   return { checkedAt, checks };

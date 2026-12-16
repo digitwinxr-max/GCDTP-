@@ -13,14 +13,29 @@ import {
   queryOverpassWithFailover,
 } from './src/utils/osmContextService.ts';
 import { requireIngestKey, requireOperator, resolveAuthIdentity } from './server/auth.ts';
-import { activateAllSources, queryAssetEoScenes } from './server/connectors.ts';
+import {
+  activateAllSources,
+  queryAssetEoScenes,
+  verifyCesiumIonServices,
+} from './server/connectors.ts';
 import { getDbAdapter, isPostgresDb } from './server/db.ts';
 import { getGeoCatalog } from './server/geoCatalog.ts';
 import { getIngestHealthSummary, runIngest, startIngestScheduler } from './server/ingest.ts';
 import { computeAssetLinks, syncOsmAssetFootprints } from './server/lineage.ts';
+import {
+  checkFirmsKeyStatus,
+  FIRMS_ALL_PRODUCTS,
+  FIRMS_MAX_DAY_RANGE,
+  getFirmsStudyAreas,
+  ingestFirmsHotspots,
+  normalizeFireConfidence,
+  resolveFirmsStudyArea,
+  sanitizeFirmsError,
+} from './server/nasaFirms.ts';
 import { runScenarioSimulation } from './server/riskEngine.ts';
 import { generateGroundedBriefing } from './server/briefing.ts';
 import { runPlatformAudit } from './server/audit.ts';
+import { createDynamicWorldRouter } from './server/googleDynamicWorld.ts';
 import type {
   AoiBoundaryRecord,
   EnsembleDayPoint,
@@ -38,7 +53,7 @@ import type {
   WofsSceneMetadata,
 } from './src/types/gcdtp.ts';
 
-dotenv.config();
+dotenv.config({ override: true });
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -62,6 +77,10 @@ const osmContextCache = new Map<string, { expiresAt: number; payload: OsmContext
 
 const ENSEMBLE_CACHE_TTL_MS = 30 * 60 * 1000;
 const ensembleCache = new Map<string, { expiresAt: number; payload: EnsembleForecastPayload }>();
+
+const FIRMS_INGEST_WINDOW_MS = 10 * 60 * 1000;
+const FIRMS_INGEST_MAX_PER_WINDOW = 15;
+const firmsIngestTimestamps: number[] = [];
 
 function percentileSorted(sorted: number[], p: number): number {
   if (sorted.length === 0) return 0;
@@ -244,7 +263,15 @@ async function startServer() {
   app.use(compression());
   app.use(express.json());
   app.use(
-    ['/api/overview', '/api/polygons', '/api/sources', '/api/footprints', '/api/models'],
+    [
+      '/api/overview',
+      '/api/polygons',
+      '/api/sources',
+      '/api/footprints',
+      '/api/models',
+      '/api/firms',
+      '/api/cesium',
+    ],
     (_req, res, next) => {
       res.setHeader('Cache-Control', 'no-cache');
       next();
@@ -254,6 +281,8 @@ async function startServer() {
   app.get('/api/me', (req, res) => {
     res.json(resolveAuthIdentity(req));
   });
+
+  app.use('/api/google/dynamic-world', createDynamicWorldRouter());
 
   app.post('/api/pc/sentinel2-search', async (req, res) => {
     const {
@@ -1046,6 +1075,179 @@ async function startServer() {
     res.json({ ok: true, ...activation, sources, overview });
   });
 
+  app.get('/api/cesium/status', async (req, res) => {
+    try {
+      const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+      const status = await verifyCesiumIonServices({ forceRefresh });
+      res.json(status);
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to verify Cesium ion status.',
+      });
+    }
+  });
+
+  app.get('/api/firms/status', async (req, res) => {
+    try {
+      const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+      const db = getDbAdapter();
+      await db.init();
+      const [keyStatus, sources, hotspots] = await Promise.all([
+        checkFirmsKeyStatus({ forceRefresh }),
+        db.listDataSources(),
+        db.listFireHotspots(),
+      ]);
+      const connector = sources.find((s) => s.key === 'nasa-firms') ?? null;
+      res.json({
+        keyStatus,
+        connector,
+        studyAreas: getFirmsStudyAreas(),
+        products: FIRMS_ALL_PRODUCTS,
+        maxDayRange: FIRMS_MAX_DAY_RANGE,
+        storedCount: hotspots.length,
+        checkedAt: new Date().toISOString(),
+      });
+    } catch (err) {
+      res.status(500).json({ error: sanitizeFirmsError(err) });
+    }
+  });
+
+  app.get('/api/firms/hotspots', async (req, res) => {
+    try {
+      const db = getDbAdapter();
+      await db.init();
+      const all = await db.listFireHotspots();
+
+      const hoursRaw = typeof req.query.hours === 'string' ? Number(req.query.hours) : NaN;
+      const daysRaw = typeof req.query.days === 'string' ? Number(req.query.days) : NaN;
+      const sinceRaw = typeof req.query.since === 'string' ? req.query.since.trim() : '';
+      const sourceFilter = typeof req.query.source === 'string' ? req.query.source.trim() : '';
+      const satelliteFilter =
+        typeof req.query.satellite === 'string' ? req.query.satellite.trim().toLowerCase() : '';
+      const confFilter =
+        typeof req.query.confidence === 'string' ? req.query.confidence.trim().toLowerCase() : '';
+      const areaFilter = typeof req.query.area === 'string' ? req.query.area.trim() : '';
+      const limitRaw = typeof req.query.limit === 'string' ? Number(req.query.limit) : 1000;
+
+      if (confFilter && !['all', 'high', 'nominal', 'low'].includes(confFilter)) {
+        res.status(400).json({ error: 'confidence must be one of all, high, nominal, low.' });
+        return;
+      }
+
+      let cutoffMs: number | null = null;
+      if (Number.isFinite(hoursRaw) && hoursRaw > 0) {
+        cutoffMs = Date.now() - Math.min(hoursRaw, 24 * 60) * 3600 * 1000;
+      } else if (Number.isFinite(daysRaw) && daysRaw > 0) {
+        cutoffMs = Date.now() - Math.min(daysRaw, 60) * 86400 * 1000;
+      } else if (sinceRaw) {
+        const parsedSince = Date.parse(sinceRaw);
+        if (Number.isNaN(parsedSince)) {
+          res.status(400).json({ error: 'since must be a valid ISO-8601 timestamp.' });
+          return;
+        }
+        cutoffMs = parsedSince;
+      }
+
+      const resolvedArea = areaFilter ? resolveFirmsStudyArea(areaFilter) : null;
+      if (areaFilter && !resolvedArea) {
+        res.status(400).json({ error: `Unknown area filter: ${areaFilter}` });
+        return;
+      }
+
+      const limit = Number.isFinite(limitRaw)
+        ? Math.max(1, Math.min(5000, Math.floor(limitRaw)))
+        : 1000;
+
+      const filtered = all.filter((row) => {
+        if (cutoffMs !== null) {
+          const ts = Date.parse(row.detectedAt);
+          if (Number.isNaN(ts) || ts < cutoffMs) return false;
+        }
+        if (sourceFilter && sourceFilter !== 'all') {
+          if (row.source !== sourceFilter && row.provider !== sourceFilter) return false;
+        }
+        if (satelliteFilter && satelliteFilter !== 'all') {
+          if ((row.satellite || '').toLowerCase() !== satelliteFilter) return false;
+        }
+        if (confFilter && confFilter !== 'all') {
+          if (normalizeFireConfidence(row.confidence) !== confFilter) return false;
+        }
+        if (resolvedArea) {
+          const [west, south, east, north] = resolvedArea.bbox;
+          if (row.lon < west || row.lon > east || row.lat < south || row.lat > north) return false;
+        }
+        return true;
+      });
+
+      res.json({
+        hotspots: filtered.slice(0, limit),
+        totalStored: all.length,
+        matchedCount: filtered.length,
+        truncated: filtered.length > limit,
+        filtersApplied: {
+          cutoffIso: cutoffMs !== null ? new Date(cutoffMs).toISOString() : null,
+          source: sourceFilter || 'all',
+          satellite: satelliteFilter || 'all',
+          confidence: confFilter || 'all',
+          area: resolvedArea?.id ?? 'all',
+          limit,
+        },
+        fetchedAt: new Date().toISOString(),
+        disclaimer:
+          'Satellite-derived thermal anomalies / fire observations only; not confirmed wildfires or verified emergencies.',
+      });
+    } catch (err) {
+      res.status(500).json({ error: sanitizeFirmsError(err) });
+    }
+  });
+
+  app.post('/api/firms/ingest', requireIngestKey, async (req, res) => {
+    const nowMs = Date.now();
+    while (firmsIngestTimestamps.length > 0 && nowMs - firmsIngestTimestamps[0] > FIRMS_INGEST_WINDOW_MS) {
+      firmsIngestTimestamps.shift();
+    }
+    if (firmsIngestTimestamps.length >= FIRMS_INGEST_MAX_PER_WINDOW) {
+      const retryAfterSec = Math.max(
+        1,
+        Math.ceil((FIRMS_INGEST_WINDOW_MS - (nowMs - firmsIngestTimestamps[0])) / 1000)
+      );
+      res.setHeader('Retry-After', String(retryAfterSec));
+      res.status(429).json({
+        error: `Rate limit exceeded: max ${FIRMS_INGEST_MAX_PER_WINDOW} FIRMS ingests per 10 minutes.`,
+        retryAfterSec,
+      });
+      return;
+    }
+
+    const body = (req.body ?? {}) as {
+      areaId?: unknown;
+      products?: unknown;
+      dayRange?: unknown;
+    };
+    const areaId = typeof body.areaId === 'string' ? body.areaId.trim() : 'botswana';
+    if (!resolveFirmsStudyArea(areaId)) {
+      res.status(400).json({
+        error: `Unknown study area ID: ${areaId}`,
+        validAreas: getFirmsStudyAreas().map((a) => a.id),
+      });
+      return;
+    }
+
+    firmsIngestTimestamps.push(nowMs);
+    try {
+      const summary = await ingestFirmsHotspots({
+        areaId,
+        products: body.products,
+        dayRange: body.dayRange,
+      });
+      const statusCode =
+        summary.status === 'unavailable' ? 503 : summary.ok ? 200 : 502;
+      res.status(statusCode).json(summary);
+    } catch (err) {
+      res.status(500).json({ error: sanitizeFirmsError(err) });
+    }
+  });
+
   app.get('/api/models', async (_req, res) => {
     const models = await getDbAdapter().listModels3D();
     res.json({ models, fetchedAt: new Date().toISOString() });
@@ -1683,6 +1885,9 @@ async function startServer() {
                   !s.lastSyncAt ||
                   ((s.key === 'pc-sentinel2' || s.key === 'dea-wofs') && s.recordCount === 0))
             );
+          if (process.env.VITE_CESIUM_ION_TOKEN?.trim()) {
+            void verifyCesiumIonServices().catch(() => {});
+          }
           if (needsActivation) {
             void activateAllSources().catch(() => {});
           }

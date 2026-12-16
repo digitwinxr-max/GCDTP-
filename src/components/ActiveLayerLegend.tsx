@@ -8,6 +8,7 @@ import {
   SENTINEL2_NDVI_SPEC,
 } from '../data/sentinel2Config';
 import { getPolygonRampMeta } from '../utils/colorRamps';
+import { FIRE_LEGEND_CONFIDENCE, FIRE_LEGEND_SOURCES } from '../globe/fires';
 import {
   AoiBoundaryRecord,
   GaboroneNotwaneHydroStatus,
@@ -313,6 +314,53 @@ export const ActiveLayerLegend: React.FC<ActiveLayerLegendProps> = ({
                   HydroRIVERS Notwane reaches and HydroBASINS Level-7 upstream catchment.
                 </p>
               )}
+            </div>
+          )}
+
+          {activeItem.kind === 'fires' && (
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-medium text-orange-300 truncate">
+                  Active fire observations
+                </span>
+                <span className="font-mono text-xs text-slate-300 shrink-0 tabular-nums">
+                  {activeItem.statusLabel}
+                </span>
+              </div>
+              <div className="space-y-1">
+                <div className="text-xs text-slate-300">Confidence (fill)</div>
+                <div className="flex items-center gap-3 text-xs text-slate-200">
+                  {FIRE_LEGEND_CONFIDENCE.map((c) => (
+                    <span key={c.label} className="flex items-center gap-1.5">
+                      <span
+                        className="w-2.5 h-2.5 rounded-full shrink-0"
+                        style={{ backgroundColor: c.color }}
+                      />
+                      <span>{c.label}</span>
+                    </span>
+                  ))}
+                </div>
+              </div>
+              <div className="space-y-1">
+                <div className="text-xs text-slate-300">Satellite product (ring)</div>
+                <div className="grid grid-cols-2 gap-1.5 text-xs text-slate-200">
+                  {FIRE_LEGEND_SOURCES.map((s) => (
+                    <span key={s.id} className="flex items-center gap-1.5">
+                      <span
+                        className="w-2.5 h-2.5 rounded-full border-2 bg-slate-900 shrink-0"
+                        style={{ borderColor: s.ring }}
+                      />
+                      <span className="truncate">{s.label}</span>
+                    </span>
+                  ))}
+                </div>
+              </div>
+              <p className="text-xs text-slate-300 leading-snug">
+                Size scales with FRP (MW); older (&gt;24 h) markers fade.
+              </p>
+              <p className="text-xs text-amber-200 leading-snug">
+                Satellite observations only — not confirmed wildfires. Source: NASA FIRMS / EONET.
+              </p>
             </div>
           )}
 

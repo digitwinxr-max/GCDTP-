@@ -8,6 +8,9 @@ import {
 } from '../utils/polygonClippedImagery';
 import type {
   AoiBoundaryRecord,
+  DataSourceStatus,
+  FireHotspotFilterState,
+  FireHotspotRecord,
   GaboroneNotwaneHydroStatus,
   Sentinel2Mode,
   Sentinel2SceneMetadata,
@@ -20,6 +23,7 @@ import {
   flyCameraToWofsAoi,
   getCesium,
 } from './viewer';
+import { flyCameraToFireHotspots } from './fires';
 import { getBoundedOsmBbox } from './osm';
 import type {
   DbWeatherNodesPayload,
@@ -192,6 +196,19 @@ export function buildLayerDrawerProps(params: {
   onToggleExtrudePolygons: () => void;
   activeH3Resolution: 4 | 5;
   polygonCountLoaded: number;
+  showFires: boolean;
+  onToggleFires: () => void;
+  fireFilters: FireHotspotFilterState;
+  onChangeFireFilters: (next: FireHotspotFilterState) => void;
+  filteredFires: FireHotspotRecord[];
+  fireTotalCount: number;
+  fireAvailableSources: string[];
+  fireConnectorStatus: DataSourceStatus | null;
+  fireLastSyncAt: string | null;
+  fireLastError: string | null;
+  fireRefreshing: boolean;
+  fireNotice: string | null;
+  onRefreshFirms: () => void;
 }): LayerManagerDrawerProps {
   const { viewer, s2, hydro, ...rest } = params;
   return {
@@ -258,5 +275,19 @@ export function buildLayerDrawerProps(params: {
     onToggleExtrudePolygons: rest.onToggleExtrudePolygons,
     activeH3Resolution: rest.activeH3Resolution,
     polygonCountLoaded: rest.polygonCountLoaded,
+    showFires: rest.showFires,
+    onToggleFires: rest.onToggleFires,
+    fireFilters: rest.fireFilters,
+    onChangeFireFilters: rest.onChangeFireFilters,
+    fireVisibleCount: rest.filteredFires.length,
+    fireTotalCount: rest.fireTotalCount,
+    fireAvailableSources: rest.fireAvailableSources,
+    fireConnectorStatus: rest.fireConnectorStatus,
+    fireLastSyncAt: rest.fireLastSyncAt,
+    fireLastError: rest.fireLastError,
+    fireRefreshing: rest.fireRefreshing,
+    fireNotice: rest.fireNotice,
+    onRefreshFirms: rest.onRefreshFirms,
+    onZoomFires: () => flyCameraToFireHotspots(viewer, rest.filteredFires),
   };
 }

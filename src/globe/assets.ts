@@ -88,6 +88,7 @@ export function syncAssetEntities(params: {
         : '#10b981';
 
     const anchorPos = Cesium.Cartesian3.fromDegrees(asset.lon, asset.lat, 0);
+    if (!Number.isFinite(asset.lon) || !Number.isFinite(asset.lat)) return;
 
     viewer.entities.add({
       id: entityId,
@@ -98,6 +99,7 @@ export function syncAssetEntities(params: {
         color: Cesium.Color.fromCssColorString(colorHex),
         outlineColor: Cesium.Color.fromCssColorString(isSelected ? '#ffffff' : '#020617'),
         outlineWidth: isSelected ? 3.5 : 1.5,
+        heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
         disableDepthTestDistance: Number.POSITIVE_INFINITY,
       },
       label: {
@@ -116,6 +118,7 @@ export function syncAssetEntities(params: {
           0,
           isSelected ? 6000000 : 3500000
         ),
+        heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
         disableDepthTestDistance: Number.POSITIVE_INFINITY,
       },
       properties: {
@@ -123,20 +126,6 @@ export function syncAssetEntities(params: {
           asset,
           score: score ? { ...score, compositeRisk: effectiveRisk } : undefined,
         },
-      },
-    });
-
-    // Leader line entity (toggled and positioned during declutter pass when offset is displaced)
-    viewer.entities.add({
-      id: leaderId,
-      show: false,
-      polyline: {
-        positions: [anchorPos, anchorPos],
-        width: 1.4,
-        material: Cesium.Color.fromCssColorString(
-          isSelected ? 'rgba(56, 189, 248, 0.9)' : 'rgba(148, 163, 184, 0.78)'
-        ),
-        clampToGround: true,
       },
     });
 
@@ -208,21 +197,26 @@ export function declutterAssetLabels(params: {
   let visibleCount = 0;
   for (const asset of ranked) {
     const entity = viewer.entities.getById(`asset-${asset.asset.id}`);
-    const leader = viewer.entities.getById(`asset-leader-${asset.asset.id}`);
+    const leaderId = `asset-leader-${asset.asset.id}`;
+    const existingLeader = viewer.entities.getById(leaderId);
     if (!entity?.label) continue;
 
     const isSelected = selectedAssetId === asset.asset.id;
     if (!isSelected && visibleCount >= maxLabels) {
       entity.label.show = false;
-      if (leader) leader.show = false;
+      if (existingLeader) viewer.entities.remove(existingLeader);
       continue;
     }
 
-    const pos = Cesium.Cartesian3.fromDegrees(asset.asset.lon, asset.asset.lat, 0);
+    const sampledHeight =
+      viewer.scene.globe?.getHeight?.(
+        Cesium.Cartographic.fromDegrees(asset.asset.lon, asset.asset.lat)
+      ) ?? 0;
+    const pos = Cesium.Cartesian3.fromDegrees(asset.asset.lon, asset.asset.lat, sampledHeight);
     const winPos = Cesium.SceneTransforms.wgs84ToWindowCoordinates(viewer.scene, pos);
     if (!winPos || !Number.isFinite(winPos.x) || !Number.isFinite(winPos.y)) {
       entity.label.show = false;
-      if (leader) leader.show = false;
+      if (existingLeader) viewer.entities.remove(existingLeader);
       continue;
     }
 
@@ -262,28 +256,50 @@ export function declutterAssetLabels(params: {
       entity.label.pixelOffset = new Cesium.Cartesian2(ox, oy);
       visibleCount++;
 
-      if (leader?.polyline) {
-        const movedFar = Math.abs(ox) > 6 || Math.abs(oy + 16) > 6;
-        if (movedFar) {
-          const targetScreen = new Cesium.Cartesian2(winPos.x + ox, winPos.y + oy - 6);
-          const ray = viewer.camera.getPickRay(targetScreen);
-          const worldTarget = ray
-            ? viewer.scene.globe.pick(ray, viewer.scene) ??
-              viewer.camera.pickEllipsoid(targetScreen, Cesium.Ellipsoid.WGS84)
-            : null;
-          if (worldTarget) {
-            leader.polyline.positions = [pos, worldTarget];
-            leader.show = true;
-          } else {
-            leader.show = false;
-          }
-        } else {
-          leader.show = false;
+      const movedFar = Math.abs(ox) > 6 || Math.abs(oy + 16) > 6;
+      let leaderPositions: [any, any] | null = null;
+      if (movedFar) {
+        const targetScreen = new Cesium.Cartesian2(winPos.x + ox, winPos.y + oy - 6);
+        const ray = viewer.camera.getPickRay(targetScreen);
+        const worldTarget = ray
+          ? viewer.scene.globe.pick(ray, viewer.scene) ??
+            viewer.camera.pickEllipsoid(targetScreen, Cesium.Ellipsoid.WGS84)
+          : null;
+        if (
+          worldTarget &&
+          Number.isFinite(worldTarget.x) &&
+          Number.isFinite(worldTarget.y) &&
+          Number.isFinite(worldTarget.z) &&
+          Cesium.Cartesian3.distance(pos, worldTarget) > 25
+        ) {
+          leaderPositions = [pos, worldTarget];
         }
+      }
+
+      if (leaderPositions) {
+        if (existingLeader?.polyline) {
+          existingLeader.polyline.positions = leaderPositions;
+          existingLeader.show = true;
+        } else {
+          viewer.entities.add({
+            id: leaderId,
+            show: true,
+            polyline: {
+              positions: leaderPositions,
+              width: 1.4,
+              material: Cesium.Color.fromCssColorString(
+                isSelected ? 'rgba(56, 189, 248, 0.9)' : 'rgba(148, 163, 184, 0.78)'
+              ),
+              clampToGround: true,
+            },
+          });
+        }
+      } else if (existingLeader) {
+        viewer.entities.remove(existingLeader);
       }
     } else {
       entity.label.show = false;
-      if (leader) leader.show = false;
+      if (existingLeader) viewer.entities.remove(existingLeader);
     }
   }
 

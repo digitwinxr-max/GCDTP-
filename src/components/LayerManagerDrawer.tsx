@@ -7,6 +7,7 @@ import {
   CloudRain,
   Compass,
   ExternalLink,
+  Flame,
   Layers,
   MapPin,
   RefreshCw,
@@ -26,8 +27,13 @@ import {
   getNdviLegendGradientCss,
   SENTINEL2_NDVI_SPEC,
 } from '../data/sentinel2Config';
+import { formatFireProductLabel } from '../globe/fires';
 import {
   AoiBoundaryRecord,
+  DataSourceStatus,
+  FireConfidenceFilter,
+  FireHotspotFilterState,
+  FirePeriodFilter,
   GaboroneNotwaneHydroStatus,
   OsmContextResponse,
   OsmContextStatus,
@@ -39,6 +45,7 @@ import {
 
 type AccordionKey =
   | 'polygons'
+  | 'fires'
   | 'eo'
   | 'water'
   | 'weather'
@@ -118,6 +125,20 @@ export interface LayerManagerDrawerProps {
   onToggleExtrudePolygons: () => void;
   activeH3Resolution: 4 | 5;
   polygonCountLoaded: number;
+  showFires: boolean;
+  onToggleFires: () => void;
+  fireFilters: FireHotspotFilterState;
+  onChangeFireFilters: (next: FireHotspotFilterState) => void;
+  fireVisibleCount: number;
+  fireTotalCount: number;
+  fireAvailableSources: string[];
+  fireConnectorStatus: DataSourceStatus | null;
+  fireLastSyncAt: string | null;
+  fireLastError: string | null;
+  fireRefreshing: boolean;
+  fireNotice: string | null;
+  onRefreshFirms: () => void;
+  onZoomFires: () => void;
 }
 
 export const DB_POLYGON_LAYERS = [
@@ -182,6 +203,20 @@ export const LayerManagerDrawer: React.FC<LayerManagerDrawerProps> = ({
   onToggleExtrudePolygons,
   activeH3Resolution,
   polygonCountLoaded,
+  showFires,
+  onToggleFires,
+  fireFilters,
+  onChangeFireFilters,
+  fireVisibleCount,
+  fireTotalCount,
+  fireAvailableSources,
+  fireConnectorStatus,
+  fireLastSyncAt,
+  fireLastError,
+  fireRefreshing,
+  fireNotice,
+  onRefreshFirms,
+  onZoomFires,
 }) => {
   const [openSection, setOpenSection] = useState<AccordionKey | null>('polygons');
   const [showUnconfiguredAois, setShowUnconfiguredAois] = useState(false);
@@ -317,6 +352,226 @@ export const LayerManagerDrawer: React.FC<LayerManagerDrawerProps> = ({
               </div>
             </div>
           )}
+        </section>
+
+        {/* 1. Active fires (NASA FIRMS) */}
+        <section>
+          <button
+            type="button"
+            id="layer-accordion-fires"
+            onClick={() => toggleSection('fires')}
+            className={accordionHeaderClass}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              {openSection === 'fires' ? (
+                <ChevronDown className="w-4 h-4 text-slate-300 shrink-0" />
+              ) : (
+                <ChevronRight className="w-4 h-4 text-slate-300 shrink-0" />
+              )}
+              <Flame className="w-4 h-4 text-orange-400 shrink-0" />
+              <span className="font-medium text-slate-100 truncate">
+                Active fires (NASA FIRMS)
+              </span>
+            </div>
+            <span className="font-mono text-xs text-orange-300 tabular-nums shrink-0">
+              {showFires ? `${fireVisibleCount.toLocaleString()} shown` : 'Off'}
+            </span>
+          </button>
+
+          {openSection === 'fires' && (() => {
+            const badgeLabel = fireRefreshing
+              ? 'Refreshing'
+              : fireConnectorStatus === 'live' && fireTotalCount === 0
+              ? 'Live (0)'
+              : fireConnectorStatus === 'live'
+              ? 'Live'
+              : fireConnectorStatus === 'configured'
+              ? 'Configured'
+              : fireConnectorStatus === 'cached'
+              ? 'Cached'
+              : fireConnectorStatus === 'stale'
+              ? 'Stale'
+              : fireConnectorStatus === 'error' || fireConnectorStatus === 'failed'
+              ? 'Error'
+              : fireConnectorStatus === 'unavailable'
+              ? 'Unavailable'
+              : 'Not synced';
+            const badgeTone = fireRefreshing
+              ? 'text-sky-200 border-sky-500/40 bg-sky-950/50'
+              : fireConnectorStatus === 'live'
+              ? 'text-emerald-200 border-emerald-500/40 bg-emerald-950/50'
+              : fireConnectorStatus === 'configured' || fireConnectorStatus === 'cached'
+              ? 'text-indigo-200 border-indigo-500/40 bg-indigo-950/50'
+              : fireConnectorStatus === 'error' ||
+                fireConnectorStatus === 'failed' ||
+                fireConnectorStatus === 'unavailable'
+              ? 'text-rose-200 border-rose-500/40 bg-rose-950/50'
+              : 'text-slate-300 border-slate-700 bg-slate-900';
+
+            return (
+              <div className="px-3.5 pb-3.5 pt-1 space-y-2.5 bg-slate-950/35">
+                <div className="p-3 rounded-xl bg-slate-900/70 border border-slate-800 space-y-2.5">
+                  {renderToggleRow(
+                    showFires,
+                    onToggleFires,
+                    'Show satellite fire observations',
+                    badgeLabel,
+                    badgeTone
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-between gap-1 text-xs text-slate-300">
+                    <span>
+                      Showing{' '}
+                      <span className="font-mono text-slate-100 tabular-nums">
+                        {fireVisibleCount.toLocaleString()}
+                      </span>{' '}
+                      of{' '}
+                      <span className="font-mono text-slate-100 tabular-nums">
+                        {fireTotalCount.toLocaleString()}
+                      </span>{' '}
+                      stored detections
+                    </span>
+                  </div>
+                  {fireLastSyncAt && (
+                    <div className="text-xs font-mono text-slate-400 tabular-nums">
+                      Last sync: {fireLastSyncAt.slice(0, 19).replace('T', ' ')} UTC
+                    </div>
+                  )}
+
+                  <div className="space-y-2 pt-1 border-t border-slate-800/80">
+                    <div className="space-y-1">
+                      <label htmlFor="fire-period-select" className="text-xs text-slate-300 block">
+                        Observation period
+                      </label>
+                      <select
+                        id="fire-period-select"
+                        value={fireFilters.period}
+                        onChange={(e) =>
+                          onChangeFireFilters({
+                            ...fireFilters,
+                            period: e.target.value as FirePeriodFilter,
+                          })
+                        }
+                        className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-orange-400 cursor-pointer"
+                      >
+                        <option value="24h">Last 24 hours</option>
+                        <option value="48h">Last 48 hours</option>
+                        <option value="5d">Last 5 days</option>
+                        <option value="all">All stored</option>
+                      </select>
+                    </div>
+
+                    <div className="space-y-1">
+                      <label htmlFor="fire-source-select" className="text-xs text-slate-300 block">
+                        Satellite product
+                      </label>
+                      <select
+                        id="fire-source-select"
+                        value={fireFilters.source}
+                        onChange={(e) =>
+                          onChangeFireFilters({
+                            ...fireFilters,
+                            source: e.target.value,
+                          })
+                        }
+                        className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-orange-400 cursor-pointer"
+                      >
+                        <option value="all">All products</option>
+                        {fireAvailableSources.map((src) => (
+                          <option key={src} value={src}>
+                            {formatFireProductLabel(src)}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="space-y-1">
+                      <label
+                        htmlFor="fire-confidence-select"
+                        className="text-xs text-slate-300 block"
+                      >
+                        Confidence level
+                      </label>
+                      <select
+                        id="fire-confidence-select"
+                        value={fireFilters.confidence}
+                        onChange={(e) =>
+                          onChangeFireFilters({
+                            ...fireFilters,
+                            confidence: e.target.value as FireConfidenceFilter,
+                          })
+                        }
+                        className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-orange-400 cursor-pointer"
+                      >
+                        <option value="all">All levels</option>
+                        <option value="high">High</option>
+                        <option value="nominal">Nominal</option>
+                        <option value="low">Low</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={onZoomFires}
+                      disabled={fireVisibleCount === 0}
+                      className="px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs text-orange-200 hover:text-white disabled:opacity-45 disabled:cursor-not-allowed flex items-center gap-1 cursor-pointer shrink-0"
+                    >
+                      <MapPin className="w-3.5 h-3.5" />
+                      <span>Zoom to fires</span>
+                    </button>
+                    <button
+                      type="button"
+                      id="refresh-firms-btn"
+                      onClick={onRefreshFirms}
+                      disabled={fireRefreshing}
+                      className="flex-1 px-2.5 py-1.5 rounded-lg bg-orange-950/60 border border-orange-500/40 text-orange-200 hover:bg-orange-900/60 disabled:opacity-50 text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <RefreshCw
+                        className={`w-3.5 h-3.5 ${fireRefreshing ? 'animate-spin' : ''}`}
+                      />
+                      <span>{fireRefreshing ? 'Refreshing...' : 'Refresh FIRMS'}</span>
+                    </button>
+                  </div>
+
+                  {fireNotice && (
+                    <div className="p-2 rounded-lg bg-slate-950 border border-slate-700 text-xs text-slate-200 leading-snug">
+                      {fireNotice}
+                    </div>
+                  )}
+
+                  {fireLastError && (
+                    <div className="p-2 rounded-lg bg-rose-950/40 border border-rose-500/40 text-xs text-rose-200 flex items-start gap-1.5 leading-snug">
+                      <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                      <span className="break-words">{fireLastError}</span>
+                    </div>
+                  )}
+
+                  {fireTotalCount === 0 ? (
+                    <p className="text-xs text-slate-300 leading-snug">
+                      No active fire observations stored (0 detections returned is a valid live
+                      result).
+                    </p>
+                  ) : fireVisibleCount === 0 ? (
+                    <p className="text-xs text-slate-300 leading-snug">
+                      0 detections match the active filters.
+                    </p>
+                  ) : null}
+
+                  <div className="p-2 rounded-lg bg-amber-950/35 border border-amber-500/35 text-xs text-amber-200 leading-snug">
+                    Satellite thermal anomalies / fire observations only — not confirmed wildfires
+                    or verified emergencies.
+                  </div>
+
+                  <p className="text-xs text-slate-400 leading-snug">
+                    Botswana national bounding box (derived from BWA ADM0); includes adjacent
+                    cross-border detections inside the rectangle.
+                  </p>
+                </div>
+              </div>
+            );
+          })()}
         </section>
 
         {/* 2. EO Imagery */}

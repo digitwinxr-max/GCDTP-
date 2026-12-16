@@ -153,7 +153,9 @@ async function fetchJsonWithRetry(
     } catch (err) {
       lastErr = err;
       if (attempt < retries) {
-        await new Promise((r) => setTimeout(r, 450 * (attempt + 1)));
+        const is429 = err instanceof Error && /HTTP 429/i.test(err.message);
+        const delayMs = is429 ? 1800 * (attempt + 1) : 450 * (attempt + 1);
+        await new Promise((r) => setTimeout(r, delayMs));
         continue;
       }
     }
@@ -218,13 +220,25 @@ export async function ensureEra5Baselines(options?: {
   const rows: Era5BaselinePoint[] = [];
 
   try {
-    const payloads = await Promise.all(
-      climateZones.map(async (z) => {
+    let payloads: OpenMeteoDailyPayload[];
+    const batchLats = climateZones.map((z) => z.lat.toFixed(4)).join(',');
+    const batchLons = climateZones.map((z) => z.lon.toFixed(4)).join(',');
+    const batchUrl = `${archiveHost}?latitude=${batchLats}&longitude=${batchLons}&start_date=1995-01-01&end_date=2024-12-31&daily=temperature_2m_max,precipitation_sum&timezone=Africa%2FGaborone`;
+
+    try {
+      const rawBatch = await fetchJsonWithRetry(batchUrl, 32000, 1);
+      payloads = (Array.isArray(rawBatch) ? rawBatch : [rawBatch]) as OpenMeteoDailyPayload[];
+    } catch {
+      // Fallback to throttled sequential per-zone requests if the multi-location call hits quota/timeout
+      payloads = [];
+      for (let i = 0; i < climateZones.length; i++) {
+        if (i > 0) await new Promise((r) => setTimeout(r, 900));
+        const z = climateZones[i];
         const url = `${archiveHost}?latitude=${z.lat.toFixed(4)}&longitude=${z.lon.toFixed(4)}&start_date=1995-01-01&end_date=2024-12-31&daily=temperature_2m_max,precipitation_sum&timezone=Africa%2FGaborone`;
         const raw = await fetchJsonWithRetry(url, 28000, 1);
-        return (Array.isArray(raw) ? raw[0] : raw) as OpenMeteoDailyPayload;
-      })
-    );
+        payloads.push((Array.isArray(raw) ? raw[0] : raw) as OpenMeteoDailyPayload);
+      }
+    }
 
     const zoneSeries = new Map<string, Array<{ doy: number; tMean: number; tStd: number; pMean: number; pStd: number }>>();
 

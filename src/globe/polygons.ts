@@ -181,8 +181,10 @@ export function mountOrTogglePolygonPrimitives(params: {
     visible: boolean
   ) => {
     if (ref.current) {
-      ref.current.groundPrimitive.show = visible;
-      viewer.scene.requestRender();
+      if (ref.current.groundPrimitive) {
+        ref.current.groundPrimitive.show = visible;
+        viewer.scene.requestRender();
+      }
       return;
     }
     if (!visible) return;
@@ -190,6 +192,9 @@ export function mountOrTogglePolygonPrimitives(params: {
       const managed = await createPolygonGroundPrimitive({ Cesium, viewer, layerKey });
       if (cancelled || viewer.isDestroyed()) {
         managed.disposed = true;
+        return;
+      }
+      if (!managed.groundPrimitive) {
         return;
       }
       managed.groundPrimitive.show = visible;
@@ -213,7 +218,7 @@ export function mountOrTogglePolygonPrimitives(params: {
   } else if (showRivers) {
     createRiversGroundPolylinePrimitive({ Cesium, viewer })
       .then((prim) => {
-        if (cancelled || viewer.isDestroyed()) return;
+        if (!prim || cancelled || viewer.isDestroyed()) return;
         prim.show = showRivers;
         refs.rivers.current = prim;
         viewer.scene.requestRender();
@@ -596,6 +601,10 @@ export function buildRenderedLayersList(params: {
   showWeatherNodes: boolean;
   weatherDate?: string | null;
   weatherSourceNote?: string;
+  showFires?: boolean;
+  fireVisibleCount?: number;
+  fireTotalCount?: number;
+  fireStatus?: string | null;
 }) {
   const items: Array<{
     id: string;
@@ -609,7 +618,8 @@ export function buildRenderedLayersList(params: {
       | 'weather'
       | 'polygon-risk'
       | 'hydro-rivers'
-      | 'asset-footprints';
+      | 'asset-footprints'
+      | 'fires';
     name: string;
     category: string;
     statusLabel: string;
@@ -737,6 +747,26 @@ export function buildRenderedLayersList(params: {
       sourceNote: params.weatherSourceNote,
     });
   }
+  if (params.showFires) {
+    const visible = params.fireVisibleCount ?? 0;
+    const total = params.fireTotalCount ?? 0;
+    const fireLabel =
+      params.fireStatus === 'error' || params.fireStatus === 'failed'
+        ? 'Error'
+        : total === 0 && params.fireStatus === 'live'
+        ? '0 detections'
+        : total === 0
+        ? 'None stored'
+        : `${visible.toLocaleString()} of ${total.toLocaleString()}`;
+    items.push({
+      id: 'active-fires',
+      kind: 'fires',
+      name: 'Active fires',
+      category: 'Thermal / Wildfire',
+      statusLabel: fireLabel,
+      sourceNote: 'NASA FIRMS (VIIRS/MODIS) / EONET',
+    });
+  }
   return items;
 }
 
@@ -768,6 +798,10 @@ export function buildGlobeRenderedLayers(args: {
   };
   showWeatherNodes: boolean;
   weatherNodes: { date: string; source: string; fetchedAt: string } | null;
+  showFires?: boolean;
+  fireVisibleCount?: number;
+  fireTotalCount?: number;
+  fireStatus?: string | null;
 }) {
   const { s2, hydro, weatherNodes } = args;
   return buildRenderedLayersList({
@@ -809,5 +843,9 @@ export function buildGlobeRenderedLayers(args: {
     weatherSourceNote: weatherNodes
       ? `${weatherNodes.source} · ${weatherNodes.fetchedAt.slice(0, 16).replace('T', ' ')}`
       : undefined,
+    showFires: args.showFires,
+    fireVisibleCount: args.fireVisibleCount,
+    fireTotalCount: args.fireTotalCount,
+    fireStatus: args.fireStatus,
   });
 }

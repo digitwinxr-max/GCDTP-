@@ -3,7 +3,7 @@ import { DE_AFRICA_GABORONE_DAM_WATERBODY } from '../data/gaboroneNotwaneHydro';
 import { AOI_REGISTRY, computeGeometryBbox } from '../data/aoiRegistry';
 import type { WofsAoiId } from '../types/gcdtp';
 
-export type BasemapMode = 'satellite' | 'dark' | 'light';
+export type BasemapMode = 'ion-aerial' | 'satellite' | 'dark' | 'light';
 
 export function getCesium(): any {
   return (window as unknown as { Cesium?: any }).Cesium;
@@ -57,8 +57,13 @@ export function createCesiumViewer(container: HTMLElement): InitViewerResult | n
 
   viewer.shadows = false;
   viewer.scene.globe.enableLighting = false;
+  viewer.scene.globe.depthTestAgainstTerrain = false;
   viewer.scene.fog.enabled = true;
   viewer.scene.globe.showGroundAtmosphere = true;
+  if (viewer.scene.screenSpaceCameraController) {
+    viewer.scene.screenSpaceCameraController.enableCollisionDetection = true;
+    viewer.scene.screenSpaceCameraController.minimumZoomDistance = 150;
+  }
   viewer.camera.setView({
     destination: Cesium.Cartesian3.fromDegrees(23.8, -22.3, 1800000),
   });
@@ -67,43 +72,103 @@ export function createCesiumViewer(container: HTMLElement): InitViewerResult | n
     ?.VITE_CESIUM_ION_TOKEN?.trim();
 
   let worldTerrainPromise: Promise<any> | null = null;
-  if (ionToken && typeof Cesium.createWorldTerrainAsync === 'function') {
+  if (ionToken) {
     Cesium.Ion.defaultAccessToken = ionToken;
-    worldTerrainPromise = Cesium.createWorldTerrainAsync();
+    if (typeof Cesium.createWorldTerrainAsync === 'function') {
+      worldTerrainPromise = Cesium.createWorldTerrainAsync({ requestVertexNormals: true });
+    }
   }
 
   viewer.scene.requestRender();
   return { viewer, ellipsoidProvider, worldTerrainPromise };
 }
 
-export function applyBasemapImagery(
-  viewer: any,
-  currentLayer: any,
-  basemapMode: BasemapMode
-): any {
-  const Cesium = getCesium();
-  if (!viewer || !Cesium || viewer.isDestroyed()) return currentLayer;
-
+function createUrlTemplateBasemapProvider(Cesium: any, basemapMode: BasemapMode) {
   let url =
     'https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}';
   let subdomains: string[] = [];
+  let label = 'ArcGIS Imagery';
 
   if (basemapMode === 'light') {
     url = 'https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png';
     subdomains = ['a', 'b', 'c', 'd'];
+    label = 'Carto Light';
   } else if (basemapMode === 'dark') {
     url = 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png';
     subdomains = ['a', 'b', 'c', 'd'];
+    label = 'Carto Dark';
   }
 
   const opts: Record<string, unknown> = { url, minimumLevel: 0, maximumLevel: 20 };
   if (subdomains.length > 0) opts.subdomains = subdomains;
+  return { provider: new Cesium.UrlTemplateImageryProvider(opts), label };
+}
+
+export async function applyBasemapImageryAsync(params: {
+  viewer: any;
+  currentLayer: any;
+  basemapMode: BasemapMode;
+  isCancelled?: () => boolean;
+  onStatus?: (status: 'ok' | 'fallback', label: string, warning?: string | null) => void;
+}): Promise<any> {
+  const { viewer, currentLayer, basemapMode, isCancelled, onStatus } = params;
+  const Cesium = getCesium();
+  if (!viewer || !Cesium || viewer.isDestroyed()) return currentLayer;
+
+  let provider: any = null;
+  let label = 'ArcGIS Imagery';
+  let status: 'ok' | 'fallback' = 'ok';
+  let warning: string | null = null;
+
+  if (
+    basemapMode === 'ion-aerial' &&
+    hasCesiumIonToken() &&
+    typeof Cesium.IonImageryProvider?.fromAssetId === 'function'
+  ) {
+    try {
+      const ionToken = (import.meta as unknown as { env?: Record<string, string> }).env
+        ?.VITE_CESIUM_ION_TOKEN?.trim();
+      if (ionToken && !Cesium.Ion.defaultAccessToken) {
+        Cesium.Ion.defaultAccessToken = ionToken;
+      }
+      provider = await Cesium.IonImageryProvider.fromAssetId(2);
+      label = 'Cesium ion Aerial';
+    } catch {
+      const fb = createUrlTemplateBasemapProvider(Cesium, 'satellite');
+      provider = fb.provider;
+      label = fb.label;
+      status = 'fallback';
+      warning = 'Cesium ion aerial imagery failed to load; showing ArcGIS World Imagery.';
+    }
+  } else {
+    const mode = basemapMode === 'ion-aerial' ? 'satellite' : basemapMode;
+    const built = createUrlTemplateBasemapProvider(Cesium, mode);
+    provider = built.provider;
+    label = built.label;
+    if (basemapMode === 'ion-aerial') {
+      status = 'fallback';
+      warning = 'Cesium ion token unavailable; showing ArcGIS World Imagery.';
+    }
+  }
+
+  if (isCancelled?.() || viewer.isDestroyed()) {
+    return currentLayer;
+  }
 
   if (currentLayer && viewer.imageryLayers.contains(currentLayer)) {
     viewer.imageryLayers.remove(currentLayer, true);
   }
-  const provider = new Cesium.UrlTemplateImageryProvider(opts);
   const nextLayer = viewer.imageryLayers.addImageryProvider(provider, 0);
+  if (basemapMode === 'ion-aerial' && status === 'ok' && provider?.errorEvent?.addEventListener) {
+    let tileErrorCount = 0;
+    provider.errorEvent.addEventListener(() => {
+      tileErrorCount++;
+      if (tileErrorCount === 3) {
+        onStatus?.('fallback', 'Cesium ion Aerial', 'Some Cesium ion imagery tiles returned errors.');
+      }
+    });
+  }
+  onStatus?.(status, label, warning);
   viewer.scene.requestRender();
   return nextLayer;
 }
@@ -147,8 +212,19 @@ export function mountAdm0Outlines(viewer: any): () => void {
               ? (geom.coordinates as number[][][][])
               : [];
           polygons.forEach((rings, idx) => {
-            const outerRing = rings[0];
-            if (!Array.isArray(outerRing) || outerRing.length < 4) return;
+            const rawRing = rings[0];
+            if (!Array.isArray(rawRing) || rawRing.length < 4) return;
+            const cleanRing: number[][] = [];
+            for (const pt of rawRing) {
+              if (!Array.isArray(pt) || pt.length < 2) continue;
+              const lon = Number(pt[0]);
+              const lat = Number(pt[1]);
+              if (!Number.isFinite(lon) || !Number.isFinite(lat)) continue;
+              const prev = cleanRing[cleanRing.length - 1];
+              if (prev && Math.abs(prev[0] - lon) < 1e-7 && Math.abs(prev[1] - lat) < 1e-7) continue;
+              cleanRing.push([lon, lat]);
+            }
+            if (cleanRing.length < 3) return;
             const id = `adm0-${iso}-${idx}`;
             if (viewer.entities.getById(id)) return;
             addedIds.push(id);
@@ -157,7 +233,7 @@ export function mountAdm0Outlines(viewer: any): () => void {
               name: `${name} Boundary`,
               polyline: {
                 positions: Cesium.Cartesian3.fromDegreesArray(
-                  outerRing.flatMap(([lon, lat]) => [lon, lat])
+                  cleanRing.flatMap(([lon, lat]) => [lon, lat])
                 ),
                 width: iso === 'BWA' ? 2.2 : 1.5,
                 material: new Cesium.PolylineDashMaterialProperty({
@@ -288,6 +364,7 @@ export function attachViewerInteractionHandlers(params: {
   viewer: any;
   onPickStringId: (pickedId: string) => void;
   onPickAssetData: (assetData: any) => void;
+  onPickFireHotspot?: (fireData: any) => void;
   onPickSplatModelId?: (modelId: string) => void;
   onHoverAsset: (assetData: any, pos: { x: number; y: number } | null) => void;
   onCursorCoords: (coords: { lat: number; lon: number }) => void;
@@ -298,6 +375,7 @@ export function attachViewerInteractionHandlers(params: {
     viewer,
     onPickStringId,
     onPickAssetData,
+    onPickFireHotspot,
     onPickSplatModelId,
     onHoverAsset,
     onCursorCoords,
@@ -318,6 +396,11 @@ export function attachViewerInteractionHandlers(params: {
       const splatModelId = picked.id.properties?.splatModelId?.getValue?.();
       if (typeof splatModelId === 'string' && splatModelId) {
         onPickSplatModelId?.(splatModelId);
+        return;
+      }
+      const fireData = picked.id.properties?.fireHotspotData?.getValue?.();
+      if (fireData) {
+        onPickFireHotspot?.(fireData);
         return;
       }
       const assetData = picked.id.properties?.assetData?.getValue?.();

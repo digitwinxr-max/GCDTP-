@@ -6,7 +6,7 @@ import { usePlanetaryComputerSentinel2 } from '../hooks/usePlanetaryComputerSent
 import { usePolygonRiskSeries } from '../hooks/usePolygonRiskSeries';
 import type { PolygonColorMetric } from '../utils/colorRamps';
 import {
-  applyBasemapImagery,
+  applyBasemapImageryAsync,
   attachViewerInteractionHandlers,
   captureMapSnapshotPng,
   createCesiumViewer,
@@ -40,10 +40,18 @@ import {
   mountWofsImagery,
 } from '../globe/imagery';
 import { deriveWeatherNodes, syncHydroAndStationEntities } from '../globe/hydro';
+import {
+  filterFireHotspots,
+  flyCameraToFire,
+  syncFireHotspotEntities,
+} from '../globe/fires';
 import { syncOsmEntities } from '../globe/osm';
 import type {
   AssetRecord,
   DemoModeId,
+  FireHotspotFilterState,
+  FireHotspotRecord,
+  FirmsIngestSummary,
   InspectedPolygonInfo,
   Model3DRecord,
   OverviewPayload,
@@ -67,6 +75,10 @@ interface CesiumGlobeProps {
   onToggleLayer: (layerId: string) => void;
   selectedAsset: AssetRecord | null;
   onSelectAsset: (asset: AssetRecord | null) => void;
+  selectedFire?: FireHotspotRecord | null;
+  onSelectFire?: (fire: FireHotspotRecord | null) => void;
+  flyToFireRequest?: { fire: FireHotspotRecord; nonce: number } | null;
+  onRefreshOverview?: () => Promise<void> | void;
   inspectedPolygon?: InspectedPolygonInfo | null;
   onInspectedPolygonChange?: (info: InspectedPolygonInfo | null) => void;
   activeLeftDrawer: ActiveLeftDrawer;
@@ -120,6 +132,7 @@ interface CesiumGlobeProps {
 export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
   const {
     assets, overview = null, activeLayers, onToggleLayer, selectedAsset, onSelectAsset,
+    selectedFire = null, onSelectFire, flyToFireRequest = null, onRefreshOverview,
     inspectedPolygon: inspectedPolygonProp, onInspectedPolygonChange, activeLeftDrawer,
     onSelectLeftDrawer, onCloseLeftDrawer, rightDrawerOpen, onOpenRightDrawer,
     modelsDrawerContent, advisorDrawerContent, rightDrawerContent, onProviderSnapshot, onRenderedLayersChange,
@@ -146,9 +159,24 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
   const [viewerReady, setViewerReady] = useState(false);
   const [terrainEnabled, setTerrainEnabled] = useState(hasIonToken);
   const [terrainActive, setTerrainActive] = useState(false);
-  const [basemapMode, setBasemapMode] = useState<BasemapMode>('satellite');
+  const [terrainError, setTerrainError] = useState<string | null>(null);
+  const [basemapMode, setBasemapMode] = useState<BasemapMode>(
+    hasIonToken ? 'ion-aerial' : 'satellite'
+  );
+  const [basemapLabel, setBasemapLabel] = useState<string>(
+    hasIonToken ? 'Cesium ion Aerial' : 'ArcGIS Imagery'
+  );
+  const [basemapWarning, setBasemapWarning] = useState<string | null>(null);
   const [overlayOpacity, setOverlayOpacity] = useState(0.62);
   const [showWeatherNodes, setShowWeatherNodes] = useState(true);
+  const [showFires, setShowFires] = useState(true);
+  const [fireFilters, setFireFilters] = useState<FireHotspotFilterState>({
+    period: '5d',
+    source: 'all',
+    confidence: 'all',
+  });
+  const [fireRefreshing, setFireRefreshing] = useState(false);
+  const [fireNotice, setFireNotice] = useState<string | null>(null);
   const [cursorCoords, setCursorCoords] = useState<{ lat: number; lon: number } | null>(null);
   const [altitudeKm, setAltitudeKm] = useState(1800);
   const [hoveredAsset, setHoveredAsset] = useState<AssetRecord | null>(null);
@@ -166,10 +194,14 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
     [onInspectedPolygonChange]
   );
 
+  const terrainEnabledRef = useRef(terrainEnabled);
+  terrainEnabledRef.current = terrainEnabled;
   const updateInspectedRef = useRef(updateInspectedPolygon);
   updateInspectedRef.current = updateInspectedPolygon;
   const onSelectAssetRef = useRef(onSelectAsset);
   onSelectAssetRef.current = onSelectAsset;
+  const onSelectFireRef = useRef(onSelectFire);
+  onSelectFireRef.current = onSelectFire;
   const polyRefsRef = useRef(polygonRefs);
   polyRefsRef.current = polygonRefs;
   const modelsRef = useRef(models);
@@ -246,12 +278,21 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
         .then((worldTerrain) => {
           if (!viewer.isDestroyed()) {
             worldTerrainProviderRef.current = worldTerrain;
-            viewer.terrainProvider = worldTerrain;
-            setTerrainActive(true);
+            setTerrainError(null);
+            if (terrainEnabledRef.current) {
+              viewer.terrainProvider = worldTerrain;
+              viewer.scene.globe.depthTestAgainstTerrain = true;
+              setTerrainActive(true);
+            }
             viewer.scene.requestRender();
           }
         })
-        .catch(() => setTerrainActive(false));
+        .catch(() => {
+          if (!viewer.isDestroyed()) {
+            setTerrainActive(false);
+            setTerrainError('World Terrain failed to load; using WGS84 Ellipsoid.');
+          }
+        });
     }
 
     setViewerReady(true);
@@ -259,11 +300,18 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
       viewer,
       onPickStringId: (id) => {
         onSelectAssetRef.current(null);
+        onSelectFireRef.current?.(null);
         updateInspectedRef.current(buildInspectedPolygonFromPick(id, polyRefsRef.current));
       },
       onPickAssetData: (assetData) => {
+        onSelectFireRef.current?.(null);
         onSelectAssetRef.current(assetData);
         updateInspectedRef.current(null);
+      },
+      onPickFireHotspot: (fireData) => {
+        onSelectAssetRef.current(null);
+        updateInspectedRef.current(null);
+        onSelectFireRef.current?.(fireData as FireHotspotRecord);
       },
       onPickSplatModelId: (modelId) => {
         const match = modelsRef.current.find((m) => m.id === modelId);
@@ -297,9 +345,11 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
     if (!viewer || !viewerReady || viewer.isDestroyed()) return;
     if (terrainEnabled && worldTerrainProviderRef.current) {
       viewer.terrainProvider = worldTerrainProviderRef.current;
+      viewer.scene.globe.depthTestAgainstTerrain = true;
       setTerrainActive(true);
     } else if (ellipsoidProviderRef.current) {
       viewer.terrainProvider = ellipsoidProviderRef.current;
+      viewer.scene.globe.depthTestAgainstTerrain = false;
       setTerrainActive(false);
     }
     viewer.scene.requestRender();
@@ -307,7 +357,23 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
 
   useEffect(() => {
     if (!viewerReady) return;
-    basemapLayerRef.current = applyBasemapImagery(viewerRef.current, basemapLayerRef.current, basemapMode);
+    let cancelled = false;
+    void applyBasemapImageryAsync({
+      viewer: viewerRef.current,
+      currentLayer: basemapLayerRef.current,
+      basemapMode,
+      isCancelled: () => cancelled,
+      onStatus: (_status, label, warning) => {
+        if (cancelled) return;
+        setBasemapLabel(label);
+        setBasemapWarning(warning ?? null);
+      },
+    }).then((nextLayer) => {
+      if (!cancelled) basemapLayerRef.current = nextLayer;
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [basemapMode, viewerReady]);
 
   useEffect(() => {
@@ -411,10 +477,76 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
       showHistoricalWaterExtent: hydro.showHistoricalWaterExtent,
       showNotwaneRiverAndCatchment: hydro.showNotwaneRiverAndCatchment,
       showWeatherNodes, weatherNodes,
-      fireHotspots: overview?.fireHotspots,
     });
     syncOsmEntities({ viewer: viewerRef.current, showOsmContext: hydro.showOsmContext, osmData: hydro.osmData });
-  }, [viewerReady, s2.showRealS2, s2.selectedAoi, hydro.showHistoricalWaterExtent, hydro.showNotwaneRiverAndCatchment, showWeatherNodes, weatherNodes, overview?.fireHotspots, hydro.showOsmContext, hydro.osmData]);
+  }, [viewerReady, s2.showRealS2, s2.selectedAoi, hydro.showHistoricalWaterExtent, hydro.showNotwaneRiverAndCatchment, showWeatherNodes, weatherNodes, hydro.showOsmContext, hydro.osmData]);
+
+  const allFires = useMemo(() => overview?.fireHotspots ?? [], [overview?.fireHotspots]);
+  const filteredFires = useMemo(
+    () => filterFireHotspots(allFires, fireFilters),
+    [allFires, fireFilters]
+  );
+  const fireAvailableSources = useMemo(() => {
+    const ordered = new Set<string>([
+      'VIIRS_NOAA20_NRT',
+      'VIIRS_NOAA21_NRT',
+      'VIIRS_SNPP_NRT',
+      'MODIS_NRT',
+      'nasa-eonet',
+    ]);
+    for (const fire of allFires) {
+      if (fire.source) ordered.add(fire.source);
+      else if (fire.provider) ordered.add(fire.provider);
+    }
+    return Array.from(ordered);
+  }, [allFires]);
+  const fireConnector = useMemo(
+    () => overview?.connectors?.find((c) => c.id === 'nasa-firms') ?? null,
+    [overview?.connectors]
+  );
+
+  useEffect(() => {
+    if (!viewerReady) return;
+    syncFireHotspotEntities({
+      viewer: viewerRef.current,
+      hotspots: filteredFires,
+      visible: showFires,
+      selectedFireId: selectedFire?.id ?? null,
+    });
+  }, [viewerReady, filteredFires, showFires, selectedFire?.id]);
+
+  useEffect(() => {
+    if (!viewerReady || !flyToFireRequest) return;
+    flyCameraToFire(viewerRef.current, flyToFireRequest.fire);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [flyToFireRequest?.nonce, viewerReady]);
+
+  const handleRefreshFirms = useCallback(async () => {
+    setFireRefreshing(true);
+    setFireNotice(null);
+    try {
+      const res = await fetch('/api/firms/ingest', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ areaId: 'botswana', dayRange: 5 }),
+      });
+      const data = (await res.json().catch(() => null)) as
+        | (FirmsIngestSummary & { error?: string })
+        | null;
+      if (!res.ok || !data) {
+        setFireNotice(data?.error || data?.errors?.join(' · ') || `FIRMS ingest failed (HTTP ${res.status}).`);
+      } else {
+        setFireNotice(
+          `Synced: +${data.inserted} new, ${data.updated} updated (${data.totalStored} total).`
+        );
+      }
+      await onRefreshOverview?.();
+    } catch (err) {
+      setFireNotice(err instanceof Error ? err.message : 'FIRMS refresh request failed.');
+    } finally {
+      setFireRefreshing(false);
+    }
+  }, [onRefreshOverview]);
 
   useEffect(() => {
     if (!viewerReady) return;
@@ -461,6 +593,8 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
         adm1Source: polygonSeries.adm1?.source, showRivers, showFootprints,
         footprintCount: polygonRefs.footprints.current?.featuresById.size,
         s2, hydro, showWeatherNodes, weatherNodes,
+        showFires, fireVisibleCount: filteredFires.length,
+        fireTotalCount: allFires.length, fireStatus: fireConnector?.status ?? null,
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [
@@ -468,6 +602,7 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
       polygonSeries.h3Res4?.source, polygonSeries.catchments?.source, polygonSeries.adm1?.source,
       showCatchments, showAdm1, adm1Metric, showRivers, showFootprints, polygonCountLoaded,
       s2, hydro, showWeatherNodes, weatherNodes,
+      showFires, filteredFires.length, allFires.length, fireConnector?.status,
     ]
   );
 
@@ -482,6 +617,15 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
     onToggleWeatherNodes: () => setShowWeatherNodes((p) => !p), weatherNodes, weatherStatus,
     activeLayers, onToggleLayer, extrudePolygons, onToggleExtrudePolygons,
     activeH3Resolution, polygonCountLoaded,
+    showFires, onToggleFires: () => setShowFires((p) => !p),
+    fireFilters, onChangeFireFilters: setFireFilters,
+    filteredFires, fireTotalCount: allFires.length,
+    fireAvailableSources,
+    fireConnectorStatus: fireConnector?.status ?? null,
+    fireLastSyncAt: fireConnector?.lastSync ?? fireConnector?.lastSyncAt ?? null,
+    fireLastError: fireConnector?.lastError ?? null,
+    fireRefreshing, fireNotice,
+    onRefreshFirms: () => void handleRefreshFirms(),
   });
 
   return (
@@ -525,6 +669,7 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
               onToggleSplitCompare={onToggleSplitCompare}
               onResetCamera={() => {
                 onSelectAsset(null);
+                onSelectFire?.(null);
                 updateInspectedPolygon(null);
                 flyCameraToBotswana(viewerRef.current);
               }}
@@ -579,16 +724,28 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
             />
           </div>
 
-          <div className="hidden sm:flex items-center gap-2 absolute bottom-3 left-3 bg-slate-950/88 backdrop-blur-md border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 select-none z-10">
+          <div
+            className="hidden sm:flex items-center gap-2 absolute bottom-3 left-3 bg-slate-950/88 backdrop-blur-md border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 select-none z-10 max-w-[calc(100%-290px)]"
+            title={terrainError || basemapWarning || undefined}
+          >
+            {(terrainError || basemapWarning) && (
+              <span
+                className="w-2 h-2 rounded-full bg-amber-400 shrink-0"
+                aria-label="Terrain or imagery warning"
+              />
+            )}
             {cursorCoords && (
               <>
-                <span className="font-mono tabular-nums">{cursorCoords.lat}°, {cursorCoords.lon}° E</span>
+                <span className="font-mono tabular-nums whitespace-nowrap">
+                  {cursorCoords.lat}°, {cursorCoords.lon}° E
+                </span>
                 <span className="text-slate-400">|</span>
               </>
             )}
-            <span>
+            <span className="truncate">
               <span className="font-mono tabular-nums">{altitudeKm.toLocaleString()}</span> km ·{' '}
-              {terrainActive ? 'World DEM' : 'Ellipsoid'}
+              {terrainActive ? 'World DEM' : terrainError ? 'Ellipsoid (DEM error)' : 'Ellipsoid'} ·{' '}
+              {basemapLabel}
             </span>
           </div>
 

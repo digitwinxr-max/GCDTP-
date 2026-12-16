@@ -27,7 +27,8 @@ interface MapToolbarProps {
   onSnapshotPng: () => void;
 }
 
-const BASEMAP_OPTIONS: Array<{ id: BasemapMode; label: string }> = [
+const BASEMAP_OPTIONS: Array<{ id: BasemapMode; label: string; requiresIon?: boolean }> = [
+  { id: 'ion-aerial', label: 'Cesium ion Aerial', requiresIon: true },
   { id: 'satellite', label: 'ArcGIS Imagery' },
   { id: 'dark', label: 'Carto Dark' },
   { id: 'light', label: 'Carto Light' },
@@ -48,6 +49,7 @@ export const MapToolbar: React.FC<MapToolbarProps> = ({
 }) => {
   const [basemapMenuOpen, setBasemapMenuOpen] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
+  const visibleBasemapOptions = BASEMAP_OPTIONS.filter((opt) => !opt.requiresIon || hasIonToken);
 
   const handleCopyShareLink = async () => {
     try {
@@ -94,7 +96,7 @@ export const MapToolbar: React.FC<MapToolbarProps> = ({
             <div className="px-2 py-1 text-xs font-semibold text-slate-300 border-b border-slate-800">
               Basemap
             </div>
-            {BASEMAP_OPTIONS.map((opt) => (
+            {visibleBasemapOptions.map((opt) => (
               <button
                 key={opt.id}
                 type="button"

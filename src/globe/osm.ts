@@ -63,13 +63,20 @@ export function syncOsmEntities(params: {
 
   if (showOsmContext && osmData?.status === 'ok') {
     osmData.roads.forEach((road) => {
-      if (road.coordinates.length < 2) return;
+      const cleanCoords: [number, number][] = [];
+      for (const [lon, lat] of road.coordinates) {
+        if (!Number.isFinite(lon) || !Number.isFinite(lat)) continue;
+        const prev = cleanCoords[cleanCoords.length - 1];
+        if (prev && Math.abs(prev[0] - lon) < 1e-7 && Math.abs(prev[1] - lat) < 1e-7) continue;
+        cleanCoords.push([lon, lat]);
+      }
+      if (cleanCoords.length < 2) return;
       viewer.entities.add({
         id: `osm-road-${road.id}`,
         name: road.name ? `OSM Road: ${road.name} (${road.highway})` : `OSM Road (${road.highway})`,
         polyline: {
           positions: Cesium.Cartesian3.fromDegreesArray(
-            road.coordinates.flatMap(([lon, lat]) => [lon, lat])
+            cleanCoords.flatMap(([lon, lat]) => [lon, lat])
           ),
           width: ['motorway', 'trunk', 'primary'].includes(road.highway) ? 2.4 : 1.4,
           material: Cesium.Color.fromCssColorString('rgba(245, 158, 11, 0.85)'),

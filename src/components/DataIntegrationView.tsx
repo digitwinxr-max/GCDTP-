@@ -1,17 +1,27 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   BookOpen,
   CheckCircle2,
   Database,
   Download,
   FileSpreadsheet,
+  Flame,
+  Globe2,
   Map as MapIcon,
+  Mountain,
+  Play,
   RefreshCw,
   Save,
   Upload,
 } from 'lucide-react';
 import { AOI_REGISTRY } from '../data/aoiRegistry';
 import type {
+  CesiumServiceStatus,
+  DynamicWorldAnalysisResult,
+  FirmsIngestSummary,
+  FirmsKeyStatus,
+  FirmsStudyArea,
   Model3DRecord,
   OverviewPayload,
   ProviderSummarySnapshot,
@@ -96,8 +106,181 @@ export const DataIntegrationView: React.FC<DataIntegrationViewProps> = ({
     }
   };
 
-  const verifiedAois = AOI_REGISTRY.filter((a) => a.verificationStatus === 'verified');
+  const [cesiumStatus, setCesiumStatus] = useState<CesiumServiceStatus | null>(null);
+  const [cesiumLoading, setCesiumLoading] = useState(false);
+  const [cesiumError, setCesiumError] = useState<string | null>(null);
+
+  const [firmsStatus, setFirmsStatus] = useState<{
+    keyStatus: FirmsKeyStatus;
+    studyAreas: FirmsStudyArea[];
+    storedCount: number;
+    checkedAt: string;
+  } | null>(null);
+  const [firmsStatusLoading, setFirmsStatusLoading] = useState(false);
+  const [firmsStatusError, setFirmsStatusError] = useState<string | null>(null);
+  const [firmsAreaId, setFirmsAreaId] = useState<string>('botswana');
+  const [firmsDayRange, setFirmsDayRange] = useState<number>(5);
+  const [firmsIngesting, setFirmsIngesting] = useState(false);
+  const [firmsIngestResult, setFirmsIngestResult] = useState<FirmsIngestSummary | null>(null);
+  const [firmsIngestError, setFirmsIngestError] = useState<string | null>(null);
+
+  const fetchCesiumStatus = useCallback(
+    async (forceRefresh = false) => {
+      setCesiumLoading(true);
+      setCesiumError(null);
+      try {
+        const res = await fetch(`/api/cesium/status${forceRefresh ? '?refresh=1' : ''}`);
+        const data = (await res.json().catch(() => null)) as
+          | (CesiumServiceStatus & { error?: string })
+          | null;
+        if (!res.ok || !data || !('auth' in data)) {
+          setCesiumError(data?.error || `Cesium ion status check failed (HTTP ${res.status}).`);
+        } else {
+          setCesiumStatus(data);
+        }
+        if (forceRefresh) await onRefreshOverview?.();
+      } catch (err) {
+        setCesiumError(err instanceof Error ? err.message : 'Unable to reach Cesium ion status endpoint.');
+      } finally {
+        setCesiumLoading(false);
+      }
+    },
+    [onRefreshOverview]
+  );
+
+  const fetchFirmsStatus = useCallback(async (forceRefresh = false) => {
+    setFirmsStatusLoading(true);
+    setFirmsStatusError(null);
+    try {
+      const res = await fetch(`/api/firms/status${forceRefresh ? '?refresh=1' : ''}`);
+      const data = (await res.json().catch(() => null)) as
+        | {
+            keyStatus?: FirmsKeyStatus;
+            studyAreas?: FirmsStudyArea[];
+            storedCount?: number;
+            checkedAt?: string;
+            error?: string;
+          }
+        | null;
+      if (!res.ok || !data?.keyStatus) {
+        setFirmsStatusError(data?.error || `NASA FIRMS status check failed (HTTP ${res.status}).`);
+      } else {
+        setFirmsStatus({
+          keyStatus: data.keyStatus,
+          studyAreas: Array.isArray(data.studyAreas) ? data.studyAreas : [],
+          storedCount: typeof data.storedCount === 'number' ? data.storedCount : 0,
+          checkedAt: data.checkedAt ?? new Date().toISOString(),
+        });
+      }
+    } catch (err) {
+      setFirmsStatusError(err instanceof Error ? err.message : 'Unable to reach NASA FIRMS status endpoint.');
+    } finally {
+      setFirmsStatusLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (activeSubTab !== 'connectors') return;
+    if (!cesiumStatus && !cesiumLoading) void fetchCesiumStatus(false);
+    if (!firmsStatus && !firmsStatusLoading) void fetchFirmsStatus(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeSubTab]);
+
+  const handleRunFirmsIngest = async () => {
+    setFirmsIngesting(true);
+    setFirmsIngestError(null);
+    try {
+      const res = await fetch('/api/firms/ingest', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ areaId: firmsAreaId, dayRange: firmsDayRange }),
+      });
+      const data = (await res.json().catch(() => null)) as
+        | (FirmsIngestSummary & { error?: string })
+        | null;
+      if (!res.ok || !data) {
+        setFirmsIngestError(
+          data?.error || data?.errors?.join(' · ') || `FIRMS ingest failed (HTTP ${res.status}).`
+        );
+      } else {
+        setFirmsIngestResult(data);
+        if (data.errors.length > 0 && !data.ok) {
+          setFirmsIngestError(data.errors.join(' · '));
+        }
+      }
+      await Promise.all([fetchFirmsStatus(false), onRefreshOverview?.()]);
+    } catch (err) {
+      setFirmsIngestError(err instanceof Error ? err.message : 'NASA FIRMS ingest request failed.');
+    } finally {
+      setFirmsIngesting(false);
+    }
+  };
+
+  const verifiedAois = AOI_REGISTRY.filter(
+    (a) => a.verificationStatus === 'verified' && a.geometry !== null
+  );
+
+  const defaultEndIso = new Date().toISOString().slice(0, 10);
+  const defaultStartIso = new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10);
+  const [dwAoiId, setDwAoiId] = useState<string>(() => verifiedAois[0]?.id ?? 'dea-wb-ked7m5wwuf');
+  const [dwStartDate, setDwStartDate] = useState<string>(defaultStartIso);
+  const [dwEndDate, setDwEndDate] = useState<string>(defaultEndIso);
+  const [dwConfidence, setDwConfidence] = useState<number>(0.5);
+  const [dwLoading, setDwLoading] = useState<boolean>(false);
+  const [dwError, setDwError] = useState<string | null>(null);
+  const [dwResult, setDwResult] = useState<DynamicWorldAnalysisResult | null>(null);
+
+  const handleRunDynamicWorld = async () => {
+    setDwLoading(true);
+    setDwError(null);
+    try {
+      const res = await fetch('/api/google/dynamic-world/analyse', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          aoiId: dwAoiId,
+          startDate: dwStartDate,
+          endDate: dwEndDate,
+          confidenceThreshold: dwConfidence,
+        }),
+      });
+      const data = (await res.json().catch(() => null)) as
+        | (DynamicWorldAnalysisResult & { error?: string })
+        | null;
+
+      if (!res.ok) {
+        setDwResult(null);
+        if (res.status === 403) {
+          setDwError(
+            data?.error ||
+              'Operator or admin role is required to run on-demand Google Dynamic World queries.'
+          );
+        } else {
+          setDwError(data?.error || `Dynamic World request failed (HTTP ${res.status}).`);
+        }
+        await onRefreshOverview?.();
+        return;
+      }
+
+      setDwResult(data as DynamicWorldAnalysisResult);
+      await onRefreshOverview?.();
+    } catch (err) {
+      setDwResult(null);
+      setDwError(err instanceof Error ? err.message : 'Dynamic World request failed.');
+    } finally {
+      setDwLoading(false);
+    }
+  };
+
   const dbConnectors = overview?.connectors ?? [];
+  const googleConnectors = dbConnectors.filter((c) =>
+    [
+      'google-earth-engine',
+      'google-dynamic-world',
+      'google-alphaearth',
+      'google-weathernext3',
+    ].includes(c.id)
+  );
   const assets = overview?.assets ?? [];
   const selectedObsList = overview?.observationsByAsset?.[selectedObsAssetId] ?? [];
   const selectedScoresMap = new Map(
@@ -107,7 +290,12 @@ export const DataIntegrationView: React.FC<DataIntegrationViewProps> = ({
   const getStatusBadgeStyle = (status: string) => {
     switch (status) {
       case 'live':
+      case 'connected':
         return 'bg-emerald-950/60 border-emerald-500/40 text-emerald-300';
+      case 'authenticated':
+        return 'bg-teal-950/60 border-teal-500/40 text-teal-200';
+      case 'configured':
+        return 'bg-indigo-950/60 border-indigo-500/40 text-indigo-200';
       case 'on-demand':
       case 'cached':
         return 'bg-sky-950/60 border-sky-500/40 text-sky-300';
@@ -116,9 +304,28 @@ export const DataIntegrationView: React.FC<DataIntegrationViewProps> = ({
       case 'stale':
         return 'bg-amber-950/60 border-amber-500/40 text-amber-300';
       case 'planned':
+      case 'unconfigured':
         return 'bg-slate-900 border-slate-700 text-slate-300';
+      case 'auth-failed':
       default:
         return 'bg-rose-950/60 border-rose-500/40 text-rose-300';
+    }
+  };
+
+  const formatServiceStatusLabel = (status: string) => {
+    switch (status) {
+      case 'connected':
+        return 'Connected';
+      case 'configured':
+        return 'Configured (not tested)';
+      case 'unconfigured':
+        return 'Unconfigured';
+      case 'auth-failed':
+        return 'Authentication failed';
+      case 'unavailable':
+        return 'Unavailable';
+      default:
+        return status;
     }
   };
 
@@ -321,6 +528,11 @@ export const DataIntegrationView: React.FC<DataIntegrationViewProps> = ({
                           </td>
                           <td className="py-3 px-4 text-slate-300 max-w-xs">
                             <div>{c.detail}</div>
+                            {c.lastError && (
+                              <div className="text-xs text-rose-300 mt-0.5 break-words">
+                                {c.lastError}
+                              </div>
+                            )}
                             {c.licence && <div className="text-xs text-[#D9A441] mt-0.5">{c.licence}</div>}
                           </td>
                         </tr>
@@ -328,6 +540,566 @@ export const DataIntegrationView: React.FC<DataIntegrationViewProps> = ({
                     )}
                   </tbody>
                 </table>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+              {/* Cesium ion 3D services */}
+              <div className="bg-[#040e1a] border border-slate-800 rounded-xl overflow-hidden flex flex-col">
+                <div className="px-4 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Mountain className="w-4 h-4 text-teal-400 shrink-0" />
+                    <div className="min-w-0">
+                      <h2 className="text-sm font-display font-semibold text-white">
+                        Cesium ion 3D services
+                      </h2>
+                      <p className="text-xs text-slate-300">
+                        Independent verification of auth, terrain, imagery, and 3D tiles.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {cesiumStatus && (
+                      <span
+                        className={`px-2 py-0.5 rounded border text-xs ${getStatusBadgeStyle(
+                          cesiumStatus.status
+                        )}`}
+                      >
+                        {formatServiceStatusLabel(cesiumStatus.status)}
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void fetchCesiumStatus(true)}
+                      disabled={cesiumLoading}
+                      className="px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 hover:border-[#1B7F79] disabled:opacity-50 text-xs text-slate-200 flex items-center gap-1 cursor-pointer"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${cesiumLoading ? 'animate-spin' : ''}`} />
+                      <span>{cesiumLoading ? 'Checking...' : 'Re-verify'}</span>
+                    </button>
+                  </div>
+                </div>
+                <div className="p-4 space-y-3 text-xs flex-1">
+                  {cesiumError && (
+                    <div className="p-2.5 rounded-lg bg-rose-950/40 border border-rose-500/40 text-rose-200 flex items-start gap-1.5">
+                      <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                      <span>{cesiumError}</span>
+                    </div>
+                  )}
+                  {cesiumStatus ? (
+                    <>
+                      <div className="divide-y divide-slate-800/80 border border-slate-800 rounded-lg bg-slate-900/60">
+                        {[
+                          {
+                            key: 'auth',
+                            label: 'Account authentication',
+                            check: cesiumStatus.auth,
+                            extra:
+                              cesiumStatus.accountAssetCount !== null
+                                ? `${cesiumStatus.accountAssetCount} assets`
+                                : null,
+                          },
+                          {
+                            key: 'terrain',
+                            label: 'Cesium World Terrain (asset 1)',
+                            check: cesiumStatus.terrain,
+                            extra: null,
+                          },
+                          {
+                            key: 'imagery',
+                            label: 'Bing Maps Aerial (asset 2)',
+                            check: cesiumStatus.imagery,
+                            extra: null,
+                          },
+                          ...(cesiumStatus.buildings3d
+                            ? [
+                                {
+                                  key: 'buildings3d',
+                                  label: 'Cesium OSM Buildings (asset 96188)',
+                                  check: cesiumStatus.buildings3d,
+                                  extra: null,
+                                },
+                              ]
+                            : []),
+                        ].map((row) => (
+                          <div
+                            key={row.key}
+                            className="px-3 py-2 flex flex-wrap items-center justify-between gap-2"
+                          >
+                            <div className="min-w-0">
+                              <div className="text-slate-100 font-medium">{row.label}</div>
+                              {row.check.error && (
+                                <div className="text-rose-300 mt-0.5 break-words">
+                                  {row.check.error}
+                                </div>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0 font-mono tabular-nums">
+                              {row.extra && <span className="text-slate-300">{row.extra}</span>}
+                              {row.check.httpStatus !== null && (
+                                <span className="text-slate-400">HTTP {row.check.httpStatus}</span>
+                              )}
+                              <span className="text-slate-300">{row.check.latencyMs} ms</span>
+                              <span
+                                className={`font-sans px-2 py-0.5 rounded border text-xs ${getStatusBadgeStyle(
+                                  row.check.status
+                                )}`}
+                              >
+                                {formatServiceStatusLabel(row.check.status)}
+                              </span>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                      {cesiumStatus.commercialNotice && (
+                        <div className="p-2.5 rounded-lg bg-amber-950/35 border border-amber-500/35 text-amber-200 leading-snug">
+                          {cesiumStatus.commercialNotice}
+                        </div>
+                      )}
+                      <div className="text-slate-400 font-mono tabular-nums">
+                        Checked: {cesiumStatus.checkedAt.slice(0, 19).replace('T', ' ')} UTC
+                      </div>
+                    </>
+                  ) : (
+                    !cesiumError && (
+                      <p className="text-slate-400">
+                        {cesiumLoading
+                          ? 'Verifying Cesium ion services...'
+                          : 'Click Re-verify to test Cesium ion endpoints.'}
+                      </p>
+                    )
+                  )}
+                </div>
+              </div>
+
+              {/* NASA FIRMS active-fire feed */}
+              <div className="bg-[#040e1a] border border-slate-800 rounded-xl overflow-hidden flex flex-col">
+                <div className="px-4 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Flame className="w-4 h-4 text-orange-400 shrink-0" />
+                    <div className="min-w-0">
+                      <h2 className="text-sm font-display font-semibold text-white">
+                        NASA FIRMS active-fire feed
+                      </h2>
+                      <p className="text-xs text-slate-300">
+                        Server-side VIIRS &amp; MODIS area ingestion (key kept server-side).
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {firmsStatus && (
+                      <span
+                        className={`px-2 py-0.5 rounded border text-xs ${getStatusBadgeStyle(
+                          firmsStatus.keyStatus.status
+                        )}`}
+                      >
+                        {formatServiceStatusLabel(firmsStatus.keyStatus.status)}
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void fetchFirmsStatus(true)}
+                      disabled={firmsStatusLoading}
+                      className="px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 hover:border-orange-400 disabled:opacity-50 text-xs text-slate-200 flex items-center gap-1 cursor-pointer"
+                    >
+                      <RefreshCw
+                        className={`w-3.5 h-3.5 ${firmsStatusLoading ? 'animate-spin' : ''}`}
+                      />
+                      <span>{firmsStatusLoading ? 'Checking...' : 'Check key'}</span>
+                    </button>
+                  </div>
+                </div>
+                <div className="p-4 space-y-3 text-xs flex-1">
+                  {firmsStatusError && (
+                    <div className="p-2.5 rounded-lg bg-rose-950/40 border border-rose-500/40 text-rose-200">
+                      {firmsStatusError}
+                    </div>
+                  )}
+                  {firmsStatus?.keyStatus.error && (
+                    <div className="p-2.5 rounded-lg bg-rose-950/40 border border-rose-500/40 text-rose-200">
+                      {firmsStatus.keyStatus.error}
+                    </div>
+                  )}
+                  <div className="grid grid-cols-2 gap-2.5 font-mono tabular-nums">
+                    <div className="p-2.5 rounded-lg bg-slate-900/60 border border-slate-800">
+                      <span className="font-sans text-slate-400 block">Transaction allowance</span>
+                      <span className="text-slate-100 mt-0.5 block">
+                        {firmsStatus && firmsStatus.keyStatus.transactionLimit !== null
+                          ? `${firmsStatus.keyStatus.currentTransactions ?? 0} / ${firmsStatus.keyStatus.transactionLimit.toLocaleString()} per ${firmsStatus.keyStatus.transactionInterval ?? '10 min'}`
+                          : 'n/a'}
+                      </span>
+                    </div>
+                    <div className="p-2.5 rounded-lg bg-slate-900/60 border border-slate-800">
+                      <span className="font-sans text-slate-400 block">Stored observations</span>
+                      <span className="text-slate-100 mt-0.5 block">
+                        {firmsStatus
+                          ? firmsStatus.storedCount.toLocaleString()
+                          : (overview?.fireHotspots?.length ?? 0).toLocaleString()}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <div className="sm:col-span-2 space-y-1">
+                      <label htmlFor="firms-area-select" className="text-slate-300 block">
+                        Study area
+                      </label>
+                      <select
+                        id="firms-area-select"
+                        value={firmsAreaId}
+                        onChange={(e) => setFirmsAreaId(e.target.value)}
+                        className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-slate-100 cursor-pointer"
+                      >
+                        {(firmsStatus?.studyAreas.length
+                          ? firmsStatus.studyAreas
+                          : [
+                              { id: 'botswana', name: 'Botswana (BWA ADM0 bounding box)' },
+                              { id: 'bwa-adm2-gaborone', name: 'Gaborone' },
+                              { id: 'hydrosheds-notwane-catchment', name: 'Notwane catchment' },
+                              { id: 'dea-wb-ked7m5wwuf', name: 'Gaborone Dam' },
+                            ]
+                        ).map((area) => (
+                          <option key={area.id} value={area.id}>
+                            {area.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="space-y-1">
+                      <label htmlFor="firms-days-select" className="text-slate-300 block">
+                        Day range
+                      </label>
+                      <select
+                        id="firms-days-select"
+                        value={firmsDayRange}
+                        onChange={(e) => setFirmsDayRange(Number(e.target.value))}
+                        className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-slate-100 cursor-pointer"
+                      >
+                        {[1, 2, 3, 4, 5].map((d) => (
+                          <option key={d} value={d}>
+                            {d} {d === 1 ? 'day' : 'days'}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-slate-400">
+                      Max 5 days per NASA FIRMS area query; duplicates are skipped.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void handleRunFirmsIngest()}
+                      disabled={firmsIngesting}
+                      className="px-3 py-1.5 rounded-lg bg-orange-950/70 border border-orange-500/40 hover:bg-orange-900/70 disabled:opacity-50 text-xs font-medium text-orange-100 flex items-center gap-1.5 cursor-pointer shrink-0"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${firmsIngesting ? 'animate-spin' : ''}`} />
+                      <span>{firmsIngesting ? 'Ingesting...' : 'Run FIRMS ingest'}</span>
+                    </button>
+                  </div>
+
+                  {firmsIngestError && (
+                    <div className="p-2.5 rounded-lg bg-rose-950/40 border border-rose-500/40 text-rose-200 break-words">
+                      {firmsIngestError}
+                    </div>
+                  )}
+
+                  {firmsIngestResult && (
+                    <div className="p-2.5 rounded-lg bg-slate-900/70 border border-slate-800 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2 font-mono tabular-nums text-slate-200">
+                        <span>
+                          Retrieved {firmsIngestResult.retrieved} · Accepted{' '}
+                          {firmsIngestResult.accepted} · Rejected {firmsIngestResult.rejected}
+                        </span>
+                        <span className="text-emerald-300">
+                          +{firmsIngestResult.inserted} new · {firmsIngestResult.updated} updated ·{' '}
+                          {firmsIngestResult.totalStored} stored
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {firmsIngestResult.perProduct.map((p) => (
+                          <span
+                            key={p.product}
+                            className={`px-2 py-0.5 rounded border font-mono text-xs tabular-nums ${
+                              p.ok
+                                ? 'bg-slate-950 border-slate-700 text-slate-200'
+                                : 'bg-rose-950/50 border-rose-500/40 text-rose-200'
+                            }`}
+                            title={p.error || `${p.latencyMs} ms`}
+                          >
+                            {p.product}: {p.ok ? `${p.accepted}` : 'err'}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {firmsStatus && (
+                    <div className="text-slate-400 font-mono tabular-nums">
+                      Checked: {firmsStatus.checkedAt.slice(0, 19).replace('T', ' ')} UTC
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <div className="bg-[#040e1a] border border-slate-800 rounded-xl overflow-hidden">
+              <div className="px-4 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Globe2 className="w-4 h-4 text-[#1B7F79] shrink-0" />
+                  <div>
+                    <h2 className="text-sm font-display font-semibold text-white">
+                      Google Earth Engine &amp; Dynamic World PoC (Stage 1)
+                    </h2>
+                    <p className="text-xs text-slate-300">
+                      On-demand 10 m land-cover probability summary over verified AOIs. AlphaEarth Foundations and WeatherNext 3 are registered for catalog access checks only.
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              <div className="p-4 space-y-4 text-xs">
+                {googleConnectors.length > 0 && (
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
+                    {googleConnectors.map((gc) => {
+                      const isFoundationStub =
+                        gc.id === 'google-alphaearth' || gc.id === 'google-weathernext3';
+                      return (
+                        <div
+                          key={gc.id}
+                          className="p-3 rounded-lg bg-slate-900/70 border border-slate-800 space-y-1.5"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-medium text-white truncate">{gc.name}</span>
+                            <span
+                              className={`px-2 py-0.5 rounded border text-xs capitalize shrink-0 ${getStatusBadgeStyle(
+                                gc.status
+                              )}`}
+                            >
+                              {gc.status}
+                            </span>
+                          </div>
+                          <p className="text-xs text-slate-300 leading-snug">{gc.detail}</p>
+                          {isFoundationStub && (
+                            <div className="text-xs text-amber-300">
+                              Catalog check only (processing out of scope)
+                            </div>
+                          )}
+                          {gc.lastError && !isFoundationStub && (
+                            <div className="text-xs text-rose-300 break-words">{gc.lastError}</div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <div className="p-3.5 rounded-lg bg-slate-950/80 border border-slate-800 space-y-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end">
+                    <div className="lg:col-span-2 space-y-1">
+                      <label htmlFor="dw-aoi-select" className="block text-xs font-medium text-slate-200">
+                        Verified AOI boundary
+                      </label>
+                      <select
+                        id="dw-aoi-select"
+                        value={dwAoiId}
+                        onChange={(e) => setDwAoiId(e.target.value)}
+                        className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-100 cursor-pointer"
+                      >
+                        {verifiedAois.map((aoi) => (
+                          <option key={aoi.id} value={aoi.id}>
+                            {aoi.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="space-y-1">
+                      <label htmlFor="dw-start-date" className="block text-xs font-medium text-slate-200">
+                        Start date
+                      </label>
+                      <input
+                        id="dw-start-date"
+                        type="date"
+                        value={dwStartDate}
+                        onChange={(e) => setDwStartDate(e.target.value)}
+                        className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 font-mono text-xs text-slate-100"
+                      />
+                    </div>
+
+                    <div className="space-y-1">
+                      <label htmlFor="dw-end-date" className="block text-xs font-medium text-slate-200">
+                        End date
+                      </label>
+                      <input
+                        id="dw-end-date"
+                        type="date"
+                        value={dwEndDate}
+                        onChange={(e) => setDwEndDate(e.target.value)}
+                        className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 font-mono text-xs text-slate-100"
+                      />
+                    </div>
+
+                    <div className="space-y-1">
+                      <label htmlFor="dw-confidence" className="block text-xs font-medium text-slate-200">
+                        Confidence threshold ({dwConfidence.toFixed(2)})
+                      </label>
+                      <input
+                        id="dw-confidence"
+                        type="number"
+                        min={0.05}
+                        max={0.99}
+                        step={0.05}
+                        value={dwConfidence}
+                        onChange={(e) => setDwConfidence(Number(e.target.value))}
+                        className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 font-mono text-xs text-slate-100"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                    <span className="text-xs text-slate-300">
+                      Protected on-demand query (operator/admin role required · max 366 days · dataset{' '}
+                      <span className="font-mono text-teal-300">GOOGLE/DYNAMICWORLD/V1</span>)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void handleRunDynamicWorld()}
+                      disabled={dwLoading}
+                      className="px-3.5 py-1.5 rounded-lg bg-[#1B7F79] hover:bg-[#1B7F79]/85 disabled:opacity-50 text-xs font-semibold text-white flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Play className="w-3.5 h-3.5" />
+                      <span>{dwLoading ? 'Analysing in Earth Engine...' : 'Run Dynamic World analysis'}</span>
+                    </button>
+                  </div>
+                </div>
+
+                {dwError && (
+                  <div className="p-3 rounded-lg bg-rose-950/50 border border-rose-500/40 text-rose-200 flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-300" />
+                    <span>{dwError}</span>
+                  </div>
+                )}
+
+                {dwResult && (
+                  <div className="p-4 rounded-lg bg-slate-900/70 border border-slate-800 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2.5">
+                      <div>
+                        <div className="font-semibold text-white">{dwResult.aoiName}</div>
+                        <div className="text-xs text-slate-300">{dwResult.message}</div>
+                      </div>
+                      <span
+                        className={`px-2.5 py-0.5 rounded border text-xs capitalize ${
+                          dwResult.status === 'ok'
+                            ? 'bg-emerald-950/60 border-emerald-500/40 text-emerald-300'
+                            : 'bg-amber-950/60 border-amber-500/40 text-amber-200'
+                        }`}
+                      >
+                        {dwResult.status}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                      <div className="p-2.5 rounded bg-slate-950 border border-slate-800">
+                        <div className="text-xs text-slate-400">Available scenes</div>
+                        <div className="font-mono text-sm font-semibold text-white tabular-nums">
+                          {dwResult.availableImageCount}
+                        </div>
+                        <div className="text-xs text-slate-300">
+                          Latest: {dwResult.latestObservationDate ?? 'None'}
+                        </div>
+                      </div>
+                      <div className="p-2.5 rounded bg-slate-950 border border-slate-800">
+                        <div className="text-xs text-slate-400">Confident classified area</div>
+                        <div className="font-mono text-sm font-semibold text-teal-300 tabular-nums">
+                          {dwResult.confidentClassifiedAreaKm2.toFixed(2)} km²
+                        </div>
+                        <div className="text-xs text-slate-300">
+                          Total AOI: {dwResult.totalAoiAreaKm2.toFixed(2)} km²
+                        </div>
+                      </div>
+                      <div className="p-2.5 rounded bg-slate-950 border border-slate-800">
+                        <div className="text-xs text-slate-400">Low-confidence / masked</div>
+                        <div className="font-mono text-sm font-semibold text-amber-300 tabular-nums">
+                          {dwResult.lowConfidenceOrMaskedAreaKm2.toFixed(2)} km²
+                        </div>
+                        <div className="text-xs text-slate-300">
+                          {dwResult.lowConfidenceOrMaskedPct.toFixed(1)}% of AOI
+                        </div>
+                      </div>
+                      <div className="p-2.5 rounded bg-slate-950 border border-slate-800">
+                        <div className="text-xs text-slate-400">Pixel confidence</div>
+                        <div className="font-mono text-sm font-semibold text-white tabular-nums">
+                          {dwResult.confidenceStats.mean !== null
+                            ? `${(dwResult.confidenceStats.mean * 100).toFixed(1)}% mean`
+                            : 'Unavailable'}
+                        </div>
+                        <div className="text-xs text-slate-300 font-mono tabular-nums">
+                          {dwResult.confidenceStats.min !== null &&
+                          dwResult.confidenceStats.max !== null
+                            ? `Min ${dwResult.confidenceStats.min.toFixed(2)} · Max ${dwResult.confidenceStats.max.toFixed(2)}`
+                            : `Threshold >= ${dwResult.confidenceThreshold}`}
+                        </div>
+                      </div>
+                    </div>
+
+                    {dwResult.status === 'ok' && (
+                      <div className="overflow-x-auto border border-slate-800 rounded-lg">
+                        <table className="w-full text-left border-collapse text-xs">
+                          <thead className="bg-slate-950 border-b border-slate-800 text-slate-300">
+                            <tr>
+                              <th className="py-2 px-3 font-medium">Land cover class</th>
+                              <th className="py-2 px-3 font-medium text-right">Area (km²)</th>
+                              <th className="py-2 px-3 font-medium text-right">Area (ha)</th>
+                              <th className="py-2 px-3 font-medium text-right">% Confident</th>
+                              <th className="py-2 px-3 font-medium text-right">% Total AOI</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-800/70">
+                            {dwResult.classes.map((cls) => (
+                              <tr key={cls.code} className="hover:bg-slate-950/60">
+                                <td className="py-2 px-3 flex items-center gap-2 text-slate-100">
+                                  <span
+                                    className="w-3 h-3 rounded-sm border border-white/20 shrink-0"
+                                    style={{ backgroundColor: cls.color }}
+                                  />
+                                  <span>{cls.label}</span>
+                                </td>
+                                <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-200">
+                                  {cls.areaKm2.toFixed(4)}
+                                </td>
+                                <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-300">
+                                  {cls.areaHa.toFixed(2)}
+                                </td>
+                                <td className="py-2 px-3 text-right font-mono tabular-nums text-teal-300">
+                                  {cls.percentageOfConfident.toFixed(2)}%
+                                </td>
+                                <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-300">
+                                  {cls.percentageOfTotalAoi.toFixed(2)}%
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+
+                    <div className="p-3 rounded bg-slate-950/90 border border-slate-800 space-y-1 text-xs text-slate-300">
+                      <div>
+                        <strong className="text-slate-100">Provenance:</strong>{' '}
+                        {dwResult.provenance.attribution} · {dwResult.provenance.spatialResolutionM} m ·{' '}
+                        {dwResult.provenance.licence} · Queried{' '}
+                        {dwResult.provenance.queriedAt.slice(0, 19).replace('T', ' ')} UTC
+                      </div>
+                      <ul className="list-disc pl-4 space-y-0.5 text-slate-300">
+                        {dwResult.provenance.caveats.map((cav) => (
+                          <li key={cav}>{cav}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
 

@@ -1,4 +1,4 @@
-import { GoogleGenAI, Type, type FunctionDeclaration } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel, Type, type FunctionDeclaration } from '@google/genai';
 import { listPolygonRiskDates, listPolygonRisks } from './db.ts';
 import { getGeoCatalog } from './geoCatalog.ts';
 import type { OverviewPayload, PolygonLayerId, PolygonRiskRecord } from '../src/types/gcdtp.ts';
@@ -285,6 +285,48 @@ export function buildRulesFallbackBriefing(
   ].join('\n\n');
 }
 
+const transientModelCooldownUntil = new Map<string, number>();
+const MODEL_COOLDOWN_MS = 120_000;
+
+async function invokeGeminiBriefingModel(
+  ai: GoogleGenAI,
+  model: string,
+  prompt: string,
+  hasQuestion: boolean,
+  timeoutMs = 15000
+) {
+  const isLite = model.includes('flash-lite');
+  const controller = new AbortController();
+  const tid = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await Promise.race([
+      ai.models.generateContent({
+        model,
+        contents: prompt,
+        config: {
+          abortSignal: controller.signal,
+          ...(!isLite ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
+          ...(hasQuestion
+            ? {
+                tools: [{ functionDeclarations: ADVISOR_FUNCTION_DECLARATIONS }],
+              }
+            : {}),
+        },
+      }),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error(`Gemini briefing request timed out after ${Math.round(timeoutMs / 1000)}s`)), timeoutMs)
+      ),
+    ]);
+  } finally {
+    clearTimeout(tid);
+  }
+}
+
+function isTransientGeminiError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return /(503|429|UNAVAILABLE|RESOURCE_EXHAUSTED|high demand|timed out|abort|fetch failed|ECONNRESET)/i.test(msg);
+}
+
 export async function generateGroundedBriefing(
   overview: OverviewPayload,
   input: BriefingRequestInput
@@ -293,6 +335,7 @@ export async function generateGroundedBriefing(
   const generatedAt = new Date().toISOString();
   const apiKey = process.env.GEMINI_API_KEY;
   const preferredModel = process.env.GEMINI_MODEL || 'gemini-4-hydrogen';
+  const fallbackModel = preferredModel === 'gemini-3.5-flash-lite' ? 'gemini-4-hydrogen' : 'gemini-3.5-flash-lite';
   const heuristicActions = inferToolActionsFromQuestion(input.question);
   const focusLabel = formatBriefingFocus(input);
 
@@ -317,7 +360,7 @@ export async function generateGroundedBriefing(
       `Target focus: ${focusLabel}`,
       `Active map layers: ${(input.activeLayers || []).join(', ') || 'None'}`,
       input.question
-        ? `Operator question: ${input.question} (You may call flyTo, toggleLayers, setDemoMode, or runSimulation tools ONLY when the operator explicitly asks to navigate, change map layers/demos, or run a simulation.)`
+        ? `Operator question: ${input.question} (You may call flyTo, toggleLayers, setDemoMode, or runSimulation tools ONLY when the operator explicitly asks to navigate, change map layers/demos, or run a simulation, and still include the SITUATION/DECISION/ACTIONS text response.)`
         : '',
       'Grounded verified facts (cite ONLY numbers from these facts, never invent metrics):',
       ...facts.map((f) => `- ${f}`),
@@ -326,20 +369,34 @@ export async function generateGroundedBriefing(
       .filter(Boolean)
       .join('\n');
 
-    const response = await Promise.race([
-      ai.models.generateContent({
-        model: preferredModel,
-        contents: prompt,
-        config: input.question
-          ? {
-              tools: [{ functionDeclarations: ADVISOR_FUNCTION_DECLARATIONS }],
-            }
-          : undefined,
-      }),
-      new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error('Gemini briefing request timed out after 12s')), 12000)
-      ),
-    ]);
+    const nowMs = Date.now();
+    const preferredCoolingDown = (transientModelCooldownUntil.get(preferredModel) ?? 0) > nowMs;
+    const candidateModels = preferredCoolingDown ? [fallbackModel, preferredModel] : [preferredModel, fallbackModel];
+
+    let usedModel = candidateModels[0];
+    let response;
+    let lastErr: unknown;
+
+    for (const candidate of candidateModels) {
+      usedModel = candidate;
+      const timeoutMs = candidate === fallbackModel ? 16000 : 10000;
+      try {
+        response = await invokeGeminiBriefingModel(ai, candidate, prompt, Boolean(input.question), timeoutMs);
+        transientModelCooldownUntil.delete(candidate);
+        lastErr = null;
+        break;
+      } catch (err) {
+        lastErr = err;
+        if (!isTransientGeminiError(err)) {
+          throw err;
+        }
+        transientModelCooldownUntil.set(candidate, Date.now() + MODEL_COOLDOWN_MS);
+      }
+    }
+
+    if (!response) {
+      throw lastErr instanceof Error ? lastErr : new Error('Gemini briefing unavailable');
+    }
 
     const toolActions: BriefingToolAction[] = [];
     if (Array.isArray(response.functionCalls)) {
@@ -364,7 +421,7 @@ export async function generateGroundedBriefing(
       return {
         report: text || buildRulesFallbackBriefing(facts, input, mergedActions),
         source: 'gemini',
-        model: preferredModel,
+        model: usedModel,
         facts,
         toolActions: mergedActions.length > 0 ? mergedActions : undefined,
         generatedAt,

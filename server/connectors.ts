@@ -1,12 +1,26 @@
 import { AOI_REGISTRY } from '../src/data/aoiRegistry.ts';
 import type {
   AssetLinkRecord,
+  CesiumServiceCheck,
+  CesiumServiceStatus,
   EoSceneRecord,
   FireHotspotRecord,
   GeoJsonPolygonGeometry,
   TwinAsset,
 } from '../src/types/gcdtp.ts';
 import { getDbAdapter } from './db.ts';
+import {
+  checkDatasetAccessibility,
+  checkEarthEngineHealth,
+  type EarthEngineDeps,
+} from './googleEarthEngine.ts';
+import {
+  FIRMS_DEFAULT_DAY_RANGE,
+  FIRMS_DEFAULT_PRODUCTS,
+  ingestFirmsHotspots,
+  resolveFirmsStudyArea,
+  sanitizeFirmsError,
+} from './nasaFirms.ts';
 
 const PC_STAC_SEARCH_URL = 'https://planetarycomputer.microsoft.com/api/stac/v1/search';
 const DEA_STAC_SEARCH_URL = 'https://explorer.digitalearth.africa/stac/search';
@@ -494,115 +508,107 @@ async function activateDeaWofsConnector(): Promise<ConnectorActivationOutcome> {
   };
 }
 
-function insideBotswana(lon: number, lat: number): boolean {
-  const [west, south, east, north] = BOTSWANA_BBOX;
-  return lon >= west && lon <= east && lat >= south && lat <= north;
-}
-
-function parseFirmsCsv(csvText: string, fetchedAt: string): FireHotspotRecord[] {
-  const lines = csvText
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter(Boolean);
-  if (lines.length < 2) return [];
-  const headers = lines[0].split(',').map((h) => h.trim().toLowerCase());
-  const latIdx = headers.indexOf('latitude');
-  const lonIdx = headers.indexOf('longitude');
-  const dateIdx = headers.indexOf('acq_date');
-  const timeIdx = headers.indexOf('acq_time');
-  const confIdx = headers.indexOf('confidence');
-  const frpIdx = headers.indexOf('frp');
-  if (latIdx < 0 || lonIdx < 0) return [];
-
-  const hotspots: FireHotspotRecord[] = [];
-  for (let i = 1; i < lines.length; i++) {
-    const cols = lines[i].split(',');
-    const lat = Number(cols[latIdx]);
-    const lon = Number(cols[lonIdx]);
-    if (!Number.isFinite(lat) || !Number.isFinite(lon) || !insideBotswana(lon, lat)) continue;
-    const acqDate =
-      dateIdx >= 0 ? cols[dateIdx]?.trim() || fetchedAt.slice(0, 10) : fetchedAt.slice(0, 10);
-    const acqTimeRaw = timeIdx >= 0 ? cols[timeIdx]?.trim().padStart(4, '0') || '0000' : '0000';
-    const detectedAt = `${acqDate}T${acqTimeRaw.slice(0, 2)}:${acqTimeRaw.slice(2, 4)}:00Z`;
-    const frpVal = frpIdx >= 0 ? Number(cols[frpIdx]) : NaN;
-    const confidence = confIdx >= 0 ? cols[confIdx]?.trim() || null : null;
-    hotspots.push({
-      id: `viirs-${lat.toFixed(4)}-${lon.toFixed(4)}-${acqDate}-${i}`,
-      provider: 'nasa-firms-viirs',
-      title: `VIIRS Thermal Hotspot (${lat.toFixed(2)}, ${lon.toFixed(2)})`,
-      lat,
-      lon,
-      detectedAt,
-      confidence,
-      frp: Number.isFinite(frpVal) ? Number(frpVal.toFixed(2)) : null,
-      fetchedAt,
-    });
-  }
-  return hotspots;
-}
-
-async function activateActiveFireConnector(): Promise<ConnectorActivationOutcome> {
+export async function activateActiveFireConnector(): Promise<ConnectorActivationOutcome> {
   const db = getDbAdapter();
   const startMs = Date.now();
   const nowIso = new Date().toISOString();
   const firmsKey = process.env.FIRMS_MAP_KEY?.trim();
 
-  try {
-    let hotspots: FireHotspotRecord[] = [];
+  if (firmsKey) {
+    try {
+      const summary = await ingestFirmsHotspots({
+        areaId: 'botswana',
+        products: [...FIRMS_DEFAULT_PRODUCTS],
+        dayRange: FIRMS_DEFAULT_DAY_RANGE,
+      });
+      const latencyMs = Date.now() - startMs;
+      return {
+        key: 'nasa-firms',
+        ok: summary.ok,
+        status: summary.status,
+        recordCount: summary.totalStored,
+        latencyMs,
+        error: summary.errors.length > 0 ? summary.errors.join('; ') : null,
+      };
+    } catch (err) {
+      const latencyMs = Date.now() - startMs;
+      const msg = sanitizeFirmsError(err, firmsKey);
+      await db.updateDataSourceState('nasa-firms', {
+        status: 'error',
+        lastError: msg,
+        latencyMs,
+      });
+      return {
+        key: 'nasa-firms',
+        ok: false,
+        status: 'error',
+        recordCount: 0,
+        latencyMs,
+        error: msg,
+      };
+    }
+  }
 
-    if (firmsKey) {
-      const url = `https://firms.modaps.eosdis.nasa.gov/api/area/csv/${encodeURIComponent(
-        firmsKey
-      )}/VIIRS_SNPP_NRT/19.5,-27.5,29.8,-17.5/2`;
-      const res = await fetchWithRetry(url, undefined, 12000, 1);
-      if (!res.ok) {
-        throw new Error(`NASA FIRMS VIIRS returned HTTP ${res.status}`);
+  // Fallback when FIRMS_MAP_KEY is not configured: NASA EONET open wildfires (no key required)
+  try {
+    const res = await fetchWithRetry(EONET_WILDFIRES_URL, undefined, 12000, 1);
+    if (!res.ok) {
+      throw new Error(`NASA EONET Wildfires returned HTTP ${res.status}`);
+    }
+    const payload = (await res.json()) as EonetPayload;
+    const events = Array.isArray(payload.events) ? payload.events : [];
+    const bwaArea = resolveFirmsStudyArea('botswana');
+    const [west, south, east, north] = bwaArea?.bbox ?? BOTSWANA_BBOX;
+    const hotspots: FireHotspotRecord[] = [];
+    for (const ev of events) {
+      const geoms = Array.isArray(ev.geometry) ? ev.geometry : [];
+      const latestGeom = geoms[geoms.length - 1];
+      const coords = latestGeom?.coordinates;
+      if (!Array.isArray(coords) || coords.length < 2) continue;
+      const lon = Number(coords[0]);
+      const lat = Number(coords[1]);
+      if (
+        !Number.isFinite(lat) ||
+        !Number.isFinite(lon) ||
+        lon < west ||
+        lon > east ||
+        lat < south ||
+        lat > north
+      ) {
+        continue;
       }
-      const csv = await res.text();
-      hotspots = parseFirmsCsv(csv, nowIso);
-    } else {
-      const res = await fetchWithRetry(EONET_WILDFIRES_URL, undefined, 12000, 1);
-      if (!res.ok) {
-        throw new Error(`NASA EONET Wildfires returned HTTP ${res.status}`);
-      }
-      const payload = (await res.json()) as EonetPayload;
-      const events = Array.isArray(payload.events) ? payload.events : [];
-      for (const ev of events) {
-        const geoms = Array.isArray(ev.geometry) ? ev.geometry : [];
-        const latestGeom = geoms[geoms.length - 1];
-        const coords = latestGeom?.coordinates;
-        if (!Array.isArray(coords) || coords.length < 2) continue;
-        const lon = Number(coords[0]);
-        const lat = Number(coords[1]);
-        if (!Number.isFinite(lat) || !Number.isFinite(lon) || !insideBotswana(lon, lat)) continue;
-        hotspots.push({
-          id: `eonet-${ev.id || `${lat.toFixed(3)}-${lon.toFixed(3)}`}`,
-          provider: 'nasa-eonet',
-          title: ev.title || 'EONET Open Wildfire Event',
-          lat,
-          lon,
-          detectedAt: latestGeom?.date || nowIso,
-          confidence: 'eonet-open-event',
-          frp: null,
-          fetchedAt: nowIso,
-        });
-      }
+      hotspots.push({
+        id: `eonet-${ev.id || `${lat.toFixed(4)}-${lon.toFixed(4)}`}`,
+        provider: 'nasa-eonet',
+        title: ev.title || 'EONET Open Wildfire Event',
+        lat,
+        lon,
+        detectedAt: latestGeom?.date || nowIso,
+        confidence: 'eonet-open-event',
+        frp: null,
+        fetchedAt: nowIso,
+        source: 'nasa-eonet',
+        satellite: null,
+        instrument: null,
+        attribution: 'NASA EONET Wildfires API',
+        areaTag: 'botswana',
+      });
     }
 
-    await db.replaceFireHotspots(hotspots);
+    const upsertRes = await db.upsertFireHotspots(hotspots);
     const latencyMs = Date.now() - startMs;
     await db.updateDataSourceState('nasa-firms', {
       status: 'live',
       lastSyncAt: nowIso,
-      lastError: null,
-      recordCount: hotspots.length,
+      lastError: 'FIRMS_MAP_KEY not set; synced NASA EONET fallback.',
+      recordCount: upsertRes.total,
       latencyMs,
     });
     return {
       key: 'nasa-firms',
       ok: true,
       status: 'live',
-      recordCount: hotspots.length,
+      recordCount: upsertRes.total,
       latencyMs,
       error: null,
     };
@@ -672,17 +678,292 @@ export async function activateEnsembleProbeConnector(): Promise<ConnectorActivat
   }
 }
 
-async function syncConfiguredStaticSources(): Promise<void> {
-  const db = getDbAdapter();
-  const nowIso = new Date().toISOString();
-  const hasIon = Boolean(process.env.VITE_CESIUM_ION_TOKEN?.trim());
-  const hasGoogleFlood = Boolean(process.env.GOOGLE_FLOOD_API_KEY?.trim());
+const CESIUM_ION_API_ORIGIN = 'https://api.cesium.com';
+const CESIUM_STATUS_CACHE_TTL_MS = 60 * 1000;
+let cachedCesiumStatus: { expiresAt: number; value: CesiumServiceStatus } | null = null;
 
-  await db.updateDataSourceState('cesium-terrain', {
-    status: hasIon ? 'live' : 'unavailable',
-    lastSyncAt: hasIon ? nowIso : null,
-    lastError: hasIon ? null : 'VITE_CESIUM_ION_TOKEN not set; rendering on WGS84 Ellipsoid.',
-  });
+function sanitizeCesiumError(err: unknown, token?: string): string {
+  let msg = err instanceof Error ? err.message : String(err ?? 'Cesium ion request failed');
+  if (token && token.length >= 8) {
+    msg = msg.split(token).join('[REDACTED]');
+    msg = msg.split(encodeURIComponent(token)).join('[REDACTED]');
+  }
+  msg = msg.replace(/Bearer\s+\S+/gi, 'Bearer [REDACTED]');
+  msg = msg.replace(/access_token=[^&\s]+/gi, 'access_token=[REDACTED]');
+  return msg.slice(0, 300);
+}
+
+function stripAttributionHtml(raw: unknown): string {
+  const html =
+    typeof raw === 'string'
+      ? raw
+      : raw && typeof raw === 'object' && 'html' in raw
+      ? String((raw as { html?: unknown }).html ?? '')
+      : '';
+  return html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+async function probeCesiumAssetEndpoint(
+  token: string,
+  assetId: number,
+  name: string,
+  fetchImpl: typeof fetch
+): Promise<CesiumServiceCheck> {
+  const t0 = Date.now();
+  try {
+    const controller = new AbortController();
+    const tid = setTimeout(() => controller.abort(), 10000);
+    let res: Response;
+    try {
+      res = await fetchImpl(`${CESIUM_ION_API_ORIGIN}/v1/assets/${assetId}/endpoint`, {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
+        signal: controller.signal,
+      });
+    } finally {
+      clearTimeout(tid);
+    }
+    const latencyMs = Date.now() - t0;
+    if (res.status === 401 || res.status === 403) {
+      return {
+        status: 'auth-failed',
+        assetId,
+        name,
+        httpStatus: res.status,
+        latencyMs,
+        error: `Asset ${assetId} rejected token (HTTP ${res.status}).`,
+      };
+    }
+    if (!res.ok) {
+      return {
+        status: 'unavailable',
+        assetId,
+        name,
+        httpStatus: res.status,
+        latencyMs,
+        error: `Asset ${assetId} endpoint returned HTTP ${res.status}.`,
+      };
+    }
+    const payload = (await res.json()) as {
+      type?: string;
+      externalType?: string;
+      attributions?: unknown[];
+    };
+    const attributions = Array.isArray(payload.attributions)
+      ? payload.attributions.map(stripAttributionHtml).filter(Boolean)
+      : [];
+    return {
+      status: 'connected',
+      assetId,
+      name,
+      type: payload.type || payload.externalType || undefined,
+      httpStatus: res.status,
+      latencyMs,
+      attributions,
+      error: null,
+    };
+  } catch (err) {
+    return {
+      status: 'unavailable',
+      assetId,
+      name,
+      httpStatus: null,
+      latencyMs: Date.now() - t0,
+      error: sanitizeCesiumError(err, token),
+    };
+  }
+}
+
+export async function verifyCesiumIonServices(options?: {
+  forceRefresh?: boolean;
+  token?: string;
+  fetchImpl?: typeof fetch;
+  persist?: boolean;
+}): Promise<CesiumServiceStatus> {
+  const checkedAt = new Date().toISOString();
+  const token = (options?.token ?? process.env.VITE_CESIUM_ION_TOKEN ?? '').trim();
+  const persist = options?.persist !== false;
+  const fetchImpl = options?.fetchImpl ?? fetch;
+
+  if (!token) {
+    const unconf: CesiumServiceCheck = {
+      status: 'unconfigured',
+      name: 'Cesium ion token',
+      httpStatus: null,
+      latencyMs: 0,
+      error: 'VITE_CESIUM_ION_TOKEN is not configured.',
+    };
+    const value: CesiumServiceStatus = {
+      hasToken: false,
+      status: 'unavailable',
+      checkedAt,
+      accountAssetCount: null,
+      auth: unconf,
+      terrain: { ...unconf, assetId: 1, name: 'Cesium World Terrain' },
+      imagery: { ...unconf, assetId: 2, name: 'Bing Maps Aerial' },
+      buildings3d: { ...unconf, assetId: 96188, name: 'Cesium OSM Buildings' },
+      commercialNotice: null,
+    };
+    if (persist) {
+      const db = getDbAdapter();
+      await db.updateDataSourceState('cesium-terrain', {
+        status: 'unavailable',
+        lastError: 'VITE_CESIUM_ION_TOKEN not set; rendering on WGS84 Ellipsoid.',
+        recordCount: 0,
+      });
+    }
+    return value;
+  }
+
+  const canUseCache = !options?.token && !options?.fetchImpl && !options?.forceRefresh;
+  if (canUseCache && cachedCesiumStatus && Date.now() < cachedCesiumStatus.expiresAt) {
+    return cachedCesiumStatus.value;
+  }
+
+  const t0 = Date.now();
+  let authCheck: CesiumServiceCheck;
+  let accountAssetCount: number | null = null;
+  try {
+    const controller = new AbortController();
+    const tid = setTimeout(() => controller.abort(), 10000);
+    let res: Response;
+    try {
+      res = await fetchImpl(`${CESIUM_ION_API_ORIGIN}/v1/assets?limit=25`, {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
+        signal: controller.signal,
+      });
+    } finally {
+      clearTimeout(tid);
+    }
+    const latencyMs = Date.now() - t0;
+    if (res.status === 401 || res.status === 403) {
+      authCheck = {
+        status: 'auth-failed',
+        name: 'Cesium ion authentication',
+        httpStatus: res.status,
+        latencyMs,
+        error: `Cesium ion authentication failed (HTTP ${res.status}).`,
+      };
+    } else if (!res.ok) {
+      authCheck = {
+        status: 'unavailable',
+        name: 'Cesium ion authentication',
+        httpStatus: res.status,
+        latencyMs,
+        error: `Cesium ion assets API returned HTTP ${res.status}.`,
+      };
+    } else {
+      const payload = (await res.json()) as { items?: unknown[] };
+      accountAssetCount = Array.isArray(payload.items) ? payload.items.length : 0;
+      authCheck = {
+        status: 'connected',
+        name: 'Cesium ion authentication',
+        httpStatus: res.status,
+        latencyMs,
+        error: null,
+      };
+    }
+  } catch (err) {
+    authCheck = {
+      status: 'unavailable',
+      name: 'Cesium ion authentication',
+      httpStatus: null,
+      latencyMs: Date.now() - t0,
+      error: sanitizeCesiumError(err, token),
+    };
+  }
+
+  let terrain: CesiumServiceCheck;
+  let imagery: CesiumServiceCheck;
+  let buildings3d: CesiumServiceCheck;
+
+  if (authCheck.status === 'auth-failed') {
+    terrain = {
+      status: 'auth-failed',
+      assetId: 1,
+      name: 'Cesium World Terrain',
+      httpStatus: authCheck.httpStatus,
+      latencyMs: 0,
+      error: authCheck.error,
+    };
+    imagery = {
+      status: 'auth-failed',
+      assetId: 2,
+      name: 'Bing Maps Aerial',
+      httpStatus: authCheck.httpStatus,
+      latencyMs: 0,
+      error: authCheck.error,
+    };
+    buildings3d = {
+      status: 'auth-failed',
+      assetId: 96188,
+      name: 'Cesium OSM Buildings',
+      httpStatus: authCheck.httpStatus,
+      latencyMs: 0,
+      error: authCheck.error,
+    };
+  } else {
+    [terrain, imagery, buildings3d] = await Promise.all([
+      probeCesiumAssetEndpoint(token, 1, 'Cesium World Terrain', fetchImpl),
+      probeCesiumAssetEndpoint(token, 2, 'Bing Maps Aerial', fetchImpl),
+      probeCesiumAssetEndpoint(token, 96188, 'Cesium OSM Buildings', fetchImpl),
+    ]);
+  }
+
+  const allAttributions = [
+    ...(terrain.attributions ?? []),
+    ...(imagery.attributions ?? []),
+    ...(buildings3d.attributions ?? []),
+  ];
+  const commercialNotice = allAttributions.some((a) => /upgrade for commercial use/i.test(a))
+    ? 'Cesium ion Community (non-commercial) account — upgrade required before commercial deployment.'
+    : null;
+
+  const overallStatus: CesiumServiceStatus['status'] =
+    authCheck.status === 'auth-failed' || terrain.status === 'auth-failed'
+      ? 'auth-failed'
+      : terrain.status === 'connected' || imagery.status === 'connected'
+      ? 'connected'
+      : 'unavailable';
+
+  const value: CesiumServiceStatus = {
+    hasToken: true,
+    status: overallStatus,
+    checkedAt,
+    accountAssetCount,
+    auth: authCheck,
+    terrain,
+    imagery,
+    buildings3d,
+    commercialNotice,
+  };
+
+  if (!options?.token && !options?.fetchImpl) {
+    cachedCesiumStatus = { expiresAt: Date.now() + CESIUM_STATUS_CACHE_TTL_MS, value };
+  }
+
+  if (persist) {
+    const db = getDbAdapter();
+    const issues = [authCheck, terrain, imagery]
+      .filter((c) => c.status !== 'connected' && c.error)
+      .map((c) => c.error as string);
+    await db.updateDataSourceState('cesium-terrain', {
+      status: overallStatus === 'connected' ? 'live' : 'error',
+      lastSyncAt: overallStatus === 'connected' ? checkedAt : undefined,
+      lastError: issues.length > 0 ? issues.join('; ') : null,
+      recordCount: accountAssetCount ?? (terrain.status === 'connected' ? 1 : 0),
+      latencyMs: Math.max(authCheck.latencyMs, terrain.latencyMs, imagery.latencyMs),
+    });
+  }
+
+  return value;
+}
+
+async function syncConfiguredStaticSources(): Promise<ConnectorActivationOutcome> {
+  const db = getDbAdapter();
+  const hasGoogleFlood = Boolean(process.env.GOOGLE_FLOOD_API_KEY?.trim());
+  const cesium = await verifyCesiumIonServices({ forceRefresh: true });
 
   if (!hasGoogleFlood) {
     await db.updateDataSourceState('google-flood', {
@@ -690,6 +971,132 @@ async function syncConfiguredStaticSources(): Promise<void> {
       lastError: 'GOOGLE_FLOOD_API_KEY not configured on server.',
     });
   }
+
+  return {
+    key: 'cesium-terrain',
+    ok: cesium.status === 'connected',
+    status: cesium.status === 'connected' ? 'live' : cesium.hasToken ? 'error' : 'unavailable',
+    recordCount: cesium.accountAssetCount ?? 0,
+    latencyMs: Math.max(cesium.auth.latencyMs, cesium.terrain.latencyMs, cesium.imagery.latencyMs),
+    error:
+      cesium.status === 'connected'
+        ? null
+        : cesium.auth.error || cesium.terrain.error || 'Cesium ion unavailable.',
+  };
+}
+
+export async function activateGoogleEarthEngineConnectors(
+  deps?: EarthEngineDeps
+): Promise<ConnectorActivationOutcome[]> {
+  const db = getDbAdapter();
+  const nowIso = new Date().toISOString();
+  const geeProbe = await checkEarthEngineHealth(deps);
+
+  await db.updateDataSourceState('google-earth-engine', {
+    status: geeProbe.status,
+    lastSyncAt: geeProbe.authenticated ? nowIso : null,
+    lastError: geeProbe.error,
+    recordCount: geeProbe.authenticated ? 1 : 0,
+    latencyMs: geeProbe.latencyMs,
+  });
+
+  const outcomes: ConnectorActivationOutcome[] = [
+    {
+      key: 'google-earth-engine',
+      ok: geeProbe.ok,
+      status: geeProbe.status,
+      recordCount: geeProbe.authenticated ? 1 : 0,
+      latencyMs: geeProbe.latencyMs,
+      error: geeProbe.error,
+    },
+  ];
+
+  if (!geeProbe.authenticated) {
+    const reason = geeProbe.error || 'Google Earth Engine is not authenticated.';
+    const blockedStatus = geeProbe.configured ? 'error' : 'unavailable';
+    for (const key of ['google-dynamic-world', 'google-alphaearth', 'google-weathernext3'] as const) {
+      await db.updateDataSourceState(key, {
+        status: blockedStatus,
+        lastError: reason,
+        latencyMs: geeProbe.latencyMs,
+      });
+      outcomes.push({
+        key,
+        ok: false,
+        status: blockedStatus,
+        recordCount: 0,
+        latencyMs: geeProbe.latencyMs,
+        error: reason,
+      });
+    }
+    return outcomes;
+  }
+
+  const [dwProbe, aeProbe] = await Promise.all([
+    checkDatasetAccessibility('GOOGLE/DYNAMICWORLD/V1', {
+      checkType: 'imageCollection',
+      deps,
+    }),
+    checkDatasetAccessibility('GOOGLE/SATELLITE_EMBEDDING/V1/ANNUAL', {
+      checkType: 'imageCollection',
+      deps,
+    }),
+  ]);
+
+  const dwStatus = dwProbe.accessible ? 'authenticated' : dwProbe.status;
+  await db.updateDataSourceState('google-dynamic-world', {
+    status: dwStatus,
+    lastSyncAt: dwProbe.accessible ? nowIso : null,
+    lastError: dwProbe.error,
+    recordCount: dwProbe.countOrBands ?? 0,
+    latencyMs: dwProbe.latencyMs,
+  });
+  outcomes.push({
+    key: 'google-dynamic-world',
+    ok: dwProbe.accessible,
+    status: dwStatus,
+    recordCount: dwProbe.countOrBands ?? 0,
+    latencyMs: dwProbe.latencyMs,
+    error: dwProbe.error,
+  });
+
+  const aeStatus = aeProbe.accessible ? 'authenticated' : aeProbe.status;
+  await db.updateDataSourceState('google-alphaearth', {
+    status: aeStatus,
+    lastSyncAt: aeProbe.accessible ? nowIso : null,
+    lastError: aeProbe.accessible
+      ? 'Catalog access verified; embedding extraction out of scope in Stage 1.'
+      : aeProbe.error,
+    recordCount: aeProbe.countOrBands ?? 0,
+    latencyMs: aeProbe.latencyMs,
+  });
+  outcomes.push({
+    key: 'google-alphaearth',
+    ok: aeProbe.accessible,
+    status: aeStatus,
+    recordCount: aeProbe.countOrBands ?? 0,
+    latencyMs: aeProbe.latencyMs,
+    error: aeProbe.error,
+  });
+
+  await db.updateDataSourceState('google-weathernext3', {
+    status: 'authenticated',
+    lastSyncAt: nowIso,
+    lastError:
+      'GEE runtime authenticated; WeatherNext 3 catalog/forecast ingestion is out of scope in Stage 1.',
+    recordCount: 0,
+    latencyMs: geeProbe.latencyMs,
+  });
+  outcomes.push({
+    key: 'google-weathernext3',
+    ok: true,
+    status: 'authenticated',
+    recordCount: 0,
+    latencyMs: geeProbe.latencyMs,
+    error: null,
+  });
+
+  return outcomes;
 }
 
 export async function activateAllSources(): Promise<{
@@ -698,27 +1105,34 @@ export async function activateAllSources(): Promise<{
 }> {
   const db = getDbAdapter();
   await db.init();
-  await syncConfiguredStaticSources();
+  const cesiumOutcome = await syncConfiguredStaticSources();
 
-  const settled = await Promise.allSettled([
-    activateSentinel2Connector(),
-    activateDeaWofsConnector(),
-    activateActiveFireConnector(),
-    activateEnsembleProbeConnector(),
+  const [settled, geeOutcomes] = await Promise.all([
+    Promise.allSettled([
+      activateSentinel2Connector(),
+      activateDeaWofsConnector(),
+      activateActiveFireConnector(),
+      activateEnsembleProbeConnector(),
+    ]),
+    activateGoogleEarthEngineConnectors(),
   ]);
 
-  const results: ConnectorActivationOutcome[] = settled.map((s, idx) => {
-    const keys = ['pc-sentinel2', 'dea-wofs', 'nasa-firms', 'open-meteo-ensemble'];
-    if (s.status === 'fulfilled') return s.value;
-    return {
-      key: keys[idx] || 'unknown',
-      ok: false,
-      status: 'error',
-      recordCount: 0,
-      latencyMs: 0,
-      error: s.reason instanceof Error ? s.reason.message : 'Connector activation failed',
-    };
-  });
+  const results: ConnectorActivationOutcome[] = [
+    cesiumOutcome,
+    ...settled.map((s, idx) => {
+      const keys = ['pc-sentinel2', 'dea-wofs', 'nasa-firms', 'open-meteo-ensemble'];
+      if (s.status === 'fulfilled') return s.value;
+      return {
+        key: keys[idx] || 'unknown',
+        ok: false,
+        status: 'error',
+        recordCount: 0,
+        latencyMs: 0,
+        error: s.reason instanceof Error ? s.reason.message : 'Connector activation failed',
+      };
+    }),
+    ...geeOutcomes,
+  ];
 
   return {
     activatedAt: new Date().toISOString(),

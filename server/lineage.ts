@@ -306,7 +306,11 @@ async function queryOverpassElements(ql: string): Promise<OverpassGeomElement[]>
     try {
       const res = await fetch(endpoint, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' },
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+          Accept: 'application/json',
+          'User-Agent': 'GCDTP-SpatialContext/1.0',
+        },
         signal: controller.signal,
         body: `data=${encodeURIComponent(ql)}`,
       });

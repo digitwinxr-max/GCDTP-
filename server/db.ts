@@ -19,6 +19,7 @@ import type {
   EoSceneRecord,
   Era5BaselinePoint,
   FireHotspotRecord,
+  FireHotspotUpsertResult,
   GeoJsonPolygonGeometry,
   IngestRunRecord,
   Model3DAccuracyClass,
@@ -34,6 +35,7 @@ import type {
   TwinAsset,
   UnifiedAlert,
 } from '../src/types/gcdtp.ts';
+import { getEarthEngineConfigSummary } from './googleEarthEngine.ts';
 
 const { Pool } = pg;
 
@@ -162,7 +164,8 @@ export interface DbAdapter {
   upsertEoScenes(rows: EoSceneRecord[]): Promise<number>;
   listEoScenes(aoiId?: string): Promise<EoSceneRecord[]>;
   replaceFireHotspots(rows: FireHotspotRecord[]): Promise<number>;
-  listFireHotspots(): Promise<FireHotspotRecord[]>;
+  upsertFireHotspots(rows: FireHotspotRecord[]): Promise<FireHotspotUpsertResult>;
+  listFireHotspots(limit?: number): Promise<FireHotspotRecord[]>;
   insertModel3D(record: Model3DRecord): Promise<Model3DRecord>;
   listModels3D(): Promise<Model3DRecord[]>;
   getModel3D(id: string): Promise<Model3DRecord | null>;
@@ -536,26 +539,26 @@ export const SEEDED_DATA_SOURCES: Array<
     mode: 'scheduled',
     defaultStatus: 'on-demand',
     defaultRecordCount: 0,
-    url: 'https://eonet.gsfc.nasa.gov/api/v3/events',
+    url: 'https://firms.modaps.eosdis.nasa.gov/',
     licence: 'NASA Earthdata Open Data Policy',
-    attribution: 'NASA FIRMS VIIRS NRT / NASA EONET Wildfires API',
+    attribution: 'NASA FIRMS (VIIRS SNPP/NOAA-20/NOAA-21, MODIS NRT) / NASA EONET',
     feedsLayers: ['Active Fires'],
     feedsAssets: ALL_ASSET_IDS,
-    detail: 'Active thermal & wildfire point alerts across Botswana (FIRMS VIIRS with FIRMS_MAP_KEY, else EONET Wildfires).',
+    detail: 'Satellite thermal & active fire observations across Botswana (NASA FIRMS with FIRMS_MAP_KEY, else EONET Wildfires).',
   },
   {
     key: 'cesium-terrain',
-    name: 'Cesium World Terrain / Ellipsoid',
+    name: 'Cesium ion Terrain & Imagery',
     category: 'Terrain / Elevation',
     mode: 'on-demand',
     defaultStatus: 'unavailable',
     defaultRecordCount: 0,
     url: 'https://ion.cesium.com/',
-    licence: 'Cesium Ion Commercial / Free Community Terms',
-    attribution: 'Cesium World Terrain / WGS84 Reference Ellipsoid',
-    feedsLayers: [],
+    licence: 'Cesium ion Community / Commercial Terms',
+    attribution: 'Cesium World Terrain / Bing Maps Aerial / WGS84 Ellipsoid',
+    feedsLayers: ['World Terrain', 'Cesium ion Aerial'],
     feedsAssets: ALL_ASSET_IDS,
-    detail: 'Cesium World DEM when VITE_CESIUM_ION_TOKEN is set; otherwise WGS84 Ellipsoid.',
+    detail: 'Cesium World Terrain and ion imagery when VITE_CESIUM_ION_TOKEN is verified; otherwise WGS84 Ellipsoid.',
   },
   {
     key: 'geoboundaries',
@@ -598,6 +601,66 @@ export const SEEDED_DATA_SOURCES: Array<
     feedsLayers: ['3D Models'],
     feedsAssets: ALL_ASSET_IDS,
     detail: 'Georeferenced GLB/glTF engineering meshes and Gaussian splat scenes stored locally.',
+  },
+  {
+    key: 'google-earth-engine',
+    name: 'Google Earth Engine Service',
+    category: 'Earth Engine Compute',
+    mode: 'on-demand',
+    defaultStatus: 'unavailable',
+    defaultRecordCount: 0,
+    url: 'https://earthengine.googleapis.com/',
+    licence: 'Google Earth Engine Terms',
+    attribution: 'Google Earth Engine',
+    feedsLayers: ['Dynamic World Land Cover'],
+    feedsAssets: ['WAT-002', 'URB-003', 'WAT-004'],
+    detail:
+      'Shared server-side Earth Engine runtime supporting service account JSON and Cloud Run metadata/ADC identity.',
+  },
+  {
+    key: 'google-dynamic-world',
+    name: 'Google Dynamic World v1',
+    category: 'Land Cover (10 m)',
+    mode: 'on-demand',
+    defaultStatus: 'unavailable',
+    defaultRecordCount: 0,
+    url: 'https://developers.google.com/earth-engine/datasets/catalog/GOOGLE_DYNAMICWORLD_V1',
+    licence: 'CC BY 4.0',
+    attribution: 'Google & World Resources Institute (GOOGLE/DYNAMICWORLD/V1)',
+    feedsLayers: ['Dynamic World Land Cover'],
+    feedsAssets: ['WAT-002', 'URB-003', 'WAT-004'],
+    detail:
+      'Stage-1 on-demand 10 m near-real-time 9-class land cover and pixel confidence analysis over verified AOIs.',
+  },
+  {
+    key: 'google-alphaearth',
+    name: 'AlphaEarth Foundations Embeddings',
+    category: 'Foundation Embeddings (Stub)',
+    mode: 'on-demand',
+    defaultStatus: 'unavailable',
+    defaultRecordCount: 0,
+    url: 'https://developers.google.com/earth-engine/datasets/catalog/GOOGLE_SATELLITE_EMBEDDING_V1_ANNUAL',
+    licence: 'CC BY 4.0',
+    attribution: 'Google DeepMind / Google Earth Engine (GOOGLE/SATELLITE_EMBEDDING/V1/ANNUAL)',
+    feedsLayers: [],
+    feedsAssets: ['WAT-002', 'URB-003', 'WAT-004'],
+    detail:
+      'Catalog registration & access check only — AlphaEarth embedding processing is out of scope in Stage 1.',
+  },
+  {
+    key: 'google-weathernext3',
+    name: 'Google WeatherNext 3 Forecast',
+    category: 'AI Weather Forecast (Stub)',
+    mode: 'on-demand',
+    defaultStatus: 'unavailable',
+    defaultRecordCount: 0,
+    url: 'https://developers.google.com/earth-engine/datasets/catalog',
+    licence: 'Google WeatherNext Terms / Earth Engine Access Required',
+    attribution: 'Google DeepMind / WeatherNext',
+    feedsLayers: [],
+    feedsAssets: ALL_ASSET_IDS,
+    detail:
+      'Catalog registration & access/status check only — WeatherNext 3 forecast ingestion is out of scope in Stage 1.',
   },
 ];
 
@@ -990,6 +1053,10 @@ function mapEoSceneRow(r: Record<string, unknown>): EoSceneRecord {
 }
 
 function mapFireHotspotRow(r: Record<string, unknown>): FireHotspotRecord {
+  const numOrNull = (v: unknown) =>
+    v === null || v === undefined || v === '' ? null : Number(v);
+  const strOrNull = (v: unknown) => (v === null || v === undefined || v === '' ? null : String(v));
+  const dn = strOrNull(r.daynight);
   return {
     id: String(r.id),
     provider: String(r.provider) as FireHotspotRecord['provider'],
@@ -997,9 +1064,22 @@ function mapFireHotspotRow(r: Record<string, unknown>): FireHotspotRecord {
     lat: Number(r.lat),
     lon: Number(r.lon),
     detectedAt: String(r.detectedAt),
-    confidence: r.confidence ? String(r.confidence) : null,
-    frp: r.frp === null || r.frp === undefined ? null : Number(r.frp),
+    confidence: strOrNull(r.confidence),
+    frp: numOrNull(r.frp),
     fetchedAt: String(r.fetchedAt),
+    source: strOrNull(r.source),
+    satellite: strOrNull(r.satellite),
+    instrument: strOrNull(r.instrument),
+    brightness: numOrNull(r.brightness),
+    brightness2: numOrNull(r.brightness2),
+    scan: numOrNull(r.scan),
+    track: numOrNull(r.track),
+    acqDate: strOrNull(r.acqDate),
+    acqTime: strOrNull(r.acqTime),
+    version: strOrNull(r.version),
+    daynight: dn === 'D' || dn === 'N' ? dn : null,
+    attribution: strOrNull(r.attribution),
+    areaTag: strOrNull(r.areaTag),
   };
 }
 
@@ -1379,8 +1459,22 @@ export function getDb(): DatabaseSync {
       detectedAt TEXT NOT NULL,
       confidence TEXT,
       frp REAL,
-      fetchedAt TEXT NOT NULL
+      fetchedAt TEXT NOT NULL,
+      source TEXT,
+      satellite TEXT,
+      instrument TEXT,
+      brightness REAL,
+      brightness2 REAL,
+      scan REAL,
+      track REAL,
+      acqDate TEXT,
+      acqTime TEXT,
+      version TEXT,
+      daynight TEXT,
+      attribution TEXT,
+      areaTag TEXT
     );
+    CREATE INDEX IF NOT EXISTS idx_fire_hotspots_detected ON fire_hotspots(detectedAt DESC);
 
     CREATE TABLE IF NOT EXISTS models_3d (
       id TEXT PRIMARY KEY,
@@ -1411,6 +1505,31 @@ export function getDb(): DatabaseSync {
   const simCols = db.prepare('PRAGMA table_info(simulation_runs)').all() as Array<{ name: string }>;
   if (!simCols.some((c) => c.name === 'polygonResultsJson')) {
     db.exec('ALTER TABLE simulation_runs ADD COLUMN polygonResultsJson TEXT;');
+  }
+  const fireCols = new Set(
+    (db.prepare('PRAGMA table_info(fire_hotspots)').all() as Array<{ name: string }>).map(
+      (c) => c.name
+    )
+  );
+  const fireMigrations: Array<[string, string]> = [
+    ['source', 'TEXT'],
+    ['satellite', 'TEXT'],
+    ['instrument', 'TEXT'],
+    ['brightness', 'REAL'],
+    ['brightness2', 'REAL'],
+    ['scan', 'REAL'],
+    ['track', 'REAL'],
+    ['acqDate', 'TEXT'],
+    ['acqTime', 'TEXT'],
+    ['version', 'TEXT'],
+    ['daynight', 'TEXT'],
+    ['attribution', 'TEXT'],
+    ['areaTag', 'TEXT'],
+  ];
+  for (const [col, colType] of fireMigrations) {
+    if (!fireCols.has(col)) {
+      db.exec(`ALTER TABLE fire_hotspots ADD COLUMN ${col} ${colType};`);
+    }
   }
 
   seedInitialAssets(db);
@@ -1459,11 +1578,14 @@ function seedInitialAssets(db: DatabaseSync): void {
 
 function seedDataSourcesSqlite(db: DatabaseSync): void {
   const hasIon = Boolean(process.env.VITE_CESIUM_ION_TOKEN?.trim());
+  const hasFirms = Boolean(process.env.FIRMS_MAP_KEY?.trim());
   const hasGoogleFlood = Boolean(process.env.GOOGLE_FLOOD_API_KEY?.trim());
+  const geeSummary = getEarthEngineConfigSummary();
+  const hasGeeConfig = geeSummary.configured;
   const nowIso = new Date().toISOString();
 
   // Never overwrite runtime status, lastSyncAt, lastError, recordCount, latencyMs on existing rows,
-  // except migrating legacy 'planned' statuses and reflecting env-configured terrain/flood keys.
+  // except migrating legacy 'planned' statuses and reflecting env-configured terrain/flood/FIRMS/GEE keys.
   const stmt = db.prepare(`
     INSERT INTO data_sources (
       key, name, category, mode, status, url, licence, attribution,
@@ -1475,8 +1597,14 @@ function seedDataSourcesSqlite(db: DatabaseSync): void {
       mode = excluded.mode,
       status = CASE
         WHEN data_sources.status = 'planned' THEN excluded.status
-        WHEN data_sources.key = 'cesium-terrain' THEN excluded.status
+        WHEN data_sources.key = 'cesium-terrain' AND excluded.status = 'unavailable' THEN 'unavailable'
+        WHEN data_sources.key = 'cesium-terrain' AND excluded.status = 'configured' AND data_sources.status = 'unavailable' THEN 'configured'
+        WHEN data_sources.key = 'nasa-firms' AND excluded.status = 'configured' AND data_sources.status IN ('on-demand', 'unavailable') THEN 'configured'
         WHEN data_sources.key = 'google-flood' AND excluded.status = 'unavailable' AND data_sources.status != 'live' THEN excluded.status
+        WHEN data_sources.key IN ('google-earth-engine', 'google-dynamic-world', 'google-alphaearth', 'google-weathernext3')
+          AND excluded.status = 'unavailable' AND data_sources.status IN ('configured', 'authenticated', 'error') THEN 'unavailable'
+        WHEN data_sources.key IN ('google-earth-engine', 'google-dynamic-world', 'google-alphaearth', 'google-weathernext3')
+          AND excluded.status = 'configured' AND data_sources.status = 'unavailable' THEN 'configured'
         ELSE data_sources.status
       END,
       url = excluded.url,
@@ -1487,16 +1615,26 @@ function seedDataSourcesSqlite(db: DatabaseSync): void {
   `);
 
   for (const s of SEEDED_DATA_SOURCES) {
+    const isGeeKey =
+      s.key === 'google-earth-engine' ||
+      s.key === 'google-dynamic-world' ||
+      s.key === 'google-alphaearth' ||
+      s.key === 'google-weathernext3';
     const initialStatus: DataSourceStatus =
       s.key === 'cesium-terrain'
         ? hasIon
-          ? 'live'
-          : s.defaultStatus
+          ? 'configured'
+          : 'unavailable'
+        : s.key === 'nasa-firms' && hasFirms
+        ? 'configured'
         : s.key === 'google-flood' && hasGoogleFlood
         ? 'on-demand'
+        : isGeeKey
+        ? hasGeeConfig
+          ? 'configured'
+          : 'unavailable'
         : s.defaultStatus;
-    const initialLastSync =
-      s.defaultStatus === 'live' || (s.key === 'cesium-terrain' && hasIon) ? nowIso : null;
+    const initialLastSync = s.defaultStatus === 'live' ? nowIso : null;
 
     stmt.run(
       s.key,
@@ -1508,7 +1646,7 @@ function seedDataSourcesSqlite(db: DatabaseSync): void {
       s.licence,
       s.attribution,
       initialLastSync,
-      null,
+      isGeeKey && !hasGeeConfig ? geeSummary.reason : null,
       s.defaultRecordCount,
       null,
       JSON.stringify(s.feedsLayers),
@@ -2225,27 +2363,71 @@ export function listEoScenes(aoiId?: string): EoSceneRecord[] {
   return rows.map(mapEoSceneRow);
 }
 
+const FIRE_UPSERT_SQL_SQLITE = `
+  INSERT INTO fire_hotspots (
+    id, provider, title, lat, lon, detectedAt, confidence, frp, fetchedAt,
+    source, satellite, instrument, brightness, brightness2, scan, track,
+    acqDate, acqTime, version, daynight, attribution, areaTag
+  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  ON CONFLICT(id) DO UPDATE SET
+    provider = excluded.provider,
+    title = excluded.title,
+    lat = excluded.lat,
+    lon = excluded.lon,
+    detectedAt = excluded.detectedAt,
+    confidence = excluded.confidence,
+    frp = excluded.frp,
+    fetchedAt = excluded.fetchedAt,
+    source = excluded.source,
+    satellite = excluded.satellite,
+    instrument = excluded.instrument,
+    brightness = excluded.brightness,
+    brightness2 = excluded.brightness2,
+    scan = excluded.scan,
+    track = excluded.track,
+    acqDate = excluded.acqDate,
+    acqTime = excluded.acqTime,
+    version = excluded.version,
+    daynight = excluded.daynight,
+    attribution = excluded.attribution,
+    areaTag = excluded.areaTag
+`;
+
+function fireHotspotParams(r: FireHotspotRecord) {
+  return [
+    r.id,
+    r.provider,
+    r.title,
+    r.lat,
+    r.lon,
+    r.detectedAt,
+    r.confidence ?? null,
+    r.frp ?? null,
+    r.fetchedAt,
+    r.source ?? null,
+    r.satellite ?? null,
+    r.instrument ?? null,
+    r.brightness ?? null,
+    r.brightness2 ?? null,
+    r.scan ?? null,
+    r.track ?? null,
+    r.acqDate ?? null,
+    r.acqTime ?? null,
+    r.version ?? null,
+    r.daynight ?? null,
+    r.attribution ?? null,
+    r.areaTag ?? null,
+  ] as const;
+}
+
 export function replaceFireHotspots(rows: FireHotspotRecord[]): number {
   const db = getDb();
-  const stmt = db.prepare(`
-    INSERT INTO fire_hotspots (id, provider, title, lat, lon, detectedAt, confidence, frp, fetchedAt)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `);
+  const stmt = db.prepare(FIRE_UPSERT_SQL_SQLITE);
   db.exec('BEGIN;');
   try {
     db.exec('DELETE FROM fire_hotspots;');
     for (const r of rows) {
-      stmt.run(
-        r.id,
-        r.provider,
-        r.title,
-        r.lat,
-        r.lon,
-        r.detectedAt,
-        r.confidence,
-        r.frp,
-        r.fetchedAt
-      );
+      stmt.run(...fireHotspotParams(r));
     }
     db.exec('COMMIT;');
   } catch (err) {
@@ -2255,11 +2437,42 @@ export function replaceFireHotspots(rows: FireHotspotRecord[]): number {
   return rows.length;
 }
 
-export function listFireHotspots(): FireHotspotRecord[] {
+export function upsertFireHotspots(rows: FireHotspotRecord[]): FireHotspotUpsertResult {
   const db = getDb();
-  const rows = db
-    .prepare('SELECT * FROM fire_hotspots ORDER BY detectedAt DESC')
-    .all() as Array<Record<string, unknown>>;
+  let inserted = 0;
+  let updated = 0;
+  if (rows.length > 0) {
+    const existsStmt = db.prepare('SELECT 1 FROM fire_hotspots WHERE id = ?');
+    const upsertStmt = db.prepare(FIRE_UPSERT_SQL_SQLITE);
+    db.exec('BEGIN;');
+    try {
+      for (const r of rows) {
+        const existed = existsStmt.get(r.id);
+        upsertStmt.run(...fireHotspotParams(r));
+        if (existed) updated++;
+        else inserted++;
+      }
+      db.exec('COMMIT;');
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
+  const cntRow = db.prepare('SELECT COUNT(*) as cnt FROM fire_hotspots').get() as { cnt: number };
+  return { inserted, updated, total: Number(cntRow?.cnt ?? 0) };
+}
+
+export function listFireHotspots(limit?: number): FireHotspotRecord[] {
+  const db = getDb();
+  const safeLimit =
+    typeof limit === 'number' && Number.isFinite(limit) && limit > 0
+      ? Math.min(10000, Math.floor(limit))
+      : null;
+  const rows = (
+    safeLimit
+      ? db.prepare('SELECT * FROM fire_hotspots ORDER BY detectedAt DESC LIMIT ?').all(safeLimit)
+      : db.prepare('SELECT * FROM fire_hotspots ORDER BY detectedAt DESC').all()
+  ) as Array<Record<string, unknown>>;
   return rows.map(mapFireHotspotRow);
 }
 
@@ -2381,7 +2594,7 @@ export function getOverviewPayload(): OverviewPayload {
     listDataSources(),
     listAssetLinks(),
     listAssetFootprints(),
-    listFireHotspots()
+    listFireHotspots(2500)
   );
 }
 
@@ -2591,8 +2804,12 @@ class SqliteDbAdapter implements DbAdapter {
     return replaceFireHotspots(rows);
   }
 
-  async listFireHotspots(): Promise<FireHotspotRecord[]> {
-    return listFireHotspots();
+  async upsertFireHotspots(rows: FireHotspotRecord[]): Promise<FireHotspotUpsertResult> {
+    return upsertFireHotspots(rows);
+  }
+
+  async listFireHotspots(limit?: number): Promise<FireHotspotRecord[]> {
+    return listFireHotspots(limit);
   }
 
   async insertModel3D(record: Model3DRecord): Promise<Model3DRecord> {
@@ -2841,8 +3058,22 @@ class PostgresDbAdapter implements DbAdapter {
             "detectedAt" TEXT NOT NULL,
             confidence TEXT,
             frp DOUBLE PRECISION,
-            "fetchedAt" TEXT NOT NULL
+            "fetchedAt" TEXT NOT NULL,
+            source TEXT,
+            satellite TEXT,
+            instrument TEXT,
+            brightness DOUBLE PRECISION,
+            brightness2 DOUBLE PRECISION,
+            scan DOUBLE PRECISION,
+            track DOUBLE PRECISION,
+            "acqDate" TEXT,
+            "acqTime" TEXT,
+            version TEXT,
+            daynight TEXT,
+            attribution TEXT,
+            "areaTag" TEXT
           );
+          CREATE INDEX IF NOT EXISTS idx_fire_hotspots_detected ON fire_hotspots("detectedAt" DESC);
 
           CREATE TABLE IF NOT EXISTS models_3d (
             id TEXT PRIMARY KEY,
@@ -2866,6 +3097,19 @@ class PostgresDbAdapter implements DbAdapter {
 
           ALTER TABLE observations ADD COLUMN IF NOT EXISTS soil_moisture DOUBLE PRECISION;
           ALTER TABLE simulation_runs ADD COLUMN IF NOT EXISTS "polygonResultsJson" TEXT;
+          ALTER TABLE fire_hotspots ADD COLUMN IF NOT EXISTS source TEXT;
+          ALTER TABLE fire_hotspots ADD COLUMN IF NOT EXISTS satellite TEXT;
+          ALTER TABLE fire_hotspots ADD COLUMN IF NOT EXISTS instrument TEXT;
+          ALTER TABLE fire_hotspots ADD COLUMN IF NOT EXISTS brightness DOUBLE PRECISION;
+          ALTER TABLE fire_hotspots ADD COLUMN IF NOT EXISTS brightness2 DOUBLE PRECISION;
+          ALTER TABLE fire_hotspots ADD COLUMN IF NOT EXISTS scan DOUBLE PRECISION;
+          ALTER TABLE fire_hotspots ADD COLUMN IF NOT EXISTS track DOUBLE PRECISION;
+          ALTER TABLE fire_hotspots ADD COLUMN IF NOT EXISTS "acqDate" TEXT;
+          ALTER TABLE fire_hotspots ADD COLUMN IF NOT EXISTS "acqTime" TEXT;
+          ALTER TABLE fire_hotspots ADD COLUMN IF NOT EXISTS version TEXT;
+          ALTER TABLE fire_hotspots ADD COLUMN IF NOT EXISTS daynight TEXT;
+          ALTER TABLE fire_hotspots ADD COLUMN IF NOT EXISTS attribution TEXT;
+          ALTER TABLE fire_hotspots ADD COLUMN IF NOT EXISTS "areaTag" TEXT;
         `);
 
         const cntRes = await client.query<{ cnt: string }>('SELECT COUNT(*) AS cnt FROM assets');
@@ -2904,19 +3148,32 @@ class PostgresDbAdapter implements DbAdapter {
         }
 
         const hasIon = Boolean(process.env.VITE_CESIUM_ION_TOKEN?.trim());
+        const hasFirms = Boolean(process.env.FIRMS_MAP_KEY?.trim());
         const hasGoogleFlood = Boolean(process.env.GOOGLE_FLOOD_API_KEY?.trim());
+        const geeSummary = getEarthEngineConfigSummary();
+        const hasGeeConfig = geeSummary.configured;
         const nowIso = new Date().toISOString();
         for (const s of SEEDED_DATA_SOURCES) {
+          const isGeeKey =
+            s.key === 'google-earth-engine' ||
+            s.key === 'google-dynamic-world' ||
+            s.key === 'google-alphaearth' ||
+            s.key === 'google-weathernext3';
           const initialStatus: DataSourceStatus =
             s.key === 'cesium-terrain'
               ? hasIon
-                ? 'live'
-                : s.defaultStatus
+                ? 'configured'
+                : 'unavailable'
+              : s.key === 'nasa-firms' && hasFirms
+              ? 'configured'
               : s.key === 'google-flood' && hasGoogleFlood
               ? 'on-demand'
+              : isGeeKey
+              ? hasGeeConfig
+                ? 'configured'
+                : 'unavailable'
               : s.defaultStatus;
-          const initialLastSync =
-            s.defaultStatus === 'live' || (s.key === 'cesium-terrain' && hasIon) ? nowIso : null;
+          const initialLastSync = s.defaultStatus === 'live' ? nowIso : null;
           await client.query(
             `INSERT INTO data_sources (
               key, name, category, mode, status, url, licence, attribution,
@@ -2928,8 +3185,14 @@ class PostgresDbAdapter implements DbAdapter {
               mode = EXCLUDED.mode,
               status = CASE
                 WHEN data_sources.status = 'planned' THEN EXCLUDED.status
-                WHEN data_sources.key = 'cesium-terrain' THEN EXCLUDED.status
+                WHEN data_sources.key = 'cesium-terrain' AND EXCLUDED.status = 'unavailable' THEN 'unavailable'
+                WHEN data_sources.key = 'cesium-terrain' AND EXCLUDED.status = 'configured' AND data_sources.status = 'unavailable' THEN 'configured'
+                WHEN data_sources.key = 'nasa-firms' AND EXCLUDED.status = 'configured' AND data_sources.status IN ('on-demand', 'unavailable') THEN 'configured'
                 WHEN data_sources.key = 'google-flood' AND EXCLUDED.status = 'unavailable' AND data_sources.status != 'live' THEN EXCLUDED.status
+                WHEN data_sources.key IN ('google-earth-engine', 'google-dynamic-world', 'google-alphaearth', 'google-weathernext3')
+                  AND EXCLUDED.status = 'unavailable' AND data_sources.status IN ('configured', 'authenticated', 'error') THEN 'unavailable'
+                WHEN data_sources.key IN ('google-earth-engine', 'google-dynamic-world', 'google-alphaearth', 'google-weathernext3')
+                  AND EXCLUDED.status = 'configured' AND data_sources.status = 'unavailable' THEN 'configured'
                 ELSE data_sources.status
               END,
               url = EXCLUDED.url,
@@ -2947,7 +3210,7 @@ class PostgresDbAdapter implements DbAdapter {
               s.licence,
               s.attribution,
               initialLastSync,
-              null,
+              isGeeKey && !hasGeeConfig ? geeSummary.reason : null,
               s.defaultRecordCount,
               null,
               JSON.stringify(s.feedsLayers),
@@ -3703,25 +3966,80 @@ class PostgresDbAdapter implements DbAdapter {
     return res.rows.map(mapEoSceneRow);
   }
 
+  private static readonly FIRE_UPSERT_SQL_PG = `
+    INSERT INTO fire_hotspots (
+      id, provider, title, lat, lon, "detectedAt", confidence, frp, "fetchedAt",
+      source, satellite, instrument, brightness, brightness2, scan, track,
+      "acqDate", "acqTime", version, daynight, attribution, "areaTag"
+    ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)
+    ON CONFLICT (id) DO UPDATE SET
+      provider = EXCLUDED.provider,
+      title = EXCLUDED.title,
+      lat = EXCLUDED.lat,
+      lon = EXCLUDED.lon,
+      "detectedAt" = EXCLUDED."detectedAt",
+      confidence = EXCLUDED.confidence,
+      frp = EXCLUDED.frp,
+      "fetchedAt" = EXCLUDED."fetchedAt",
+      source = EXCLUDED.source,
+      satellite = EXCLUDED.satellite,
+      instrument = EXCLUDED.instrument,
+      brightness = EXCLUDED.brightness,
+      brightness2 = EXCLUDED.brightness2,
+      scan = EXCLUDED.scan,
+      track = EXCLUDED.track,
+      "acqDate" = EXCLUDED."acqDate",
+      "acqTime" = EXCLUDED."acqTime",
+      version = EXCLUDED.version,
+      daynight = EXCLUDED.daynight,
+      attribution = EXCLUDED.attribution,
+      "areaTag" = EXCLUDED."areaTag"
+    RETURNING (xmax = 0) AS is_insert
+  `;
+
   async replaceFireHotspots(rows: FireHotspotRecord[]): Promise<number> {
     await this.withTx(async (client) => {
       await client.query('DELETE FROM fire_hotspots');
       for (const r of rows) {
-        await client.query(
-          `INSERT INTO fire_hotspots (id, provider, title, lat, lon, "detectedAt", confidence, frp, "fetchedAt")
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-          [r.id, r.provider, r.title, r.lat, r.lon, r.detectedAt, r.confidence, r.frp, r.fetchedAt]
-        );
+        await client.query(PostgresDbAdapter.FIRE_UPSERT_SQL_PG, [...fireHotspotParams(r)]);
       }
     });
     return rows.length;
   }
 
-  async listFireHotspots(): Promise<FireHotspotRecord[]> {
+  async upsertFireHotspots(rows: FireHotspotRecord[]): Promise<FireHotspotUpsertResult> {
+    let inserted = 0;
+    let updated = 0;
+    let total = 0;
+    await this.withTx(async (client) => {
+      for (const r of rows) {
+        const res = await client.query<{ is_insert: boolean }>(
+          PostgresDbAdapter.FIRE_UPSERT_SQL_PG,
+          [...fireHotspotParams(r)]
+        );
+        if (res.rows[0]?.is_insert) inserted++;
+        else updated++;
+      }
+      const cntRes = await client.query<{ cnt: string }>('SELECT COUNT(*) AS cnt FROM fire_hotspots');
+      total = Number(cntRes.rows[0]?.cnt ?? 0);
+    });
+    return { inserted, updated, total };
+  }
+
+  async listFireHotspots(limit?: number): Promise<FireHotspotRecord[]> {
     await this.init();
-    const res = await this.pool.query<Record<string, unknown>>(
-      'SELECT * FROM fire_hotspots ORDER BY "detectedAt" DESC'
-    );
+    const safeLimit =
+      typeof limit === 'number' && Number.isFinite(limit) && limit > 0
+        ? Math.min(10000, Math.floor(limit))
+        : null;
+    const res = safeLimit
+      ? await this.pool.query<Record<string, unknown>>(
+          'SELECT * FROM fire_hotspots ORDER BY "detectedAt" DESC LIMIT $1',
+          [safeLimit]
+        )
+      : await this.pool.query<Record<string, unknown>>(
+          'SELECT * FROM fire_hotspots ORDER BY "detectedAt" DESC'
+        );
     return res.rows.map(mapFireHotspotRow);
   }
 
@@ -3854,7 +4172,7 @@ class PostgresDbAdapter implements DbAdapter {
       this.listDataSources(),
       this.listAssetLinks(),
       this.listAssetFootprints(),
-      this.listFireHotspots(),
+      this.listFireHotspots(2500),
     ]);
     return buildOverviewFromParts(
       assets,

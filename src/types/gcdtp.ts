@@ -39,7 +39,8 @@ export interface RenderedLayerItem {
     | 'weather'
     | 'polygon-risk'
     | 'hydro-rivers'
-    | 'asset-footprints';
+    | 'asset-footprints'
+    | 'fires';
   name: string;
   category: string;
   statusLabel: string;
@@ -164,6 +165,8 @@ export type DataSourceStatus =
   | 'live'
   | 'cached'
   | 'on-demand'
+  | 'configured'
+  | 'authenticated'
   | 'mixed'
   | 'synthetic'
   | 'stale'
@@ -250,9 +253,15 @@ export interface EoSceneRecord {
   fetchedAt: string;
 }
 
+export type FirmsProductId =
+  | 'VIIRS_SNPP_NRT'
+  | 'VIIRS_NOAA20_NRT'
+  | 'VIIRS_NOAA21_NRT'
+  | 'MODIS_NRT';
+
 export interface FireHotspotRecord {
   id: string;
-  provider: 'nasa-firms-viirs' | 'nasa-eonet';
+  provider: 'nasa-firms-viirs' | 'nasa-firms-modis' | 'nasa-eonet';
   title: string;
   lat: number;
   lon: number;
@@ -260,6 +269,105 @@ export interface FireHotspotRecord {
   confidence: string | null;
   frp: number | null;
   fetchedAt: string;
+  source?: string | null;
+  satellite?: string | null;
+  instrument?: string | null;
+  brightness?: number | null;
+  brightness2?: number | null;
+  scan?: number | null;
+  track?: number | null;
+  acqDate?: string | null;
+  acqTime?: string | null;
+  version?: string | null;
+  daynight?: 'D' | 'N' | null;
+  attribution?: string | null;
+  areaTag?: string | null;
+}
+
+export interface FireHotspotUpsertResult {
+  inserted: number;
+  updated: number;
+  total: number;
+}
+
+export type FirePeriodFilter = '24h' | '48h' | '5d' | 'all';
+export type FireConfidenceFilter = 'all' | 'high' | 'nominal' | 'low';
+
+export interface FireHotspotFilterState {
+  period: FirePeriodFilter;
+  source: string;
+  confidence: FireConfidenceFilter;
+}
+
+export interface FirmsKeyStatus {
+  configured: boolean;
+  status: 'connected' | 'unconfigured' | 'auth-failed' | 'unavailable';
+  valid: boolean;
+  transactionLimit: number | null;
+  currentTransactions: number | null;
+  transactionInterval: string | null;
+  checkedAt: string;
+  error: string | null;
+}
+
+export interface FirmsStudyArea {
+  id: string;
+  name: string;
+  source: string;
+  bbox: [number, number, number, number];
+  note?: string;
+}
+
+export interface FirmsProductIngestStat {
+  product: FirmsProductId;
+  ok: boolean;
+  httpStatus: number | null;
+  retrieved: number;
+  accepted: number;
+  rejected: number;
+  latencyMs: number;
+  error: string | null;
+}
+
+export interface FirmsIngestSummary {
+  ok: boolean;
+  status: 'live' | 'error' | 'unavailable';
+  area: FirmsStudyArea;
+  dayRange: number;
+  productsTested: FirmsProductId[];
+  retrieved: number;
+  accepted: number;
+  rejected: number;
+  inserted: number;
+  updated: number;
+  totalStored: number;
+  perProduct: FirmsProductIngestStat[];
+  errors: string[];
+  keyStatus: FirmsKeyStatus | null;
+  ingestedAt: string;
+}
+
+export interface CesiumServiceCheck {
+  status: 'connected' | 'unconfigured' | 'auth-failed' | 'unavailable';
+  assetId?: number;
+  name: string;
+  type?: string;
+  httpStatus: number | null;
+  latencyMs: number;
+  attributions?: string[];
+  error: string | null;
+}
+
+export interface CesiumServiceStatus {
+  hasToken: boolean;
+  status: 'connected' | 'configured' | 'auth-failed' | 'unavailable';
+  checkedAt: string;
+  accountAssetCount: number | null;
+  auth: CesiumServiceCheck;
+  terrain: CesiumServiceCheck;
+  imagery: CesiumServiceCheck;
+  buildings3d?: CesiumServiceCheck;
+  commercialNotice: string | null;
 }
 
 export interface IngestRunRecord {
@@ -595,4 +703,85 @@ export interface Model3DRecord {
   createdAt: string;
   updatedAt: string;
 }
+
+export type DynamicWorldClassCode = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
+
+export type DynamicWorldClassName =
+  | 'water'
+  | 'trees'
+  | 'grass'
+  | 'flooded_vegetation'
+  | 'crops'
+  | 'shrub_and_scrub'
+  | 'built'
+  | 'bare'
+  | 'snow_and_ice';
+
+export interface DynamicWorldClassStat {
+  code: DynamicWorldClassCode;
+  name: DynamicWorldClassName;
+  label: string;
+  color: string;
+  areaKm2: number;
+  areaHa: number;
+  percentageOfConfident: number;
+  percentageOfTotalAoi: number;
+}
+
+export type DynamicWorldAnalysisStatus = 'ok' | 'no-data' | 'insufficient-confidence';
+
+export interface DynamicWorldAnalysisRequest {
+  aoiId: string;
+  startDate: string;
+  endDate: string;
+  confidenceThreshold?: number;
+}
+
+export interface DynamicWorldProvenance {
+  provider: 'Google Earth Engine';
+  datasetId: 'GOOGLE/DYNAMICWORLD/V1';
+  datasetName: string;
+  spatialResolutionM: number;
+  licence: string;
+  attribution: string;
+  aoiId: string;
+  aoiName: string;
+  aoiSource: string;
+  queriedAt: string;
+  caveats: string[];
+}
+
+export interface DynamicWorldAnalysisResult {
+  status: DynamicWorldAnalysisStatus;
+  message: string;
+  aoiId: string;
+  aoiName: string;
+  observationPeriod: {
+    startDate: string;
+    endDate: string;
+    days: number;
+  };
+  confidenceThreshold: number;
+  availableImageCount: number;
+  latestObservationDate: string | null;
+  totalAoiAreaKm2: number;
+  confidentClassifiedAreaKm2: number;
+  lowConfidenceOrMaskedAreaKm2: number;
+  lowConfidenceOrMaskedPct: number;
+  confidenceStats: {
+    mean: number | null;
+    min: number | null;
+    max: number | null;
+  };
+  classes: DynamicWorldClassStat[];
+  provenance: DynamicWorldProvenance;
+}
+
+export interface GoogleEarthEngineConfigSummary {
+  configured: boolean;
+  authMode: 'service-account' | 'adc-metadata' | 'unconfigured';
+  projectId: string | null;
+  reason: string | null;
+}
+
 

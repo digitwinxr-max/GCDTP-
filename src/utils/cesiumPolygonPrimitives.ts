@@ -75,18 +75,68 @@ export function getFeaturePolygonId(
   return String(props.assetId || props.polygonId || '');
 }
 
+function sanitizeLonLatSequence(raw: unknown, isClosedRing: boolean): number[][] {
+  if (!Array.isArray(raw)) return [];
+  const cleaned: number[][] = [];
+  for (const pt of raw) {
+    if (!Array.isArray(pt) || pt.length < 2) continue;
+    const lon = Number(pt[0]);
+    const lat = Number(pt[1]);
+    if (!Number.isFinite(lon) || !Number.isFinite(lat)) continue;
+    if (lon < -180 || lon > 180 || lat < -90 || lat > 90) continue;
+    const prev = cleaned[cleaned.length - 1];
+    if (prev && Math.abs(prev[0] - lon) < 1e-7 && Math.abs(prev[1] - lat) < 1e-7) continue;
+    cleaned.push([lon, lat]);
+  }
+  if (isClosedRing && cleaned.length >= 2) {
+    const first = cleaned[0];
+    const last = cleaned[cleaned.length - 1];
+    if (Math.abs(first[0] - last[0]) < 1e-7 && Math.abs(first[1] - last[1]) < 1e-7) {
+      cleaned.pop();
+    }
+  }
+  return cleaned;
+}
+
+function hasNonZeroSpan(coords: number[][]): boolean {
+  let minLon = Infinity;
+  let maxLon = -Infinity;
+  let minLat = Infinity;
+  let maxLat = -Infinity;
+  for (const [lon, lat] of coords) {
+    minLon = Math.min(minLon, lon);
+    maxLon = Math.max(maxLon, lon);
+    minLat = Math.min(minLat, lat);
+    maxLat = Math.max(maxLat, lat);
+  }
+  return maxLon - minLon > 1e-7 || maxLat - minLat > 1e-7;
+}
+
 function polygonRingsToCesiumHierarchy(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   Cesium: any,
   rings: number[][][]
 ) {
-  if (!rings || rings.length === 0 || !Array.isArray(rings[0]) || rings[0].length < 3) {
-    return null;
+  if (!rings || rings.length === 0) return null;
+  const outerCoords = sanitizeLonLatSequence(rings[0], true);
+  if (outerCoords.length < 3 || !hasNonZeroSpan(outerCoords)) return null;
+  let minLon = Infinity;
+  let maxLon = -Infinity;
+  let minLat = Infinity;
+  let maxLat = -Infinity;
+  for (const [lon, lat] of outerCoords) {
+    minLon = Math.min(minLon, lon);
+    maxLon = Math.max(maxLon, lon);
+    minLat = Math.min(minLat, lat);
+    maxLat = Math.max(maxLat, lat);
   }
-  const outer = Cesium.Cartesian3.fromDegreesArray(rings[0].flatMap(([lon, lat]) => [lon, lat]));
+  if (maxLon - minLon < 1e-7 || maxLat - minLat < 1e-7) return null;
+
+  const outer = Cesium.Cartesian3.fromDegreesArray(outerCoords.flatMap(([lon, lat]) => [lon, lat]));
   const holes = rings
     .slice(1)
-    .filter((r) => Array.isArray(r) && r.length >= 3)
+    .map((r) => sanitizeLonLatSequence(r, true))
+    .filter((r) => r.length >= 3 && hasNonZeroSpan(r))
     .map(
       (r) => new Cesium.PolygonHierarchy(Cesium.Cartesian3.fromDegreesArray(r.flatMap(([lon, lat]) => [lon, lat])))
     );
@@ -96,7 +146,7 @@ function polygonRingsToCesiumHierarchy(
 export interface ManagedPolygonPrimitive {
   layerKey: PolygonLayerId | 'asset-footprints';
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  groundPrimitive: any;
+  groundPrimitive: any | null;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   extrudedPrimitive: any | null;
   polygonIds: string[];
@@ -155,6 +205,17 @@ export async function createPolygonGroundPrimitive(params: {
         })
       );
     }
+  }
+
+  if (instances.length === 0) {
+    return {
+      layerKey,
+      groundPrimitive: null,
+      extrudedPrimitive: null,
+      polygonIds,
+      featuresById,
+      disposed: false,
+    };
   }
 
   const groundPrimitive = new Cesium.GroundPrimitive({
@@ -361,8 +422,8 @@ export async function createRiversGroundPolylinePrimitive(params: {
         : [];
 
     for (let lIdx = 0; lIdx < lines.length; lIdx++) {
-      const coords = lines[lIdx];
-      if (!Array.isArray(coords) || coords.length < 2) continue;
+      const coords = sanitizeLonLatSequence(lines[lIdx], false);
+      if (coords.length < 2 || !hasNonZeroSpan(coords)) continue;
       const positions = Cesium.Cartesian3.fromDegreesArray(coords.flatMap(([lon, lat]) => [lon, lat]));
       const width = Math.max(1.2, Math.min(4.5, ord * 0.72));
       const color =
@@ -385,6 +446,10 @@ export async function createRiversGroundPolylinePrimitive(params: {
         })
       );
     }
+  }
+
+  if (instances.length === 0) {
+    return null;
   }
 
   const primitive = new Cesium.GroundPolylinePrimitive({
