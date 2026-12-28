@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import type { DemoModeId, PolygonRiskRecord } from '../types/gcdtp';
 import { LayerManagerDrawer, type LayerManagerDrawerProps } from './LayerManagerDrawer';
+import { SectionInfoButton } from './SectionInfoButton';
 
 export type ActiveLeftDrawer = 'views' | 'layers' | 'models' | 'advisor' | 'story' | null;
 
@@ -220,14 +221,17 @@ export const ViewsPanel: React.FC<ViewsPanelProps> = ({
             </p>
           </div>
         </div>
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="Close Views panel"
-          className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg bg-slate-900 border border-slate-800 text-slate-300 hover:text-white cursor-pointer shrink-0"
-        >
-          <X className="w-4 h-4" />
-        </button>
+        <div className="flex items-center gap-1 shrink-0">
+          <SectionInfoButton guideId="views" align="right" />
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close Views panel"
+            className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg bg-slate-900 border border-slate-800 text-slate-300 hover:text-white cursor-pointer shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
       </div>
 
       <div className="flex-1 overflow-y-auto p-3.5 space-y-3 text-xs">
@@ -424,14 +428,17 @@ export const StoryPanel: React.FC<StoryPanelProps> = ({
             </p>
           </div>
         </div>
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="Close Story panel"
-          className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg bg-slate-900 border border-slate-800 text-slate-300 hover:text-white cursor-pointer shrink-0"
-        >
-          <X className="w-4 h-4" />
-        </button>
+        <div className="flex items-center gap-1 shrink-0">
+          <SectionInfoButton guideId="story" align="right" />
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close Story panel"
+            className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg bg-slate-900 border border-slate-800 text-slate-300 hover:text-white cursor-pointer shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
       </div>
 
       <div className="flex-1 overflow-y-auto p-3.5 space-y-3 text-xs">

@@ -42,7 +42,6 @@ delete process.env.DATABASE_URL;
 }
 
 const FAKE_FIRMS_KEY = 'deadbeef0123456789abcdef01234567';
-const FAKE_ION_TOKEN = 'test-cesium-ion-token-placeholder-0001';
 const BWA_BBOX: [number, number, number, number] = [19.999, -26.9029, 29.3737, -17.7782];
 
 test.after(() => {
@@ -273,56 +272,6 @@ test('checkFirmsKeyStatus: handles unconfigured, valid JSON, Invalid MAP_KEY, an
   });
   assert.equal(errRes.status, 'unavailable');
   assert.equal(errRes.valid, false);
-});
-
-test('verifyCesiumIonServices: handles unconfigured, 401 auth-failed, and 200 connected without leaking accessToken', async () => {
-  const { verifyCesiumIonServices } = await import('../server/connectors');
-
-  const unconf = await verifyCesiumIonServices({ token: '', persist: false });
-  assert.equal(unconf.hasToken, false);
-  assert.equal(unconf.status, 'unavailable');
-  assert.equal(unconf.auth.status, 'unconfigured');
-
-  const unauth = await verifyCesiumIonServices({
-    token: FAKE_ION_TOKEN,
-    persist: false,
-    fetchImpl: (async () => new Response('Unauthorized', { status: 401 })) as typeof fetch,
-  });
-  assert.equal(unauth.status, 'auth-failed');
-  assert.equal(unauth.auth.status, 'auth-failed');
-  assert.equal(unauth.terrain.status, 'auth-failed');
-
-  const secretEndpointToken = 'super-secret-endpoint-access-token-xyz';
-  const ok = await verifyCesiumIonServices({
-    token: FAKE_ION_TOKEN,
-    persist: false,
-    fetchImpl: (async (input: string | URL | Request) => {
-      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
-      if (url.includes('/v1/assets?')) {
-        return new Response(JSON.stringify({ items: [{ id: 1 }, { id: 2 }, { id: 96188 }] }), {
-          status: 200,
-        });
-      }
-      return new Response(
-        JSON.stringify({
-          type: 'TERRAIN',
-          url: 'https://assets.ion.cesium.com/1/',
-          accessToken: secretEndpointToken,
-          attributions: [{ html: '<span>© Cesium — Upgrade for commercial use.</span>' }],
-        }),
-        { status: 200 }
-      );
-    }) as typeof fetch,
-  });
-  assert.equal(ok.status, 'connected');
-  assert.equal(ok.accountAssetCount, 3);
-  assert.equal(ok.terrain.status, 'connected');
-  assert.equal(ok.imagery.status, 'connected');
-  assert.ok(ok.commercialNotice && ok.commercialNotice.includes('non-commercial'));
-  const serialized = JSON.stringify(ok);
-  assert.ok(!serialized.includes(secretEndpointToken));
-  assert.ok(!serialized.includes(FAKE_ION_TOKEN));
-  assert.ok(!serialized.includes('accessToken'));
 });
 
 test('SQLite migration, idempotent upsertFireHotspots, and ingestFirmsHotspots failure preservation', async () => {

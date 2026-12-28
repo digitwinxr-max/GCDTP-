@@ -6,6 +6,7 @@ import {
   GroundedBriefingResponse,
   requestGroundedBriefing,
 } from '../utils/recommendationsApi';
+import { SectionInfoButton } from './SectionInfoButton';
 
 interface AiAdvisorPanelProps {
   selectedAsset: AssetRecord | null;
@@ -134,14 +135,17 @@ export const AiAdvisorPanel: React.FC<AiAdvisorPanelProps> = ({
             </p>
           </div>
         </div>
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="Close AI Advisor"
-          className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg bg-slate-900 border border-slate-800 text-slate-300 hover:text-white cursor-pointer shrink-0"
-        >
-          <X className="w-4 h-4" />
-        </button>
+        <div className="flex items-center gap-1 shrink-0">
+          <SectionInfoButton guideId="advisor" align="right" />
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close AI Advisor"
+            className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg bg-slate-900 border border-slate-800 text-slate-300 hover:text-white cursor-pointer shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
       </div>
 
       <div className="flex-1 overflow-y-auto p-4 space-y-4 text-xs">

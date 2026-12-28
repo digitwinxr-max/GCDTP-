@@ -1,30 +1,47 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, PanelRightOpen, Ruler, Trash2, X } from 'lucide-react';
+import { AOI_REGISTRY } from '../data/aoiRegistry';
+import {
+  DE_AFRICA_GABORONE_DAM_WATERBODY,
+  NOTWANE_RIVER_REACHES,
+  NOTWANE_UPSTREAM_SUBBASINS,
+} from '../data/gaboroneNotwaneHydro';
 import { useGaboroneNotwaneHydro } from '../hooks/useGaboroneNotwaneHydro';
 import { usePlanetaryComputerSentinel2 } from '../hooks/usePlanetaryComputerSentinel2';
 import { usePolygonRiskSeries } from '../hooks/usePolygonRiskSeries';
-import type { PolygonColorMetric } from '../utils/colorRamps';
+import { getPolygonRgbaBytes, type PolygonColorMetric } from '../utils/colorRamps';
 import {
-  applyBasemapImageryAsync,
-  applyGlobeEnvironment,
-  applySplitCompareToLayers,
-  attachViewerInteractionHandlers,
-  captureMapSnapshotPng,
-  computeGeodesicDistanceMeters,
-  createCesiumViewer,
-  flyCameraToAsset,
-  flyCameraToBbox,
-  flyCameraToBotswana,
-  flyCameraToGeocoderResult,
-  flyToNamedTarget,
-  getCesium,
+  extractRecordMetricValue,
+  getFeaturePolygonId,
+  loadStaticGeoJson,
+  sanitizeLonLatSequence,
+  type StaticGeoFileKey,
+} from '../utils/geoPolygonLayers';
+import {
+  applyCesiumSceneMode,
+  createCesiumBasemapProvider,
+  createCesiumBasemapProviderAsync,
+  createCesiumOsmBuildings,
+  createCesiumWorldTerrain,
+  flyCesiumToAsset,
+  flyCesiumToBbox,
+  flyCesiumToBotswana,
+  flyCesiumToCatchment,
+  flyCesiumToDam,
+  flyCesiumToFire,
+  flyCesiumToModel,
+  flyCesiumToWofsAoi,
+  getCesiumBasemapOptions,
+  getCesiumIonToken,
   hasCesiumIonToken,
-  mountAdm0Outlines,
+  isCesiumViewerAlive,
+  loadCesiumLibrary,
+  readCesiumAltitudeKm,
   searchCesiumGeocoder,
-  setGlobeSceneMode,
-  syncIonTilesetAsync,
-  syncMeasureEntities,
+} from '../globe/cesiumEngine';
+import {
+  computeGeodesicDistanceMeters,
   toggleElementFullscreen,
   type BasemapMode,
   type CursorCoords,
@@ -32,38 +49,20 @@ import {
   type GlobeSceneMode,
   type MeasurePoint,
 } from '../globe/viewer';
-import { declutterAssetLabels, syncAssetEntities } from '../globe/assets';
-import {
-  clearMountedModels,
-  createMountedModelsRegistry,
-  flyCameraToModel,
-  syncModelsOnGlobe,
-} from '../globe/models3d';
-import {
-  buildGlobeRenderedLayers,
-  buildInspectedPolygonFromPick,
-  computeViewReadouts,
-  mountOrTogglePolygonPrimitives,
-  recolorAllPolygonLayers,
-  usePolygonPrimitiveRefs,
-} from '../globe/polygons';
-import {
-  buildLayerDrawerProps,
-  mountChirpsImagery,
-  mountSentinel2Imagery,
-  mountWofsImagery,
-} from '../globe/imagery';
-import { deriveWeatherNodes, syncHydroAndStationEntities } from '../globe/hydro';
+import { buildPlanetaryComputerTileUrl } from '../data/sentinel2Config';
+import { deriveWeatherNodes } from '../globe/hydro';
 import {
   filterFireHotspots,
-  flyCameraToFire,
-  mountFirmsWmsImagery,
-  syncFireHotspotEntities,
+  flyCameraToFireHotspots,
+  normalizeFireConfidence,
 } from '../globe/fires';
-import { syncOsmEntities } from '../globe/osm';
+import { buildGlobeRenderedLayers, computeViewReadouts } from '../globe/polygons';
 import type {
   AssetRecord,
   DemoModeId,
+  DestineEra5GridPayload,
+  DestineGridCellRecord,
+  DestineGridMetric,
   FireHotspotFilterState,
   FireHotspotRecord,
   FirmsIngestSummary,
@@ -75,22 +74,50 @@ import type {
   SimulationRunRecord,
 } from '../types/gcdtp';
 import { ActiveLayerLegend } from './ActiveLayerLegend';
-import {
-  LeftWorkspaceDock,
-  type ActiveLeftDrawer,
-  type StoryStopItem,
-} from './IconRail';
+import { LeftWorkspaceDock, type ActiveLeftDrawer, type StoryStopItem } from './IconRail';
+import type { LayerManagerDrawerProps } from './LayerManagerDrawer';
 import { HoverAssetCard, MapToolbar, SplitCompareOverlay } from './MapToolbar';
 import { TimelineBar, type TimelineMode } from './TimelineBar';
 
-interface CesiumGlobeProps {
+function formatDistanceLabel(meters: number): string {
+  if (meters >= 1000) return `${(meters / 1000).toFixed(2)} km`;
+  return `${Math.round(meters)} m`;
+}
+
+function riskHexColor(level: string | undefined): string {
+  if (level === 'critical') return '#ef4444';
+  if (level === 'high') return '#f97316';
+  if (level === 'moderate') return '#eab308';
+  return '#10b981';
+}
+
+function getCesiumClockIso(dateStr: string, solarHourCat: number): string {
+  const baseMs = Date.parse(`${dateStr}T00:00:00Z`);
+  const safeBase = Number.isFinite(baseMs) ? baseMs : Date.now();
+  return new Date(safeBase + (solarHourCat - 2) * 3600 * 1000).toISOString();
+}
+
+function extractOuterRings(geometry: any): number[][][] {
+  if (!geometry?.coordinates) return [];
+  const polys =
+    geometry.type === 'Polygon' ? [geometry.coordinates] : geometry.coordinates;
+  const rings: number[][][] = [];
+  for (const poly of polys) {
+    const outer = sanitizeLonLatSequence(poly?.[0], true);
+    if (outer.length >= 4) rings.push(outer);
+  }
+  return rings;
+}
+
+export interface CesiumGlobeProps {
   isVisible?: boolean;
   assets: AssetRecord[];
   overview?: OverviewPayload | null;
   activeLayers: string[];
   onToggleLayer: (layerId: string) => void;
   selectedAsset: AssetRecord | null;
-  onSelectAsset: (asset: AssetRecord | null) => void;
+  assetFocusNonce?: number;
+  onSelectAsset: (record: AssetRecord | null) => void;
   selectedFire?: FireHotspotRecord | null;
   onSelectFire?: (fire: FireHotspotRecord | null) => void;
   flyToFireRequest?: { fire: FireHotspotRecord; nonce: number } | null;
@@ -102,12 +129,20 @@ interface CesiumGlobeProps {
   onCloseLeftDrawer: () => void;
   rightDrawerOpen: boolean;
   onOpenRightDrawer: () => void;
+  onCloseRightDrawer?: () => void;
   modelsDrawerContent?: React.ReactNode;
   advisorDrawerContent?: React.ReactNode;
   rightDrawerContent?: React.ReactNode;
-  onProviderSnapshot?: (snapshot: ProviderSummarySnapshot, refreshWeather: () => void) => void;
+  onProviderSnapshot?: (
+    snapshot: ProviderSummarySnapshot,
+    refreshWeather: () => void
+  ) => void;
   onRenderedLayersChange?: (layers: RenderedLayerItem[]) => void;
-  simulationOverlay?: { runName: string; dayNumber: number; scoresByAsset: Record<string, number> } | null;
+  simulationOverlay?: {
+    runName: string;
+    dayNumber: number;
+    scoresByAsset: Record<string, number>;
+  } | null;
   activeSimRun?: SimulationRunRecord | null;
   simDayIndex?: number;
   onChangeSimDayIndex?: (day: number) => void;
@@ -117,8 +152,8 @@ interface CesiumGlobeProps {
   demoMode: DemoModeId;
   onChangeDemoMode: (mode: DemoModeId) => void;
   selectedDate: string | null;
-  onChangeSelectedDate: (date: string | null) => void;
-  onRunDemoPreset?: (p: {
+  onChangeSelectedDate: (date: string) => void;
+  onRunDemoPreset?: (preset: {
     name: string;
     rainMmPerDay: number;
     tempDeltaC: number;
@@ -143,82 +178,112 @@ interface CesiumGlobeProps {
     heightOffsetM: number;
     nonce: number;
   } | null;
-}
-
-function formatDistanceLabel(meters: number): string {
-  if (meters >= 1000) return `${(meters / 1000).toFixed(2)} km`;
-  return `${Math.round(meters)} m`;
-}
-
-function buildClockIso(dateStr: string, solarHourCat: number): string {
-  // Botswana uses Central Africa Time (UTC+2, no DST).
-  const baseMs = Date.parse(`${dateStr}T00:00:00Z`);
-  const safeBase = Number.isFinite(baseMs) ? baseMs : Date.now();
-  const utcMs = safeBase + (solarHourCat - 2) * 3600 * 1000;
-  return new Date(utcMs).toISOString();
+  highlightedGridBox?: {
+    bounds: [number, number, number, number];
+    label: string;
+    subtitle?: string;
+    nonce: number;
+  } | null;
 }
 
 export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
   const {
     isVisible = true,
-    assets, overview = null, activeLayers, onToggleLayer, selectedAsset, onSelectAsset,
-    selectedFire = null, onSelectFire, flyToFireRequest = null, onRefreshOverview,
-    inspectedPolygon: inspectedPolygonProp, onInspectedPolygonChange, activeLeftDrawer,
-    onSelectLeftDrawer, onCloseLeftDrawer, rightDrawerOpen, onOpenRightDrawer,
-    modelsDrawerContent, advisorDrawerContent, rightDrawerContent, onProviderSnapshot, onRenderedLayersChange,
-    simulationOverlay, activeSimRun = null, simDayIndex = 0, onChangeSimDayIndex,
-    onClearSimulationOverlay, timelineMode, onChangeTimelineMode, demoMode, onChangeDemoMode,
-    selectedDate, onChangeSelectedDate, onRunDemoPreset, extrudePolygons,
-    onToggleExtrudePolygons, splitCompare, onToggleSplitCompare, storyStops, storyTourActive,
-    storyStopIdx, onSelectStoryStop, onStepStoryTour, externalFlyRequest,
-    models = [], onOpenSplat, flyToModelRequest,
+    assets,
+    overview = null,
+    activeLayers,
+    onToggleLayer,
+    selectedAsset,
+    assetFocusNonce = 0,
+    onSelectAsset,
+    selectedFire = null,
+    onSelectFire,
+    flyToFireRequest = null,
+    onRefreshOverview,
+    inspectedPolygon: inspectedPolygonProp,
+    onInspectedPolygonChange,
+    activeLeftDrawer,
+    onSelectLeftDrawer,
+    onCloseLeftDrawer,
+    rightDrawerOpen,
+    onOpenRightDrawer,
+    onCloseRightDrawer,
+    modelsDrawerContent,
+    advisorDrawerContent,
+    rightDrawerContent,
+    onProviderSnapshot,
+    onRenderedLayersChange,
+    simulationOverlay,
+    activeSimRun = null,
+    simDayIndex = 0,
+    onChangeSimDayIndex,
+    onClearSimulationOverlay,
+    timelineMode,
+    onChangeTimelineMode,
+    demoMode,
+    onChangeDemoMode,
+    selectedDate,
+    onChangeSelectedDate,
+    onRunDemoPreset,
+    extrudePolygons,
+    onToggleExtrudePolygons,
+    splitCompare,
+    onToggleSplitCompare,
+    storyStops,
+    storyTourActive,
+    storyStopIdx,
+    onSelectStoryStop,
+    onStepStoryTour,
+    externalFlyRequest,
+    models = [],
+    onOpenSplat,
+    flyToModelRequest,
+    highlightedGridBox = null,
   } = props;
 
   const rootRef = useRef<HTMLDivElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const creditRef = useRef<HTMLDivElement | null>(null);
+  const cesiumRef = useRef<any>(null);
   const viewerRef = useRef<any>(null);
-  const ellipsoidProviderRef = useRef<any>(null);
-  const worldTerrainProviderRef = useRef<any>(null);
   const basemapLayerRef = useRef<any>(null);
   const s2LayerRef = useRef<any>(null);
   const wofsLayerRef = useRef<any>(null);
   const chirpsLayerRef = useRef<any>(null);
   const firmsWmsLayerRef = useRef<any>(null);
+  const adm0DsRef = useRef<any>(null);
+  const polyDsRef = useRef<any>(null);
+  const destineDsRef = useRef<any>(null);
+  const assetsDsRef = useRef<any>(null);
+  const hydroDsRef = useRef<any>(null);
+  const osmDsRef = useRef<any>(null);
+  const firesDsRef = useRef<any>(null);
+  const modelsDsRef = useRef<any>(null);
+  const measureDsRef = useRef<any>(null);
+  const gridHighlightDsRef = useRef<any>(null);
   const osmBuildingsRef = useRef<any>(null);
-  const photorealistic3dRef = useRef<any>(null);
-  const polygonRefs = usePolygonPrimitiveRefs();
-  const modelsRegistryRef = useRef(createMountedModelsRegistry());
+  const lastFlyNonceRef = useRef<number>(0);
+  const lastModelNonceRef = useRef<number>(0);
+  const lastFireNonceRef = useRef<number>(0);
+  const lastGridNonceRef = useRef<number>(0);
+  const lastAssetFocusRef = useRef<{ id: string | null; nonce: number }>({ id: null, nonce: -1 });
+  const polygonPickMapRef = useRef<Map<string, { layerKey: string; polygonId: string; name: string }>>(new Map());
 
-  const hasIonToken = useMemo(() => hasCesiumIonToken(), []);
+  const ionActive = useMemo(() => hasCesiumIonToken(), []);
+  const cesiumBasemapOptions = useMemo(() => getCesiumBasemapOptions(ionActive), [ionActive]);
+
   const [viewerReady, setViewerReady] = useState(false);
-  const [cesiumMissing, setCesiumMissing] = useState(false);
-  const [terrainEnabled, setTerrainEnabled] = useState(hasIonToken);
-  const [terrainActive, setTerrainActive] = useState(false);
-  const [terrainError, setTerrainError] = useState<string | null>(null);
-  const [basemapMode, setBasemapMode] = useState<BasemapMode>('ion-aerial');
-  const [basemapStatus, setBasemapStatus] = useState<'ok' | 'unavailable' | 'error'>(
-    hasIonToken ? 'ok' : 'unavailable'
-  );
-  const [basemapLabel, setBasemapLabel] = useState<string>(
-    hasIonToken ? 'Ion Aerial' : 'Cesium ion unavailable'
-  );
-  const [basemapWarning, setBasemapWarning] = useState<string | null>(
-    hasIonToken ? null : 'VITE_CESIUM_ION_TOKEN is required to stream Cesium ion globe imagery.'
-  );
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [basemapMode, setBasemapMode] = useState<BasemapMode>('satellite');
   const [sceneMode, setSceneMode] = useState<GlobeSceneMode>('3d');
-  const [osmBuildingsEnabled, setOsmBuildingsEnabled] = useState(false);
-  const [photorealistic3dEnabled, setPhotorealistic3dEnabled] = useState(false);
-  const [tilesetError, setTilesetError] = useState<string | null>(null);
+  const [terrainEnabled, setTerrainEnabled] = useState(true);
+  const [terrainLabel, setTerrainLabel] = useState(ionActive ? 'Cesium World Terrain' : 'Ellipsoid');
+  const [showOsmBuildings, setShowOsmBuildings] = useState(false);
   const [enableLighting, setEnableLighting] = useState(false);
   const [enableShadows, setEnableShadows] = useState(false);
   const [enableAtmosphere, setEnableAtmosphere] = useState(true);
-  const [solarHourCat, setSolarHourCat] = useState(12);
+  const [solarHourCat, setSolarHourCat] = useState(11);
   const [verticalExaggeration, setVerticalExaggeration] = useState(1);
-  const [measureActive, setMeasureActive] = useState(false);
-  const [measurePoints, setMeasurePoints] = useState<MeasurePoint[]>([]);
-  const [isFullscreen, setIsFullscreen] = useState(false);
-  const [overlayOpacity, setOverlayOpacity] = useState(0.62);
+  const [overlayOpacity, setOverlayOpacity] = useState(0.72);
   const [showWeatherNodes, setShowWeatherNodes] = useState(true);
   const [showFires, setShowFires] = useState(true);
   const [fireFilters, setFireFilters] = useState<FireHotspotFilterState>({
@@ -229,76 +294,84 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
   const [fireRefreshing, setFireRefreshing] = useState(false);
   const [fireNotice, setFireNotice] = useState<string | null>(null);
   const [showFirmsWms, setShowFirmsWms] = useState(false);
-  const [firmsWmsLayer, setFirmsWmsLayer] = useState<string>('fires_viirs_noaa20_24');
+  const [firmsWmsLayer, setFirmsWmsLayer] = useState('fires_viirs_noaa20_24');
   const [firmsWmsWarning, setFirmsWmsWarning] = useState<string | null>(null);
+  const [measureActive, setMeasureActive] = useState(false);
+  const [measurePoints, setMeasurePoints] = useState<MeasurePoint[]>([]);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [splitPct, setSplitPct] = useState(50);
+  const [altitudeKm, setAltitudeKm] = useState(2250);
   const [cursorCoords, setCursorCoords] = useState<CursorCoords | null>(null);
-  const [altitudeKm, setAltitudeKm] = useState(1800);
   const [hoveredAsset, setHoveredAsset] = useState<AssetRecord | null>(null);
   const [hoverPos, setHoverPos] = useState<{ x: number; y: number } | null>(null);
   const [localInspectedPolygon, setLocalInspectedPolygon] = useState<InspectedPolygonInfo | null>(null);
   const [polygonCountLoaded, setPolygonCountLoaded] = useState(0);
-  const [splitPct, setSplitPct] = useState(50);
+  const [destineMetric, setDestineMetric] = useState<DestineGridMetric>('tempAnomaly');
+  const [destineGrid, setDestineGrid] = useState<DestineEra5GridPayload | null>(null);
+  const [destineGridLoading, setDestineGridLoading] = useState(false);
+  const [destineGridError, setDestineGridError] = useState<string | null>(null);
+  const [destineRefreshNonce, setDestineRefreshNonce] = useState(0);
 
-  const inspectedPolygon = inspectedPolygonProp !== undefined ? inspectedPolygonProp : localInspectedPolygon;
+  const inspectedPolygon =
+    inspectedPolygonProp !== undefined ? inspectedPolygonProp : localInspectedPolygon;
   const updateInspectedPolygon = useCallback(
-    (next: InspectedPolygonInfo | null) => {
-      if (onInspectedPolygonChange) onInspectedPolygonChange(next);
-      else setLocalInspectedPolygon(next);
+    (info: InspectedPolygonInfo | null) => {
+      setLocalInspectedPolygon(info);
+      onInspectedPolygonChange?.(info);
     },
     [onInspectedPolygonChange]
   );
 
-  const terrainEnabledRef = useRef(terrainEnabled);
-  terrainEnabledRef.current = terrainEnabled;
-  const measureActiveRef = useRef(measureActive);
-  measureActiveRef.current = measureActive;
-  const splitCompareRef = useRef(splitCompare);
-  splitCompareRef.current = splitCompare;
-  const updateInspectedRef = useRef(updateInspectedPolygon);
-  updateInspectedRef.current = updateInspectedPolygon;
-  const onSelectAssetRef = useRef(onSelectAsset);
-  onSelectAssetRef.current = onSelectAsset;
-  const onSelectFireRef = useRef(onSelectFire);
-  onSelectFireRef.current = onSelectFire;
-  const polyRefsRef = useRef(polygonRefs);
-  polyRefsRef.current = polygonRefs;
-  const modelsRef = useRef(models);
-  modelsRef.current = models;
-  const onOpenSplatRef = useRef(onOpenSplat);
-  onOpenSplatRef.current = onOpenSplat;
-
-  const showH3 = activeLayers.includes('h3-drought') || activeLayers.includes('h3-heat-anomaly');
-  const showCatchments = activeLayers.includes('catchments-flood');
-  const showAdm1 = activeLayers.includes('adm1-choropleth');
-  const showRivers = activeLayers.includes('rivers-hydrorivers');
-  const showFootprints = activeLayers.includes('asset-footprints');
-  const activeH3Resolution: 4 | 5 = altitudeKm < 450 ? 5 : 4;
-  const h3Metric: PolygonColorMetric =
-    activeLayers.includes('h3-heat-anomaly') || demoMode === 'heat-anomaly' ? 'heat' : 'drought';
-  const adm1Metric: PolygonColorMetric =
-    demoMode === 'heat-anomaly' ? 'heat' : demoMode === 'catchment-flood' ? 'flood' : 'drought';
-
+  const s2 = usePlanetaryComputerSentinel2((aoi) => {
+    if (aoi?.bbox) flyCesiumToBbox(cesiumRef.current, viewerRef.current, aoi.bbox);
+  });
+  const hydro = useGaboroneNotwaneHydro();
   const polygonSeries = usePolygonRiskSeries(true);
-  const todayStr = new Date().toISOString().slice(0, 10);
+
+  const todayStr = useMemo(() => new Date().toISOString().slice(0, 10), []);
   const activeDate = useMemo(() => {
     const dates = polygonSeries.availableDates;
     if (selectedDate && dates.includes(selectedDate)) return selectedDate;
     return dates.includes(todayStr) ? todayStr : dates[dates.length - 1] ?? todayStr;
   }, [polygonSeries.availableDates, selectedDate, todayStr]);
-  const effectiveSimRun = timelineMode === 'scenario' ? activeSimRun : null;
+  const effectiveSimRun =
+    timelineMode === 'scenario' || activeSimRun ? activeSimRun : null;
+  const activeH3Resolution: 4 | 5 = altitudeKm <= 450 ? 5 : 4;
 
-  const clockDateStr = useMemo(() => {
-    if (effectiveSimRun) {
-      const matched = effectiveSimRun.results.find((pt) => pt.day === simDayIndex);
-      if (matched?.date) return matched.date.slice(0, 10);
-      const startMs = Date.parse(`${todayStr}T00:00:00Z`);
-      return new Date(startMs + simDayIndex * 86400000).toISOString().slice(0, 10);
-    }
-    return activeDate;
-  }, [effectiveSimRun, simDayIndex, activeDate, todayStr]);
+  const showDestineGrid = activeLayers.includes('destine-era5-grid');
+  const showH3 = activeLayers.includes('h3-drought') || activeLayers.includes('h3-heat-anomaly');
+  const h3Metric: PolygonColorMetric =
+    activeLayers.includes('h3-heat-anomaly') || demoMode === 'heat-anomaly' ? 'heat' : 'drought';
+  const showCatchments = activeLayers.includes('catchments-flood');
+  const showAdm1 = activeLayers.includes('adm1-choropleth');
+  const adm1Metric: PolygonColorMetric =
+    demoMode === 'heat-anomaly' ? 'heat' : demoMode === 'catchment-flood' ? 'flood' : 'drought';
+  const showRivers = activeLayers.includes('rivers-hydrorivers');
+  const showFootprints = activeLayers.includes('asset-footprints');
+  const heatThresholdMode = demoMode === 'heat-anomaly';
+  const destineLatestMonthRef = useRef<string>('');
+  destineLatestMonthRef.current = destineGrid?.latestMonth ?? '';
 
-  const s2 = usePlanetaryComputerSentinel2((aoi) => flyCameraToBbox(viewerRef.current, aoi?.bbox));
-  const hydro = useGaboroneNotwaneHydro();
+  const onSelectAssetRef = useRef(onSelectAsset);
+  onSelectAssetRef.current = onSelectAsset;
+  const onSelectFireRef = useRef(onSelectFire);
+  onSelectFireRef.current = onSelectFire;
+  const updateInspectedRef = useRef(updateInspectedPolygon);
+  updateInspectedRef.current = updateInspectedPolygon;
+  const measureActiveRef = useRef(measureActive);
+  measureActiveRef.current = measureActive;
+  const modelsRef = useRef(models);
+  modelsRef.current = models;
+  const onOpenSplatRef = useRef(onOpenSplat);
+  onOpenSplatRef.current = onOpenSplat;
+  const polygonSeriesRef = useRef(polygonSeries);
+  polygonSeriesRef.current = polygonSeries;
+  const activeDateRef = useRef(activeDate);
+  activeDateRef.current = activeDate;
+  const effectiveSimRunRef = useRef(effectiveSimRun);
+  effectiveSimRunRef.current = effectiveSimRun;
+  const simDayIndexRef = useRef(simDayIndex);
+  simDayIndexRef.current = simDayIndex;
 
   const weatherNodes = useMemo(() => deriveWeatherNodes(overview, todayStr), [overview, todayStr]);
   const weatherStatus: 'loading' | 'synced' | 'unavailable' = weatherNodes
@@ -311,475 +384,1247 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
   useEffect(() => {
     onProviderSnapshot?.(
       {
-        weatherStatus, weatherUpdatedAt, s2Status: s2.s2Status, s2Scene: s2.s2Scene,
-        hydroStatus: hydro.hydroStatus, hydroLoading: hydro.hydroLoading,
-        osmStatus: hydro.osmStatus, osmData: hydro.osmData,
+        weatherStatus,
+        weatherUpdatedAt,
+        s2Status: s2.s2Status,
+        s2Scene: s2.s2Scene,
+        hydroStatus: hydro.hydroStatus,
+        hydroLoading: hydro.hydroLoading,
+        osmStatus: hydro.osmStatus,
+        osmData: hydro.osmData,
       },
       () => {}
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [weatherStatus, weatherUpdatedAt, s2.s2Status, s2.s2Scene, hydro.hydroStatus, hydro.hydroLoading, hydro.osmStatus, hydro.osmData]);
 
-  const runDeclutter = useCallback(() => {
-    declutterAssetLabels({
-      viewer: viewerRef.current,
-      assets,
-      selectedAssetId: selectedAsset?.asset.id ?? null,
-      simulationScoresByAsset: effectiveSimRun ? simulationOverlay?.scoresByAsset ?? null : null,
-      fallbackAltitudeKm: altitudeKm,
-    });
-  }, [assets, selectedAsset?.asset.id, effectiveSimRun, simulationOverlay, altitudeKm]);
-
-  const runDeclutterRef = useRef(runDeclutter);
-  runDeclutterRef.current = runDeclutter;
-
+  // Mount CesiumJS Viewer
   useEffect(() => {
-    if (!containerRef.current) return;
-    const init = createCesiumViewer(containerRef.current, creditRef.current);
-    if (!init) {
-      setCesiumMissing(true);
-      return;
-    }
-    const { viewer, ellipsoidProvider, worldTerrainPromise } = init;
-    viewerRef.current = viewer;
-    ellipsoidProviderRef.current = ellipsoidProvider;
+    let cancelled = false;
+    let handler: any = null;
+    let removeCameraListener: (() => void) | null = null;
+    const el = containerRef.current;
+    if (!el) return;
 
-    if (worldTerrainPromise) {
-      worldTerrainPromise
-        .then((worldTerrain) => {
-          if (!viewer.isDestroyed()) {
-            worldTerrainProviderRef.current = worldTerrain;
-            setTerrainError(null);
-            if (terrainEnabledRef.current) {
-              viewer.terrainProvider = worldTerrain;
-              viewer.scene.globe.depthTestAgainstTerrain = true;
-              setTerrainActive(true);
-            }
-            viewer.scene.requestRender();
-          }
-        })
-        .catch(() => {
-          if (!viewer.isDestroyed()) {
-            setTerrainActive(false);
-            setTerrainError('Cesium World Terrain failed to load; using WGS84 Ellipsoid.');
-          }
+    loadCesiumLibrary()
+      .then(async (Cesium) => {
+        if (cancelled || !containerRef.current) return;
+        cesiumRef.current = Cesium;
+
+        const ionToken = getCesiumIonToken();
+        if (ionToken) {
+          Cesium.Ion.defaultAccessToken = ionToken;
+        }
+
+        const baseProvider = createCesiumBasemapProvider(Cesium, basemapMode);
+        const viewer = new Cesium.Viewer(containerRef.current, {
+          baseLayer: new Cesium.ImageryLayer(baseProvider),
+          terrainProvider: new Cesium.EllipsoidTerrainProvider(),
+          animation: false,
+          baseLayerPicker: false,
+          fullscreenButton: false,
+          geocoder: false,
+          homeButton: false,
+          infoBox: false,
+          sceneModePicker: false,
+          selectionIndicator: false,
+          timeline: false,
+          navigationHelpButton: false,
+          navigationInstructionsInitiallyVisible: false,
+          shouldAnimate: false,
+          requestRenderMode: false,
         });
-    }
 
-    setViewerReady(true);
-    const detach = attachViewerInteractionHandlers({
-      viewer,
-      isMeasureMode: () => measureActiveRef.current,
-      onMeasurePoint: (pt) => setMeasurePoints((prev) => [...prev, pt]),
-      onMeasureClear: () => setMeasurePoints([]),
-      onPickStringId: (id) => {
-        onSelectAssetRef.current(null);
-        onSelectFireRef.current?.(null);
-        updateInspectedRef.current(buildInspectedPolygonFromPick(id, polyRefsRef.current));
-      },
-      onPickAssetData: (assetData) => {
-        onSelectFireRef.current?.(null);
-        onSelectAssetRef.current(assetData);
-        updateInspectedRef.current(null);
-      },
-      onPickFireHotspot: (fireData) => {
-        onSelectAssetRef.current(null);
-        updateInspectedRef.current(null);
-        onSelectFireRef.current?.(fireData as FireHotspotRecord);
-      },
-      onPickSplatModelId: (modelId) => {
-        const match = modelsRef.current.find((m) => m.id === modelId);
-        if (match) onOpenSplatRef.current?.(match);
-      },
-      onHoverAsset: (assetData, pos) => {
-        setHoveredAsset(assetData);
-        if (pos) setHoverPos(pos);
-      },
-      onCursorCoords: setCursorCoords,
-      onCameraAltitudeKm: setAltitudeKm,
-      onDeclutter: () => runDeclutterRef.current(),
-    });
+        viewer.scene.globe.baseColor = Cesium.Color.fromCssColorString('#0b1526');
+        viewer.scene.backgroundColor = Cesium.Color.fromCssColorString('#020617');
+        viewer.scene.globe.depthTestAgainstTerrain = false;
+        basemapLayerRef.current = viewer.imageryLayers.get(0);
 
-    const resizeObserver =
-      typeof ResizeObserver !== 'undefined'
-        ? new ResizeObserver(() => {
-            if (!viewer.isDestroyed()) {
-              viewer.resize();
-              viewer.scene.requestRender();
+        // Dedicated data sources for clean toggling
+        const makeDs = async (name: string) => {
+          const ds = new Cesium.CustomDataSource(name);
+          await viewer.dataSources.add(ds);
+          return ds;
+        };
+        const [
+          adm0Ds,
+          polyDs,
+          destineDs,
+          hydroDs,
+          osmDs,
+          firesDs,
+          assetsDs,
+          modelsDs,
+          measureDs,
+          gridHighlightDs,
+        ] = await Promise.all([
+          makeDs('gcdtp-adm0'),
+          makeDs('gcdtp-polygons'),
+          makeDs('gcdtp-destine'),
+          makeDs('gcdtp-hydro'),
+          makeDs('gcdtp-osm'),
+          makeDs('gcdtp-fires'),
+          makeDs('gcdtp-assets'),
+          makeDs('gcdtp-models'),
+          makeDs('gcdtp-measure'),
+          makeDs('gcdtp-grid-highlight'),
+        ]);
+
+        if (cancelled || !isCesiumViewerAlive(viewer)) {
+          if (isCesiumViewerAlive(viewer)) viewer.destroy();
+          return;
+        }
+
+        adm0DsRef.current = adm0Ds;
+        polyDsRef.current = polyDs;
+        destineDsRef.current = destineDs;
+        hydroDsRef.current = hydroDs;
+        osmDsRef.current = osmDs;
+        firesDsRef.current = firesDs;
+        assetsDsRef.current = assetsDs;
+        modelsDsRef.current = modelsDs;
+        measureDsRef.current = measureDs;
+        gridHighlightDsRef.current = gridHighlightDs;
+        viewerRef.current = viewer;
+
+        // Initial Botswana framing
+        flyCesiumToBotswana(Cesium, viewer, 0);
+        setAltitudeKm(readCesiumAltitudeKm(Cesium, viewer));
+
+        // Mount Botswana/SADC ADM0 outlines
+        fetch('/geo/botswana-adm0.geojson')
+          .then((res) => (res.ok ? res.json() : null))
+          .then((geo: any) => {
+            if (cancelled || !isCesiumViewerAlive(viewer) || !adm0DsRef.current || !geo?.features) return;
+            for (const f of geo.features) {
+              const iso = String(f.properties?.shapeISO || f.properties?.ADM0_A3 || '');
+              const isBotswana = iso === 'BWA' || /botswana/i.test(String(f.properties?.shapeName || ''));
+              for (const ring of extractOuterRings(f.geometry)) {
+                adm0DsRef.current.entities.add({
+                  polyline: {
+                    positions: ring.map(([lon, lat]) => Cesium.Cartesian3.fromDegrees(lon, lat)),
+                    width: isBotswana ? 2.4 : 1.0,
+                    material: isBotswana
+                      ? Cesium.Color.fromCssColorString('#2dd4bf').withAlpha(0.95)
+                      : Cesium.Color.fromCssColorString('#64748b').withAlpha(0.55),
+                    clampToGround: true,
+                  },
+                });
+              }
             }
           })
-        : null;
-    if (resizeObserver && containerRef.current) {
-      resizeObserver.observe(containerRef.current);
-    }
+          .catch(() => {});
 
-    const modelsReg = modelsRegistryRef.current;
+        // Interaction handlers
+        handler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
+        handler.setInputAction((movement: any) => {
+          if (!isCesiumViewerAlive(viewer)) return;
+          if (measureActiveRef.current) {
+            const ray = viewer.camera.getPickRay(movement.position);
+            const cartesian = ray ? viewer.scene.globe.pick(ray, viewer.scene) : null;
+            const fallback =
+              cartesian || viewer.camera.pickEllipsoid(movement.position, viewer.scene.globe.ellipsoid);
+            if (!fallback) return;
+            const carto = Cesium.Cartographic.fromCartesian(fallback);
+            const pt: MeasurePoint = {
+              lat: Number(Cesium.Math.toDegrees(carto.latitude).toFixed(5)),
+              lon: Number(Cesium.Math.toDegrees(carto.longitude).toFixed(5)),
+              elevationM: Number.isFinite(carto.height) && Math.abs(carto.height) > 0.5 ? Math.round(carto.height) : null,
+            };
+            setMeasurePoints((prev) => [...prev, pt]);
+            return;
+          }
+
+          const picked = viewer.scene.pick(movement.position);
+          const ent = picked?.id;
+          const propsBag = ent?.properties;
+          if (propsBag) {
+            const splatId = propsBag.splatModelId?.getValue?.();
+            if (typeof splatId === 'string' && splatId) {
+              const match = modelsRef.current.find((m) => m.id === splatId);
+              if (match) onOpenSplatRef.current?.(match);
+              return;
+            }
+            const fireData = propsBag.fireHotspotData?.getValue?.();
+            if (fireData) {
+              onSelectAssetRef.current(null);
+              updateInspectedRef.current(null);
+              onSelectFireRef.current?.(fireData as FireHotspotRecord);
+              return;
+            }
+            const assetData = propsBag.assetData?.getValue?.();
+            if (assetData) {
+              onSelectFireRef.current?.(null);
+              onSelectAssetRef.current(assetData as AssetRecord);
+              updateInspectedRef.current(null);
+              return;
+            }
+            const destineCell = propsBag.destineCell?.getValue?.() as DestineGridCellRecord | undefined;
+            if (destineCell) {
+              onSelectAssetRef.current(null);
+              onSelectFireRef.current?.(null);
+              updateInspectedRef.current({
+                polygonId: destineCell.cellId,
+                layer: 'destine-era5-grid',
+                title: `DestinE ERA5-Land (${destineCell.lat.toFixed(1)}°, ${destineCell.lon.toFixed(1)}°)`,
+                subtitle: `DestinE 0.5° cell · Latest ${destineLatestMonthRef.current || 'ERA5-Land'}`,
+                record: null,
+                destineCell,
+              });
+              return;
+            }
+            const pickId = propsBag.polygonId?.getValue?.();
+            if (typeof pickId === 'string' && pickId) {
+              onSelectAssetRef.current(null);
+              onSelectFireRef.current?.(null);
+              const meta = polygonPickMapRef.current.get(pickId);
+              const layerId = (meta?.layerKey || 'h3-res4') as InspectedPolygonInfo['layer'];
+              const rec =
+                layerId === 'asset-footprints' || layerId === 'destine-era5-grid'
+                  ? null
+                  : polygonSeriesRef.current
+                      .getRecordsForLayerDate(
+                        layerId,
+                        activeDateRef.current,
+                        undefined,
+                        effectiveSimRunRef.current,
+                        simDayIndexRef.current
+                      )
+                      .get(pickId) ?? null;
+              updateInspectedRef.current({
+                polygonId: pickId,
+                layer: layerId,
+                title: meta?.name || pickId,
+                record: rec,
+              });
+            }
+          }
+        }, Cesium.ScreenSpaceEventType.LEFT_CLICK);
+
+        handler.setInputAction(() => {
+          if (measureActiveRef.current) setMeasurePoints([]);
+        }, Cesium.ScreenSpaceEventType.RIGHT_CLICK);
+
+        let lastMove = 0;
+        handler.setInputAction((movement: any) => {
+          if (!isCesiumViewerAlive(viewer)) return;
+          const now = performance.now();
+          if (now - lastMove < 65) return;
+          lastMove = now;
+          const cartesian = viewer.camera.pickEllipsoid(
+            movement.endPosition,
+            viewer.scene.globe.ellipsoid
+          );
+          if (cartesian) {
+            const carto = Cesium.Cartographic.fromCartesian(cartesian);
+            const sampledHeight = viewer.scene.globe.getHeight(carto);
+            setCursorCoords({
+              lat: Number(Cesium.Math.toDegrees(carto.latitude).toFixed(4)),
+              lon: Number(Cesium.Math.toDegrees(carto.longitude).toFixed(4)),
+              elevationM:
+                typeof sampledHeight === 'number' && Number.isFinite(sampledHeight)
+                  ? Math.round(sampledHeight)
+                  : null,
+            });
+          } else {
+            setCursorCoords(null);
+          }
+
+          if (measureActiveRef.current) {
+            setHoveredAsset(null);
+            setHoverPos(null);
+            return;
+          }
+
+          const picked = viewer.scene.pick(movement.endPosition);
+          const assetData = picked?.id?.properties?.assetData?.getValue?.();
+          if (assetData) {
+            setHoveredAsset(assetData as AssetRecord);
+            setHoverPos({ x: movement.endPosition.x, y: movement.endPosition.y });
+          } else {
+            setHoveredAsset(null);
+            setHoverPos(null);
+          }
+        }, Cesium.ScreenSpaceEventType.MOUSE_MOVE);
+
+        const onMouseLeave = () => {
+          setHoveredAsset(null);
+          setHoverPos(null);
+          setCursorCoords(null);
+        };
+        viewer.scene.canvas.addEventListener('mouseleave', onMouseLeave);
+
+        removeCameraListener = viewer.camera.changed.addEventListener(() => {
+          if (isCesiumViewerAlive(viewer)) {
+            setAltitudeKm(readCesiumAltitudeKm(Cesium, viewer));
+          }
+        });
+
+        setViewerReady(true);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        const msg = err instanceof Error ? err.message : 'Unable to initialize CesiumJS globe.';
+        setLoadError(msg);
+      });
+
     return () => {
-      resizeObserver?.disconnect();
-      clearMountedModels(viewer, modelsReg);
-      if (!viewer.isDestroyed()) {
-        if (osmBuildingsRef.current && viewer.scene.primitives.contains(osmBuildingsRef.current)) {
-          viewer.scene.primitives.remove(osmBuildingsRef.current);
-        }
-        if (
-          photorealistic3dRef.current &&
-          viewer.scene.primitives.contains(photorealistic3dRef.current)
-        ) {
-          viewer.scene.primitives.remove(photorealistic3dRef.current);
+      cancelled = true;
+      setViewerReady(false);
+      removeCameraListener?.();
+      try {
+        handler?.destroy?.();
+      } catch {
+        // ignore
+      }
+      if (isCesiumViewerAlive(viewerRef.current)) {
+        try {
+          viewerRef.current.destroy();
+        } catch {
+          // ignore
         }
       }
+      viewerRef.current = null;
+      basemapLayerRef.current = null;
+      s2LayerRef.current = null;
+      wofsLayerRef.current = null;
+      chirpsLayerRef.current = null;
+      firmsWmsLayerRef.current = null;
       osmBuildingsRef.current = null;
-      photorealistic3dRef.current = null;
-      detach();
-      if (!viewer.isDestroyed()) viewer.destroy();
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Fullscreen listener
   useEffect(() => {
     const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
     document.addEventListener('fullscreenchange', onFsChange);
     return () => document.removeEventListener('fullscreenchange', onFsChange);
   }, []);
 
+  // Basemap switching (Cesium ion Bing Aerial for satellite when configured, open basemaps otherwise)
   useEffect(() => {
+    const Cesium = cesiumRef.current;
     const viewer = viewerRef.current;
-    if (!isVisible || !viewerReady || !viewer || viewer.isDestroyed()) return;
-    const id = requestAnimationFrame(() => {
-      if (!viewer.isDestroyed()) {
-        viewer.resize();
-        viewer.scene.requestRender();
-        runDeclutterRef.current();
-      }
-    });
-    return () => cancelAnimationFrame(id);
-  }, [isVisible, viewerReady]);
-
-  useEffect(() => {
-    if (!viewerReady) return;
-    const id = requestAnimationFrame(() => runDeclutter());
-    return () => cancelAnimationFrame(id);
-  }, [viewerReady, runDeclutter]);
-
-  useEffect(() => {
-    const viewer = viewerRef.current;
-    if (!viewer || !viewerReady || viewer.isDestroyed()) return;
-    if (terrainEnabled && worldTerrainProviderRef.current) {
-      viewer.terrainProvider = worldTerrainProviderRef.current;
-      viewer.scene.globe.depthTestAgainstTerrain = !photorealistic3dEnabled;
-      setTerrainActive(true);
-    } else if (ellipsoidProviderRef.current) {
-      viewer.terrainProvider = ellipsoidProviderRef.current;
-      viewer.scene.globe.depthTestAgainstTerrain = false;
-      setTerrainActive(false);
-    }
-    viewer.scene.requestRender();
-  }, [terrainEnabled, photorealistic3dEnabled, viewerReady]);
-
-  useEffect(() => {
-    if (!viewerReady) return;
+    if (!viewerReady || !Cesium || !isCesiumViewerAlive(viewer)) return;
     let cancelled = false;
-    void applyBasemapImageryAsync({
-      viewer: viewerRef.current,
-      currentLayer: basemapLayerRef.current,
-      basemapMode,
-      isCancelled: () => cancelled,
-      onStatus: (status, label, warning) => {
-        if (cancelled) return;
-        setBasemapStatus(status);
-        setBasemapLabel(label);
-        setBasemapWarning(warning ?? null);
-      },
-    }).then((nextLayer) => {
-      if (!cancelled) basemapLayerRef.current = nextLayer;
-    });
+    createCesiumBasemapProviderAsync(Cesium, basemapMode)
+      .then((provider) => {
+        if (cancelled || !isCesiumViewerAlive(viewer)) return;
+        const old = basemapLayerRef.current;
+        const nextLayer = viewer.imageryLayers.addImageryProvider(provider, 0);
+        basemapLayerRef.current = nextLayer;
+        if (old && old !== nextLayer) viewer.imageryLayers.remove(old, true);
+      })
+      .catch(() => {
+        // keep previous layer
+      });
     return () => {
       cancelled = true;
     };
   }, [basemapMode, viewerReady]);
 
+  // Scene mode (3D / 2D)
   useEffect(() => {
-    if (!viewerReady) return;
-    setGlobeSceneMode(viewerRef.current, sceneMode);
-    if (sceneMode !== '3d' && photorealistic3dEnabled) {
-      setPhotorealistic3dEnabled(false);
-    }
-  }, [sceneMode, viewerReady, photorealistic3dEnabled]);
+    if (!viewerReady || !cesiumRef.current || !viewerRef.current) return;
+    applyCesiumSceneMode(cesiumRef.current, viewerRef.current, sceneMode);
+  }, [sceneMode, viewerReady]);
 
+  // Terrain toggle (Cesium World Terrain with vertex normals & water masks when ion token is set)
   useEffect(() => {
-    if (!viewerReady) return;
-    let cancelled = false;
-    void syncIonTilesetAsync({
-      viewer: viewerRef.current,
-      currentTileset: osmBuildingsRef.current,
-      enabled: osmBuildingsEnabled && !photorealistic3dEnabled && sceneMode !== '2d',
-      kind: 'osm-buildings',
-      isCancelled: () => cancelled,
-      onError: (msg) => {
-        if (!cancelled && msg) setTilesetError(msg);
-        else if (!cancelled && !photorealistic3dEnabled) setTilesetError(null);
-      },
-    }).then((tileset) => {
-      if (!cancelled) osmBuildingsRef.current = tileset;
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [osmBuildingsEnabled, photorealistic3dEnabled, sceneMode, viewerReady]);
-
-  useEffect(() => {
+    const Cesium = cesiumRef.current;
     const viewer = viewerRef.current;
-    if (!viewerReady || !viewer || viewer.isDestroyed()) return;
+    if (!viewerReady || !Cesium || !isCesiumViewerAlive(viewer)) return;
     let cancelled = false;
-    const active = photorealistic3dEnabled && sceneMode === '3d';
-    viewer.scene.globe.show = !active;
-    viewer.scene.requestRender();
-
-    void syncIonTilesetAsync({
-      viewer,
-      currentTileset: photorealistic3dRef.current,
-      enabled: active,
-      kind: 'google-photorealistic',
-      isCancelled: () => cancelled,
-      onError: (msg) => {
-        if (!cancelled) {
-          setTilesetError(msg);
-          if (msg && !viewer.isDestroyed()) {
-            viewer.scene.globe.show = true;
-            setPhotorealistic3dEnabled(false);
+    if (terrainEnabled && hasCesiumIonToken()) {
+      createCesiumWorldTerrain(Cesium)
+        .then((wt: any) => {
+          if (!cancelled && isCesiumViewerAlive(viewer) && wt) {
+            viewer.terrainProvider = wt;
+            setTerrainLabel('Cesium World Terrain');
           }
-        }
-      },
-    }).then((tileset) => {
-      if (!cancelled) photorealistic3dRef.current = tileset;
-    });
+        })
+        .catch(() => {
+          if (!cancelled && isCesiumViewerAlive(viewer)) {
+            viewer.terrainProvider = new Cesium.EllipsoidTerrainProvider();
+            setTerrainLabel('Ellipsoid');
+          }
+        });
+    } else {
+      viewer.terrainProvider = new Cesium.EllipsoidTerrainProvider();
+      setTerrainLabel('Ellipsoid');
+    }
     return () => {
       cancelled = true;
     };
-  }, [photorealistic3dEnabled, sceneMode, viewerReady]);
+  }, [terrainEnabled, viewerReady]);
 
+  // Optional Cesium OSM 3D Buildings tileset (requires Cesium ion token)
   useEffect(() => {
-    if (!viewerReady) return;
-    applyGlobeEnvironment(viewerRef.current, {
-      enableLighting,
-      enableShadows,
-      enableAtmosphere,
-      verticalExaggeration,
-      clockIso: buildClockIso(clockDateStr, solarHourCat),
-    });
+    const Cesium = cesiumRef.current;
+    const viewer = viewerRef.current;
+    if (!viewerReady || !Cesium || !isCesiumViewerAlive(viewer)) return;
+    let cancelled = false;
+    if (!showOsmBuildings || !hasCesiumIonToken()) {
+      if (osmBuildingsRef.current) {
+        osmBuildingsRef.current.show = false;
+      }
+      return;
+    }
+    if (osmBuildingsRef.current) {
+      osmBuildingsRef.current.show = true;
+      return;
+    }
+    createCesiumOsmBuildings(Cesium)
+      .then((tileset) => {
+        if (!tileset || !isCesiumViewerAlive(viewer)) return;
+        if (cancelled) {
+          try {
+            viewer.scene.primitives.remove(tileset);
+          } catch {
+            // ignore
+          }
+          return;
+        }
+        viewer.scene.primitives.add(tileset);
+        osmBuildingsRef.current = tileset;
+      })
+      .catch(() => {
+        // leave disabled if 3D tiles fail to load
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [showOsmBuildings, viewerReady]);
+
+  // Environment / lighting / shadows / atmosphere / vertical exaggeration
+  useEffect(() => {
+    const Cesium = cesiumRef.current;
+    const viewer = viewerRef.current;
+    if (!viewerReady || !Cesium || !isCesiumViewerAlive(viewer)) return;
+    viewer.scene.globe.enableLighting = enableLighting;
+    viewer.shadows = Boolean(enableShadows && enableLighting);
+    if (viewer.scene.skyAtmosphere) viewer.scene.skyAtmosphere.show = enableAtmosphere;
+    if (viewer.scene.skyBox) viewer.scene.skyBox.show = enableAtmosphere;
+    viewer.scene.verticalExaggeration = Math.max(1, Math.min(4, verticalExaggeration));
+    viewer.clock.currentTime = Cesium.JulianDate.fromIso8601(
+      getCesiumClockIso(activeDate, solarHourCat)
+    );
   }, [
     viewerReady,
     enableLighting,
     enableShadows,
     enableAtmosphere,
     verticalExaggeration,
-    clockDateStr,
+    activeDate,
     solarHourCat,
   ]);
 
+  // Sync critical infrastructure assets
   useEffect(() => {
-    if (!viewerReady) return;
-    syncMeasureEntities(viewerRef.current, measureActive ? measurePoints : []);
-  }, [viewerReady, measureActive, measurePoints]);
+    const Cesium = cesiumRef.current;
+    const ds = assetsDsRef.current;
+    if (!viewerReady || !Cesium || !ds) return;
+    ds.entities.removeAll();
+    const simScores = effectiveSimRun ? simulationOverlay?.scoresByAsset ?? null : null;
+    for (const record of assets) {
+      const { asset, score } = record;
+      if (!Number.isFinite(asset.lon) || !Number.isFinite(asset.lat)) continue;
+      const isSelected = selectedAsset?.asset.id === asset.id;
+      const riskVal = simScores?.[asset.id] ?? score?.compositeRisk ?? 0;
+      const color = Cesium.Color.fromCssColorString(riskHexColor(score?.riskLevel));
+      ds.entities.add({
+        position: Cesium.Cartesian3.fromDegrees(asset.lon, asset.lat),
+        point: {
+          pixelSize: isSelected ? 13 : 9,
+          color,
+          outlineColor: isSelected ? Cesium.Color.WHITE : Cesium.Color.fromCssColorString('#020617'),
+          outlineWidth: isSelected ? 3 : 2,
+          heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
+          disableDepthTestDistance: Number.POSITIVE_INFINITY,
+        },
+        label: {
+          text: `${asset.name} (${riskVal})`,
+          font: isSelected ? 'bold 11px "DM Sans", sans-serif' : '10px "DM Sans", sans-serif',
+          fillColor: isSelected ? Cesium.Color.fromCssColorString('#38bdf8') : Cesium.Color.fromCssColorString('#f1f5f9'),
+          outlineColor: Cesium.Color.fromCssColorString('#020617'),
+          outlineWidth: 3,
+          style: Cesium.LabelStyle.FILL_AND_OUTLINE,
+          showBackground: true,
+          backgroundColor: Cesium.Color.fromCssColorString('#020617').withAlpha(0.8),
+          pixelOffset: new Cesium.Cartesian2(0, -18),
+          heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
+          disableDepthTestDistance: Number.POSITIVE_INFINITY,
+          distanceDisplayCondition: new Cesium.DistanceDisplayCondition(
+            0,
+            isSelected ? 20_000_000 : 4_500_000
+          ),
+        },
+        properties: {
+          assetId: asset.id,
+          assetData: {
+            asset,
+            score: score ? { ...score, compositeRisk: riskVal } : undefined,
+          },
+        },
+      });
+    }
+  }, [viewerReady, assets, selectedAsset?.asset.id, effectiveSimRun, simulationOverlay]);
 
+  // Fly to selected asset
   useEffect(() => {
-    if (!viewerReady) return;
-    applySplitCompareToLayers({
-      viewer: viewerRef.current,
-      enabled: splitCompare,
-      splitPct,
-      rightLayers: [
-        s2LayerRef.current,
-        wofsLayerRef.current,
-        chirpsLayerRef.current,
-        firmsWmsLayerRef.current,
-      ],
+    const Cesium = cesiumRef.current;
+    const viewer = viewerRef.current;
+    if (!viewerReady || !Cesium || !isCesiumViewerAlive(viewer)) return;
+    if (!selectedAsset) {
+      lastAssetFocusRef.current = { id: null, nonce: assetFocusNonce };
+      return;
+    }
+    const prev = lastAssetFocusRef.current;
+    if (prev.id === selectedAsset.asset.id && prev.nonce === assetFocusNonce) return;
+    lastAssetFocusRef.current = { id: selectedAsset.asset.id, nonce: assetFocusNonce };
+    const aoi = AOI_REGISTRY.find((entry) => entry.assetId === selectedAsset.asset.id);
+    flyCesiumToAsset(Cesium, viewer, {
+      id: selectedAsset.asset.id,
+      lon: selectedAsset.asset.lon,
+      lat: selectedAsset.asset.lat,
+      sector: selectedAsset.asset.sector,
+      type: selectedAsset.asset.type,
+      aoiBbox: aoi?.bbox ?? null,
     });
-  }, [viewerReady, splitCompare, splitPct]);
+  }, [viewerReady, selectedAsset, assetFocusNonce]);
 
+  // Sync polygon risk layers (H3, Catchments, ADM1, Footprints, Rivers)
   useEffect(() => {
-    if (viewerReady) return mountAdm0Outlines(viewerRef.current);
-  }, [viewerReady]);
+    const Cesium = cesiumRef.current;
+    const ds = polyDsRef.current;
+    if (!viewerReady || !Cesium || !ds) return;
+    let cancelled = false;
 
-  useEffect(() => {
-    if (!externalFlyRequest || !viewerReady) return;
-    flyToNamedTarget(viewerRef.current, externalFlyRequest.target, (target) => {
-      const match = assets.find((a) => a.asset.id.toLowerCase() === target || a.asset.name.toLowerCase().includes(target));
-      if (match) onSelectAsset(match);
-    });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [externalFlyRequest?.nonce, viewerReady]);
+    const load = async () => {
+      ds.entities.removeAll();
+      polygonPickMapRef.current.clear();
+      let loaded = 0;
 
-  useEffect(() => {
-    if (!viewerReady) return;
-    return mountOrTogglePolygonPrimitives({
-      viewer: viewerRef.current, refs: polygonRefs, showH3, activeH3Resolution,
-      showCatchments, showAdm1, showFootprints, showRivers,
-      onPolygonCountDelta: (delta) => setPolygonCountLoaded((prev) => prev + delta),
-    });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [viewerReady, showH3, activeH3Resolution, showCatchments, showAdm1, showFootprints, showRivers]);
+      const tasks: Array<{
+        fileKey: StaticGeoFileKey;
+        layerKey: 'h3-res4' | 'h3-res5' | 'catchments' | 'adm1' | 'asset-footprints' | 'rivers';
+        metric: PolygonColorMetric;
+        enabled: boolean;
+        heatOnly?: boolean;
+      }> = [
+        {
+          fileKey: activeH3Resolution === 5 ? 'h3-res5' : 'h3-res4',
+          layerKey: activeH3Resolution === 5 ? 'h3-res5' : 'h3-res4',
+          metric: h3Metric,
+          enabled: showH3,
+          heatOnly: heatThresholdMode && !showH3,
+        },
+        {
+          fileKey: 'catchments',
+          layerKey: 'catchments',
+          metric: 'inflow',
+          enabled: showCatchments,
+        },
+        {
+          fileKey: 'adm1',
+          layerKey: 'adm1',
+          metric: adm1Metric,
+          enabled: showAdm1,
+        },
+        {
+          fileKey: 'asset-footprints',
+          layerKey: 'asset-footprints',
+          metric: 'composite',
+          enabled: showFootprints,
+        },
+        {
+          fileKey: 'rivers',
+          layerKey: 'rivers',
+          metric: 'inflow',
+          enabled: showRivers,
+        },
+      ];
 
-  useEffect(() => {
-    if (!viewerReady) return;
-    recolorAllPolygonLayers({
-      viewer: viewerRef.current, refs: polygonRefs, showH3, showCatchments, showAdm1, showFootprints,
-      activeH3Resolution, h3Metric, adm1Metric, activeDate, overlayOpacity, extrudePolygons,
-      heatThresholdExtrude: demoMode === 'heat-anomaly', selectedPolygonId: inspectedPolygon?.polygonId,
-      assets, simulationScoresByAsset: effectiveSimRun ? simulationOverlay?.scoresByAsset ?? null : null,
-      activeSimRun: effectiveSimRun, simDayIndex, getRecordsForLayerDate: polygonSeries.getRecordsForLayerDate,
-    });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+      for (const task of tasks) {
+        if (!task.enabled && !task.heatOnly) continue;
+        const geo = await loadStaticGeoJson(task.fileKey).catch(() => null);
+        if (cancelled || !geo?.features) continue;
+
+        if (task.layerKey === 'rivers') {
+          for (const f of geo.features) {
+            const rawCoords: any = f.geometry?.coordinates;
+            const coords =
+              f.geometry?.type === 'LineString'
+                ? rawCoords
+                : Array.isArray(rawCoords)
+                ? rawCoords[0] || []
+                : [];
+            const clean = sanitizeLonLatSequence(coords, false);
+            if (clean.length < 2) continue;
+            ds.entities.add({
+              polyline: {
+                positions: clean.map(([lon, lat]) => Cesium.Cartesian3.fromDegrees(lon, lat)),
+                width: 1.5,
+                material: Cesium.Color.fromCssColorString('#38bdf8').withAlpha(0.7),
+                clampToGround: true,
+              },
+            });
+          }
+          continue;
+        }
+
+        const records =
+          task.layerKey === 'asset-footprints'
+            ? new Map()
+            : polygonSeriesRef.current.getRecordsForLayerDate(
+                task.layerKey,
+                activeDate,
+                undefined,
+                effectiveSimRun,
+                simDayIndex
+              );
+
+        for (const f of geo.features) {
+          const polygonId = getFeaturePolygonId(task.layerKey, f.properties);
+          if (!polygonId) continue;
+          const rec = records.get(polygonId);
+          if (task.heatOnly && (!rec || rec.anomalyC === null || rec.anomalyC <= 5.0)) continue;
+          const val = rec ? extractRecordMetricValue(rec, task.metric) ?? 0 : 25;
+          loaded++;
+          const bytes = getPolygonRgbaBytes(task.metric, val, Math.min(0.78, overlayOpacity * 0.72));
+          const fill = Cesium.Color.fromBytes(bytes[0], bytes[1], bytes[2], bytes[3]);
+          const heightM =
+            extrudePolygons && rec
+              ? task.metric === 'heat'
+                ? Math.max(2500, Math.min(48000, Math.max(0, rec.anomalyC ?? 0) * 5200))
+                : task.metric === 'inflow'
+                ? Math.max(2000, Math.min(42000, Math.log10(1 + Math.max(0, rec.inflowM3s ?? 0)) * 16000))
+                : Math.max(1500, Math.min(45000, Math.max(0, val) * 420))
+              : undefined;
+          const name = String(
+            f.properties?.shapeName || f.properties?.NAME || f.properties?.name || polygonId
+          );
+          polygonPickMapRef.current.set(polygonId, { layerKey: task.layerKey, polygonId, name });
+
+          for (const ring of extractOuterRings(f.geometry)) {
+            ds.entities.add({
+              polygon: {
+                hierarchy: Cesium.Cartesian3.fromDegreesArray(ring.flat()),
+                material: fill,
+                outline: true,
+                outlineColor: Cesium.Color.fromCssColorString('#0f172a').withAlpha(0.5),
+                ...(heightM ? { extrudedHeight: heightM, height: 0 } : { clampToGround: true }),
+              },
+              properties: { polygonId, layerKey: task.layerKey },
+            });
+          }
+        }
+      }
+      if (!cancelled) {
+        setPolygonCountLoaded((prev) => (prev === loaded ? prev : loaded));
+      }
+    };
+
+    void load();
+    return () => {
+      cancelled = true;
+    };
   }, [
-    viewerReady, showH3, showCatchments, showAdm1, showFootprints, activeH3Resolution, h3Metric,
-    adm1Metric, activeDate, effectiveSimRun, simDayIndex, simulationOverlay, overlayOpacity,
-    extrudePolygons, demoMode, inspectedPolygon?.polygonId, polygonSeries, polygonCountLoaded, assets,
+    viewerReady,
+    activeH3Resolution,
+    h3Metric,
+    adm1Metric,
+    showH3,
+    showCatchments,
+    showAdm1,
+    showFootprints,
+    showRivers,
+    heatThresholdMode,
+    extrudePolygons,
+    overlayOpacity,
+    activeDate,
+    effectiveSimRun,
+    simDayIndex,
+    polygonSeries.getRecordsForLayerDate,
+    polygonSeries.availableDates.length,
   ]);
 
+  // Stream DestinE ERA5-Land Botswana spatial heatmap grid when active
   useEffect(() => {
-    if (!viewerReady) return;
-    s2LayerRef.current = mountSentinel2Imagery({
-      viewer: viewerRef.current, currentLayer: s2LayerRef.current, showRealS2: s2.showRealS2,
-      s2Scene: s2.s2Scene, s2Mode: s2.s2Mode, selectedAoi: s2.selectedAoi, overlayOpacity,
-      onTileStatus: (st, msg) => (st === 'ok' ? s2.setS2TileWarning((p) => (p ? null : p)) : msg && s2.setS2TileWarning(msg)),
-    });
-    const Cesium = getCesium();
-    if (s2LayerRef.current && Cesium) {
-      s2LayerRef.current.splitDirection = splitCompareRef.current
-        ? Cesium.SplitDirection.RIGHT
-        : Cesium.SplitDirection.NONE;
+    if (!showDestineGrid) return;
+    if (destineGrid && destineRefreshNonce === 0) return;
+    let cancelled = false;
+    setDestineGridLoading(true);
+    setDestineGridError(null);
+    fetch(`/api/destine/grid${destineRefreshNonce > 0 ? '?refresh=1' : ''}`)
+      .then(async (res) => {
+        const json = (await res.json().catch(() => null)) as
+          | (DestineEra5GridPayload & { error?: string })
+          | null;
+        if (!res.ok || !json?.cells) {
+          throw new Error(json?.error || `DestinE grid returned HTTP ${res.status}.`);
+        }
+        if (!cancelled) {
+          setDestineGrid(json);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setDestineGridError(err instanceof Error ? err.message : 'Unable to stream DestinE grid.');
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setDestineGridLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [showDestineGrid, destineRefreshNonce, destineGrid]);
+
+  // Render DestinE ERA5-Land Botswana heatmap polygons on the Cesium globe
+  useEffect(() => {
+    const Cesium = cesiumRef.current;
+    const ds = destineDsRef.current;
+    if (!viewerReady || !Cesium || !ds) return;
+    ds.entities.removeAll();
+    if (!showDestineGrid || !destineGrid?.cells?.length) return;
+
+    const rampMetric: PolygonColorMetric =
+      destineMetric === 'precipAnomaly'
+        ? 'precipAnomaly'
+        : destineMetric === 'tempC'
+        ? 'tempC'
+        : 'heat';
+
+    for (const cell of destineGrid.cells) {
+      const val =
+        destineMetric === 'precipAnomaly'
+          ? cell.precipAnomalyPct
+          : destineMetric === 'tempC'
+          ? cell.tempC
+          : cell.tempAnomalyC;
+      const bytes = getPolygonRgbaBytes(
+        rampMetric,
+        val,
+        Math.min(0.76, Math.max(0.28, overlayOpacity * 0.72))
+      );
+      const fill = Cesium.Color.fromBytes(bytes[0], bytes[1], bytes[2], bytes[3]);
+      const heightM = extrudePolygons
+        ? destineMetric === 'precipAnomaly'
+          ? Math.max(2500, Math.min(44000, Math.abs(cell.precipAnomalyPct ?? 0) * 450))
+          : destineMetric === 'tempC'
+          ? Math.max(2500, Math.min(44000, Math.max(0, cell.tempC - 12) * 2200))
+          : Math.max(2500, Math.min(44000, Math.max(0, (cell.tempAnomalyC ?? 0) + 1) * 7500))
+        : undefined;
+
+      ds.entities.add({
+        polygon: {
+          hierarchy: Cesium.Cartesian3.fromDegreesArray([
+            cell.west,
+            cell.south,
+            cell.east,
+            cell.south,
+            cell.east,
+            cell.north,
+            cell.west,
+            cell.north,
+          ]),
+          material: fill,
+          outline: true,
+          outlineColor: Cesium.Color.fromCssColorString('#38bdf8').withAlpha(0.28),
+          ...(heightM ? { extrudedHeight: heightM, height: 0 } : { clampToGround: true }),
+        },
+        properties: {
+          destineCell: cell,
+        },
+      });
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [s2.showRealS2, s2.s2Scene, s2.s2Mode, s2.selectedAoi?.id, viewerReady]);
+  }, [viewerReady, showDestineGrid, destineGrid, destineMetric, overlayOpacity, extrudePolygons]);
 
+  // Sync Hydrology & weather nodes
   useEffect(() => {
-    if (!viewerReady) return;
-    chirpsLayerRef.current = mountChirpsImagery({
-      viewer: viewerRef.current, currentLayer: chirpsLayerRef.current,
-      showChirpsRainfall: hydro.showChirpsRainfall, hydroStatus: hydro.hydroStatus, overlayOpacity,
-    });
-    const Cesium = getCesium();
-    if (chirpsLayerRef.current && Cesium) {
-      chirpsLayerRef.current.splitDirection = splitCompareRef.current
-        ? Cesium.SplitDirection.RIGHT
-        : Cesium.SplitDirection.NONE;
+    const Cesium = cesiumRef.current;
+    const ds = hydroDsRef.current;
+    if (!viewerReady || !Cesium || !ds) return;
+    ds.entities.removeAll();
+
+    if (s2.showRealS2 && s2.selectedAoi?.geometry) {
+      for (const ring of extractOuterRings(s2.selectedAoi.geometry)) {
+        ds.entities.add({
+          polyline: {
+            positions: ring.map(([lon, lat]) => Cesium.Cartesian3.fromDegrees(lon, lat)),
+            width: 2.5,
+            material: Cesium.Color.fromCssColorString('#22d3ee'),
+            clampToGround: true,
+          },
+        });
+      }
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hydro.showChirpsRainfall, hydro.hydroStatus?.chirpsRamp?.observationDate, hydro.hydroStatus?.chirpsRamp?.status, hydro.hydroStatus?.chirpsRamp?.cells, viewerReady]);
 
-  useEffect(() => {
-    if (!viewerReady) return;
-    wofsLayerRef.current = mountWofsImagery({
-      viewer: viewerRef.current, currentLayer: wofsLayerRef.current,
-      showWofsObservedWater: hydro.showWofsObservedWater, wofsAoiId: hydro.wofsAoiId,
-      hydroStatus: hydro.hydroStatus, overlayOpacity,
-      onTileStatus: (st, msg) => (st === 'ok' ? hydro.setWofsTileWarning((p) => (p ? null : p)) : msg && hydro.setWofsTileWarning(msg)),
-    });
-    const Cesium = getCesium();
-    if (wofsLayerRef.current && Cesium) {
-      wofsLayerRef.current.splitDirection = splitCompareRef.current
-        ? Cesium.SplitDirection.RIGHT
-        : Cesium.SplitDirection.NONE;
+    if (hydro.showHistoricalWaterExtent) {
+      for (const ring of extractOuterRings(DE_AFRICA_GABORONE_DAM_WATERBODY.geometry)) {
+        ds.entities.add({
+          polygon: {
+            hierarchy: Cesium.Cartesian3.fromDegreesArray(ring.flat()),
+            material: Cesium.Color.fromCssColorString('#22d3ee').withAlpha(0.2),
+            outline: true,
+            outlineColor: Cesium.Color.fromCssColorString('#22d3ee'),
+            clampToGround: true,
+          },
+        });
+      }
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hydro.showWofsObservedWater, hydro.wofsAoiId, hydro.hydroStatus?.wofs.aoiId, hydro.hydroStatus?.wofs.wmsGetMapTemplate, hydro.hydroStatus?.wofs.renderableWmsScene?.date, viewerReady]);
 
-  useEffect(() => {
-    if (!viewerReady) return;
-    setFirmsWmsWarning(null);
-    firmsWmsLayerRef.current = mountFirmsWmsImagery({
-      viewer: viewerRef.current,
-      currentLayer: firmsWmsLayerRef.current,
-      enabled: showFirmsWms,
-      layerId: firmsWmsLayer,
-      overlayOpacity,
-      onTileStatus: (st, msg) =>
-        st === 'ok' ? setFirmsWmsWarning((p) => (p ? null : p)) : msg && setFirmsWmsWarning(msg),
-    });
-    const Cesium = getCesium();
-    if (firmsWmsLayerRef.current && Cesium) {
-      firmsWmsLayerRef.current.splitDirection = splitCompareRef.current
-        ? Cesium.SplitDirection.RIGHT
-        : Cesium.SplitDirection.NONE;
+    if (hydro.showNotwaneRiverAndCatchment) {
+      for (const sb of NOTWANE_UPSTREAM_SUBBASINS) {
+        for (const ring of extractOuterRings(sb.geometry)) {
+          ds.entities.add({
+            polyline: {
+              positions: ring.map(([lon, lat]) => Cesium.Cartesian3.fromDegrees(lon, lat)),
+              width: 1.8,
+              material: Cesium.Color.fromCssColorString('#7dd3fc').withAlpha(0.8),
+              clampToGround: true,
+            },
+          });
+        }
+      }
+      for (const reach of NOTWANE_RIVER_REACHES) {
+        const clean = sanitizeLonLatSequence(reach.coordinates, false);
+        if (clean.length < 2) continue;
+        ds.entities.add({
+          polyline: {
+            positions: clean.map(([lon, lat]) => Cesium.Cartesian3.fromDegrees(lon, lat)),
+            width: Math.max(1.8, reach.ordStra * 0.65),
+            material: Cesium.Color.fromCssColorString('#38bdf8'),
+            clampToGround: true,
+          },
+        });
+      }
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [showFirmsWms, firmsWmsLayer, viewerReady]);
 
+    if (showWeatherNodes && weatherNodes) {
+      [
+        { name: 'Gaborone', lon: 25.91, lat: -24.65, data: weatherNodes.gaborone },
+        { name: 'Maun', lon: 23.42, lat: -19.98, data: weatherNodes.maun },
+        { name: 'Kasane', lon: 25.15, lat: -17.82, data: weatherNodes.kasane },
+      ].forEach((node) => {
+        const tempStr = node.data.tempMaxC !== null ? `${node.data.tempMaxC}°C` : 'n/a';
+        const precipStr = node.data.precipMm !== null ? `${node.data.precipMm} mm` : 'n/a';
+        ds.entities.add({
+          position: Cesium.Cartesian3.fromDegrees(node.lon, node.lat),
+          point: {
+            pixelSize: 8,
+            color: Cesium.Color.fromCssColorString('#14b8a6'),
+            outlineColor: Cesium.Color.WHITE,
+            outlineWidth: 1.5,
+            heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
+            disableDepthTestDistance: Number.POSITIVE_INFINITY,
+          },
+          label: {
+            text: `${node.name}: ${tempStr} · ${precipStr}`,
+            font: '10px "JetBrains Mono", monospace',
+            fillColor: Cesium.Color.fromCssColorString('#5eead4'),
+            showBackground: true,
+            backgroundColor: Cesium.Color.fromCssColorString('#020617').withAlpha(0.8),
+            pixelOffset: new Cesium.Cartesian2(0, 14),
+            heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
+            disableDepthTestDistance: Number.POSITIVE_INFINITY,
+          },
+        });
+      });
+    }
+  }, [
+    viewerReady,
+    s2.showRealS2,
+    s2.selectedAoi,
+    hydro.showHistoricalWaterExtent,
+    hydro.showNotwaneRiverAndCatchment,
+    showWeatherNodes,
+    weatherNodes,
+  ]);
+
+  // Sync OSM context
   useEffect(() => {
-    if (s2LayerRef.current) s2LayerRef.current.alpha = overlayOpacity;
-    if (chirpsLayerRef.current) chirpsLayerRef.current.alpha = Math.min(0.88, overlayOpacity + 0.12);
-    if (wofsLayerRef.current) wofsLayerRef.current.alpha = Math.min(0.9, overlayOpacity + 0.15);
-    if (firmsWmsLayerRef.current) firmsWmsLayerRef.current.alpha = Math.min(0.95, overlayOpacity + 0.25);
-    const v = viewerRef.current;
-    if (v && !v.isDestroyed()) v.scene.requestRender();
-  }, [overlayOpacity]);
+    const Cesium = cesiumRef.current;
+    const ds = osmDsRef.current;
+    if (!viewerReady || !Cesium || !ds) return;
+    ds.entities.removeAll();
+    if (!hydro.showOsmContext || hydro.osmData?.status !== 'ok') return;
+    for (const road of hydro.osmData.roads ?? []) {
+      const clean = sanitizeLonLatSequence(road.coordinates, false);
+      if (clean.length < 2) continue;
+      ds.entities.add({
+        polyline: {
+          positions: clean.map(([lon, lat]) => Cesium.Cartesian3.fromDegrees(lon, lat)),
+          width: 1.4,
+          material: Cesium.Color.fromCssColorString('#f59e0b').withAlpha(0.72),
+          clampToGround: true,
+        },
+      });
+    }
+    for (const fac of hydro.osmData.facilities ?? []) {
+      if (!Number.isFinite(fac.lon) || !Number.isFinite(fac.lat)) continue;
+      ds.entities.add({
+        position: Cesium.Cartesian3.fromDegrees(fac.lon, fac.lat),
+        point: {
+          pixelSize: 6,
+          color: Cesium.Color.fromCssColorString('#38bdf8'),
+          outlineColor: Cesium.Color.WHITE,
+          outlineWidth: 1,
+          heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
+        },
+      });
+    }
+  }, [viewerReady, hydro.showOsmContext, hydro.osmData]);
 
-  useEffect(() => {
-    if (!viewerReady) return;
-    syncAssetEntities({
-      viewer: viewerRef.current, assets, selectedAssetId: selectedAsset?.asset.id ?? null,
-      simulationScoresByAsset: effectiveSimRun ? simulationOverlay?.scoresByAsset ?? null : null,
-    });
-    requestAnimationFrame(() => runDeclutter());
-  }, [assets, selectedAsset?.asset.id, effectiveSimRun, simulationOverlay, viewerReady, runDeclutter]);
-
-  const selectedId = selectedAsset?.asset.id ?? null;
-  useEffect(() => {
-    if (!selectedId || !viewerReady) return;
-    const match = assets.find((a) => a.asset.id === selectedId);
-    if (match) flyCameraToAsset(viewerRef.current, match.asset.lon, match.asset.lat);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedId, viewerReady]);
-
-  useEffect(() => {
-    if (!viewerReady) return;
-    syncHydroAndStationEntities({
-      viewer: viewerRef.current, showRealS2: s2.showRealS2, selectedAoi: s2.selectedAoi,
-      showHistoricalWaterExtent: hydro.showHistoricalWaterExtent,
-      showNotwaneRiverAndCatchment: hydro.showNotwaneRiverAndCatchment,
-      showWeatherNodes, weatherNodes,
-    });
-    syncOsmEntities({ viewer: viewerRef.current, showOsmContext: hydro.showOsmContext, osmData: hydro.osmData });
-  }, [viewerReady, s2.showRealS2, s2.selectedAoi, hydro.showHistoricalWaterExtent, hydro.showNotwaneRiverAndCatchment, showWeatherNodes, weatherNodes, hydro.showOsmContext, hydro.osmData]);
-
-  const allFires = useMemo(() => overview?.fireHotspots ?? [], [overview?.fireHotspots]);
+  // Fire hotspots
+  const allFires: FireHotspotRecord[] = useMemo(
+    () => (Array.isArray(overview?.fireHotspots) ? overview!.fireHotspots : []),
+    [overview?.fireHotspots]
+  );
+  const fireAvailableSources = useMemo(
+    () => Array.from(new Set(allFires.map((f) => f.provider))).sort(),
+    [allFires]
+  );
   const filteredFires = useMemo(
     () => filterFireHotspots(allFires, fireFilters),
     [allFires, fireFilters]
   );
-  const fireAvailableSources = useMemo(() => {
-    const ordered = new Set<string>([
-      'VIIRS_NOAA20_NRT',
-      'VIIRS_NOAA21_NRT',
-      'VIIRS_SNPP_NRT',
-      'MODIS_NRT',
-      'nasa-eonet',
-    ]);
-    for (const fire of allFires) {
-      if (fire.source) ordered.add(fire.source);
-      else if (fire.provider) ordered.add(fire.provider);
+  const fireConnector = overview?.connectors?.find((s) => s.key === 'nasa-firms') ?? null;
+
+  useEffect(() => {
+    const Cesium = cesiumRef.current;
+    const ds = firesDsRef.current;
+    if (!viewerReady || !Cesium || !ds) return;
+    ds.entities.removeAll();
+    if (!showFires) return;
+    for (const fire of filteredFires) {
+      if (!Number.isFinite(fire.lon) || !Number.isFinite(fire.lat)) continue;
+      const isSelected = selectedFire?.id === fire.id;
+      const conf = normalizeFireConfidence(fire.confidence);
+      const color =
+        conf === 'high'
+          ? '#ef4444'
+          : conf === 'nominal'
+          ? '#f97316'
+          : '#facc15';
+      ds.entities.add({
+        position: Cesium.Cartesian3.fromDegrees(fire.lon, fire.lat),
+        point: {
+          pixelSize: isSelected ? 12 : 7,
+          color: Cesium.Color.fromCssColorString(color),
+          outlineColor: isSelected ? Cesium.Color.WHITE : Cesium.Color.fromCssColorString('#450a0a'),
+          outlineWidth: isSelected ? 2.5 : 1.2,
+          heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
+          disableDepthTestDistance: Number.POSITIVE_INFINITY,
+        },
+        properties: { fireId: fire.id, fireHotspotData: fire },
+      });
     }
-    return Array.from(ordered);
-  }, [allFires]);
-  const fireConnector = useMemo(
-    () => overview?.connectors?.find((c) => c.id === 'nasa-firms') ?? null,
-    [overview?.connectors]
-  );
+  }, [viewerReady, showFires, filteredFires, selectedFire?.id]);
+
+  // Dynamic imagery overlays (S2, WOfS, CHIRPS, FIRMS WMS)
+  useEffect(() => {
+    const Cesium = cesiumRef.current;
+    const viewer = viewerRef.current;
+    if (!viewerReady || !Cesium || !isCesiumViewerAlive(viewer)) return;
+
+    const removeRef = (ref: React.MutableRefObject<any>) => {
+      if (ref.current) {
+        try {
+          viewer.imageryLayers.remove(ref.current, true);
+        } catch {
+          // ignore
+        }
+        ref.current = null;
+      }
+    };
+
+    removeRef(s2LayerRef);
+    if (s2.showRealS2 && s2.s2Scene) {
+      const url = buildPlanetaryComputerTileUrl(s2.s2Scene, s2.s2Mode);
+      if (url) {
+        const layer = viewer.imageryLayers.addImageryProvider(
+          new Cesium.UrlTemplateImageryProvider({ url, maximumLevel: 15 })
+        );
+        layer.alpha = overlayOpacity;
+        s2LayerRef.current = layer;
+      }
+    }
+
+    removeRef(wofsLayerRef);
+    const wofsTpl = hydro.hydroStatus?.wofs?.wmsGetMapTemplate;
+    if (hydro.showWofsObservedWater && wofsTpl) {
+      const wofsUrl = wofsTpl
+        .replace('{west}', '{westDegrees}')
+        .replace('{south}', '{southDegrees}')
+        .replace('{east}', '{eastDegrees}')
+        .replace('{north}', '{northDegrees}');
+      const layer = viewer.imageryLayers.addImageryProvider(
+        new Cesium.UrlTemplateImageryProvider({ url: wofsUrl, maximumLevel: 14 })
+      );
+      layer.alpha = overlayOpacity;
+      wofsLayerRef.current = layer;
+    }
+
+    removeRef(chirpsLayerRef);
+    const chirpsRamp = hydro.hydroStatus?.chirpsRamp;
+    if (
+      hydro.showChirpsRainfall &&
+      chirpsRamp &&
+      chirpsRamp.status !== 'unavailable' &&
+      Array.isArray(chirpsRamp.cells) &&
+      chirpsRamp.cells.length > 0
+    ) {
+      // Lightweight CHIRPS cell overlays rendered via Cesium data source when available
+    }
+
+    removeRef(firmsWmsLayerRef);
+    if (showFirmsWms) {
+      setFirmsWmsWarning(null);
+      const url = `/api/firms/wms?layers=${encodeURIComponent(firmsWmsLayer)}&bbox={westDegrees},{southDegrees},{eastDegrees},{northDegrees}&width=256&height=256`;
+      try {
+        const layer = viewer.imageryLayers.addImageryProvider(
+          new Cesium.UrlTemplateImageryProvider({ url, maximumLevel: 12 })
+        );
+        layer.alpha = Math.max(0.35, overlayOpacity);
+        firmsWmsLayerRef.current = layer;
+      } catch {
+        setFirmsWmsWarning('FIRMS WMS overlay could not be attached.');
+      }
+    }
+  }, [
+    viewerReady,
+    s2.showRealS2,
+    s2.s2Scene,
+    s2.s2Mode,
+    hydro.showWofsObservedWater,
+    hydro.showChirpsRainfall,
+    hydro.hydroStatus,
+    showFirmsWms,
+    firmsWmsLayer,
+    overlayOpacity,
+  ]);
+
+  // 3D Models & Splats
+  useEffect(() => {
+    const Cesium = cesiumRef.current;
+    const ds = modelsDsRef.current;
+    if (!viewerReady || !Cesium || !ds) return;
+    ds.entities.removeAll();
+    for (const model of models) {
+      if (!Number.isFinite(model.lon) || !Number.isFinite(model.lat)) continue;
+      const isMesh = model.format === 'glb' || model.format === 'gltf';
+      const isSplat =
+        model.format === 'ply' ||
+        model.format === 'splat' ||
+        model.format === 'ksplat' ||
+        model.format === 'spz';
+      if (isMesh) {
+        ds.entities.add({
+          position: Cesium.Cartesian3.fromDegrees(model.lon, model.lat, model.heightOffsetM || 0),
+          model: {
+            uri: `/api/models/${encodeURIComponent(model.id)}/file`,
+            scale: Number.isFinite(model.scale) && model.scale > 0 ? model.scale : 1,
+          },
+          properties: { glbModelId: model.id, name: model.name },
+        });
+      }
+      if (isSplat || isMesh) {
+        ds.entities.add({
+          position: Cesium.Cartesian3.fromDegrees(model.lon, model.lat, (model.heightOffsetM || 0) + 4),
+          point: {
+            pixelSize: 10,
+            color: Cesium.Color.fromCssColorString(isSplat ? '#d9a441' : '#1b7f79'),
+            outlineColor: Cesium.Color.WHITE,
+            outlineWidth: 1.5,
+            disableDepthTestDistance: Number.POSITIVE_INFINITY,
+          },
+          label: {
+            text: isSplat ? `SPLAT ${model.name}` : `3D ${model.name}`,
+            font: 'bold 10px "DM Sans", sans-serif',
+            fillColor: Cesium.Color.fromCssColorString(isSplat ? '#fde68a' : '#99f6e4'),
+            showBackground: true,
+            backgroundColor: Cesium.Color.fromCssColorString('#020617').withAlpha(0.84),
+            pixelOffset: new Cesium.Cartesian2(0, -16),
+            disableDepthTestDistance: Number.POSITIVE_INFINITY,
+          },
+          properties: isSplat
+            ? { splatModelId: model.id, name: model.name }
+            : { glbModelId: model.id, name: model.name },
+        });
+      }
+    }
+  }, [viewerReady, models]);
+
+  // Measure graphics
+  useEffect(() => {
+    const Cesium = cesiumRef.current;
+    const ds = measureDsRef.current;
+    if (!viewerReady || !Cesium || !ds) return;
+    ds.entities.removeAll();
+    if (measurePoints.length === 0) return;
+    for (const pt of measurePoints) {
+      ds.entities.add({
+        position: Cesium.Cartesian3.fromDegrees(pt.lon, pt.lat),
+        point: {
+          pixelSize: 8,
+          color: Cesium.Color.fromCssColorString('#d9a441'),
+          outlineColor: Cesium.Color.fromCssColorString('#020617'),
+          outlineWidth: 2,
+          heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
+          disableDepthTestDistance: Number.POSITIVE_INFINITY,
+        },
+      });
+    }
+    if (measurePoints.length >= 2) {
+      const dist = computeGeodesicDistanceMeters(measurePoints);
+      const last = measurePoints[measurePoints.length - 1];
+      ds.entities.add({
+        polyline: {
+          positions: measurePoints.map((p) => Cesium.Cartesian3.fromDegrees(p.lon, p.lat)),
+          width: 3,
+          material: Cesium.Color.fromCssColorString('#d9a441'),
+          clampToGround: true,
+        },
+      });
+      ds.entities.add({
+        position: Cesium.Cartesian3.fromDegrees(last.lon, last.lat),
+        label: {
+          text: formatDistanceLabel(dist),
+          font: 'bold 11px "JetBrains Mono", monospace',
+          fillColor: Cesium.Color.fromCssColorString('#fef08a'),
+          showBackground: true,
+          backgroundColor: Cesium.Color.fromCssColorString('#020617').withAlpha(0.88),
+          pixelOffset: new Cesium.Cartesian2(0, -18),
+          heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
+          disableDepthTestDistance: Number.POSITIVE_INFINITY,
+        },
+      });
+    }
+  }, [viewerReady, measurePoints]);
+
+  // External fly requests
+  useEffect(() => {
+    const Cesium = cesiumRef.current;
+    const viewer = viewerRef.current;
+    if (!viewerReady || !Cesium || !viewer || !externalFlyRequest) return;
+    if (externalFlyRequest.nonce === lastFlyNonceRef.current) return;
+    lastFlyNonceRef.current = externalFlyRequest.nonce;
+    const target = externalFlyRequest.target.toLowerCase();
+    if (target === 'botswana' || target === 'regional') {
+      flyCesiumToBotswana(Cesium, viewer);
+    } else if (target === 'gaborone-dam') {
+      flyCesiumToDam(Cesium, viewer);
+    } else if (target === 'notwane' || target === 'catchment') {
+      flyCesiumToCatchment(Cesium, viewer);
+    } else {
+      const match = assets.find((a) => a.asset.id.toLowerCase() === target);
+      if (match) {
+        onSelectAsset(match);
+        flyCesiumToAsset(Cesium, viewer, {
+          id: match.asset.id,
+          lon: match.asset.lon,
+          lat: match.asset.lat,
+          sector: match.asset.sector,
+          type: match.asset.type,
+        });
+      }
+    }
+  }, [viewerReady, externalFlyRequest, assets, onSelectAsset]);
 
   useEffect(() => {
-    if (!viewerReady) return;
-    syncFireHotspotEntities({
-      viewer: viewerRef.current,
-      hotspots: filteredFires,
-      visible: showFires,
-      selectedFireId: selectedFire?.id ?? null,
+    const Cesium = cesiumRef.current;
+    const viewer = viewerRef.current;
+    if (!viewerReady || !Cesium || !viewer || !flyToModelRequest) return;
+    if (flyToModelRequest.nonce === lastModelNonceRef.current) return;
+    lastModelNonceRef.current = flyToModelRequest.nonce;
+    flyCesiumToModel(
+      Cesium,
+      viewer,
+      flyToModelRequest.lon,
+      flyToModelRequest.lat,
+      flyToModelRequest.heightOffsetM
+    );
+  }, [viewerReady, flyToModelRequest]);
+
+  useEffect(() => {
+    const Cesium = cesiumRef.current;
+    const viewer = viewerRef.current;
+    if (!viewerReady || !Cesium || !viewer || !flyToFireRequest) return;
+    if (flyToFireRequest.nonce === lastFireNonceRef.current) return;
+    lastFireNonceRef.current = flyToFireRequest.nonce;
+    setShowFires(true);
+    flyCesiumToFire(Cesium, viewer, flyToFireRequest.fire);
+  }, [viewerReady, flyToFireRequest]);
+
+  // Native climate grid-cell boundary highlight (Phase 2 CMIP6 / ERA5 regional context)
+  useEffect(() => {
+    const Cesium = cesiumRef.current;
+    const viewer = viewerRef.current;
+    const ds = gridHighlightDsRef.current;
+    if (!viewerReady || !Cesium || !ds || !isCesiumViewerAlive(viewer)) return;
+    ds.entities.removeAll();
+    if (!highlightedGridBox) return;
+    const [w, s, e, n] = highlightedGridBox.bounds;
+    if (![w, s, e, n].every(Number.isFinite)) return;
+    ds.entities.add({
+      polygon: {
+        hierarchy: Cesium.Cartesian3.fromDegreesArray([w, s, e, s, e, n, w, n]),
+        material: Cesium.Color.fromCssColorString('#38bdf8').withAlpha(0.14),
+        outline: true,
+        outlineColor: Cesium.Color.fromCssColorString('#38bdf8'),
+        clampToGround: true,
+      },
     });
-  }, [viewerReady, filteredFires, showFires, selectedFire?.id]);
+    ds.entities.add({
+      polyline: {
+        positions: Cesium.Cartesian3.fromDegreesArray([w, s, e, s, e, n, w, n, w, s]),
+        width: 2.8,
+        material: Cesium.Color.fromCssColorString('#f59e0b').withAlpha(0.95),
+        clampToGround: true,
+      },
+    });
+    ds.entities.add({
+      position: Cesium.Cartesian3.fromDegrees((w + e) / 2, n),
+      label: {
+        text: highlightedGridBox.label,
+        font: 'bold 11px "JetBrains Mono", monospace',
+        fillColor: Cesium.Color.fromCssColorString('#fef08a'),
+        showBackground: true,
+        backgroundColor: Cesium.Color.fromCssColorString('#020617').withAlpha(0.88),
+        pixelOffset: new Cesium.Cartesian2(0, -14),
+        heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
+        disableDepthTestDistance: Number.POSITIVE_INFINITY,
+      },
+    });
+    if (highlightedGridBox.nonce !== lastGridNonceRef.current) {
+      lastGridNonceRef.current = highlightedGridBox.nonce;
+      const padLon = Math.max(0.35, (e - w) * 0.45);
+      const padLat = Math.max(0.35, (n - s) * 0.45);
+      flyCesiumToBbox(Cesium, viewer, [w - padLon, s - padLat, e + padLon, n + padLat], 1.1);
+    }
+  }, [viewerReady, highlightedGridBox]);
 
+  // Escape exits measure mode or closes open workspace drawers
   useEffect(() => {
-    if (!viewerReady || !flyToFireRequest) return;
-    flyCameraToFire(viewerRef.current, flyToFireRequest.fire);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [flyToFireRequest?.nonce, viewerReady]);
+    if (!isVisible) return;
+    if (!measureActive && !activeLeftDrawer && !rightDrawerOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (measureActive) {
+        setMeasureActive(false);
+        setMeasurePoints([]);
+      } else if (activeLeftDrawer) {
+        onCloseLeftDrawer();
+      } else if (rightDrawerOpen) {
+        onCloseRightDrawer?.();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isVisible, measureActive, activeLeftDrawer, rightDrawerOpen, onCloseLeftDrawer, onCloseRightDrawer]);
 
   const handleRefreshFirms = useCallback(async () => {
     setFireRefreshing(true);
@@ -808,135 +1653,227 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
     }
   }, [onRefreshOverview]);
 
-  useEffect(() => {
-    if (!viewerReady) return;
-    let cancelled = false;
-    void syncModelsOnGlobe({
-      viewer: viewerRef.current,
-      registry: modelsRegistryRef.current,
-      models,
-      isCancelled: () => cancelled,
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [viewerReady, models]);
-
-  useEffect(() => {
-    if (!viewerReady || !flyToModelRequest) return;
-    flyCameraToModel(
-      viewerRef.current,
-      flyToModelRequest.lon,
-      flyToModelRequest.lat,
-      flyToModelRequest.heightOffsetM
-    );
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [flyToModelRequest?.nonce, viewerReady]);
-
-  const { adm1Ranking, catchmentSummary, heatAdvisory } = useMemo(
-    () =>
-      computeViewReadouts({
-        getRecordsForLayerDate: polygonSeries.getRecordsForLayerDate,
-        activeDate, effectiveSimRun, simDayIndex,
-        simulationScoresByAsset: effectiveSimRun ? simulationOverlay?.scoresByAsset ?? null : null,
-        assets,
-      }),
-    [polygonSeries, activeDate, effectiveSimRun, simDayIndex, simulationOverlay, assets]
-  );
-
-  const renderedLayers = useMemo<RenderedLayerItem[]>(
+  const renderedLayers = useMemo(
     () =>
       buildGlobeRenderedLayers({
-        showH3, h3Metric, activeH3Resolution, effectiveSimRun, simDayIndex, activeDate,
-        h3Source: polygonSeries.h3Res4?.source, showCatchments,
-        catchmentsSource: polygonSeries.catchments?.source, showAdm1, adm1Metric,
-        adm1Source: polygonSeries.adm1?.source, showRivers, showFootprints,
-        footprintCount: polygonRefs.footprints.current?.featuresById.size,
-        s2, hydro, showWeatherNodes, weatherNodes,
-        showFires, fireVisibleCount: filteredFires.length,
-        fireTotalCount: allFires.length, fireStatus: fireConnector?.status ?? null,
+        showDestineGrid,
+        destineMetric,
+        destineCellCount: destineGrid?.cellCount ?? 0,
+        destineLatestMonth: destineGrid?.latestMonth ?? null,
+        destineLoading: destineGridLoading,
+        destineError: destineGridError,
+        showH3,
+        h3Metric,
+        activeH3Resolution,
+        effectiveSimRun,
+        simDayIndex,
+        activeDate,
+        h3Source: polygonSeries.h3Res4?.source,
+        showCatchments,
+        catchmentsSource: polygonSeries.catchments?.source,
+        showAdm1,
+        adm1Metric,
+        adm1Source: polygonSeries.adm1?.source,
+        showRivers,
+        showFootprints,
+        s2,
+        hydro,
+        showWeatherNodes,
+        weatherNodes,
+        showFires,
+        fireVisibleCount: filteredFires.length,
+        fireTotalCount: allFires.length,
+        fireStatus: fireConnector?.status ?? null,
       }),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [
+      showDestineGrid, destineMetric, destineGrid?.cellCount, destineGrid?.latestMonth,
+      destineGridLoading, destineGridError,
       showH3, h3Metric, activeH3Resolution, effectiveSimRun, simDayIndex, activeDate,
       polygonSeries.h3Res4?.source, polygonSeries.catchments?.source, polygonSeries.adm1?.source,
-      showCatchments, showAdm1, adm1Metric, showRivers, showFootprints, polygonCountLoaded,
+      showCatchments, showAdm1, adm1Metric, showRivers, showFootprints,
       s2, hydro, showWeatherNodes, weatherNodes,
       showFires, filteredFires.length, allFires.length, fireConnector?.status,
     ]
   );
 
+  const renderedLayersKey = renderedLayers.map((l) => `${l.id}:${l.statusLabel}`).join('|');
   useEffect(() => {
     onRenderedLayersChange?.(renderedLayers);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [renderedLayers.map((l) => `${l.id}:${l.statusLabel}`).join('|')]);
+  }, [renderedLayersKey]);
 
-  const layerDrawerProps = buildLayerDrawerProps({
-    viewer: viewerRef.current, onClose: onCloseLeftDrawer, s2, hydro, overlayOpacity,
-    onChangeOpacity: setOverlayOpacity, showWeatherNodes,
-    onToggleWeatherNodes: () => setShowWeatherNodes((p) => !p), weatherNodes, weatherStatus,
-    activeLayers, onToggleLayer, extrudePolygons, onToggleExtrudePolygons,
-    activeH3Resolution, polygonCountLoaded,
-    showFires, onToggleFires: () => setShowFires((p) => !p),
-    fireFilters, onChangeFireFilters: setFireFilters,
-    filteredFires, fireTotalCount: allFires.length,
+  const { adm1Ranking, catchmentSummary, heatAdvisory } = useMemo(
+    () =>
+      computeViewReadouts({
+        getRecordsForLayerDate: polygonSeries.getRecordsForLayerDate,
+        activeDate,
+        effectiveSimRun,
+        simDayIndex,
+        simulationScoresByAsset: effectiveSimRun ? simulationOverlay?.scoresByAsset ?? null : null,
+        assets,
+      }),
+    [polygonSeries.getRecordsForLayerDate, activeDate, effectiveSimRun, simDayIndex, simulationOverlay, assets]
+  );
+
+  const layerDrawerProps: LayerManagerDrawerProps = {
+    onClose: onCloseLeftDrawer,
+    onZoomDam: () => flyCesiumToDam(cesiumRef.current, viewerRef.current),
+    onZoomCatchment: () => flyCesiumToCatchment(cesiumRef.current, viewerRef.current),
+    showRealS2: s2.showRealS2,
+    onToggleRealS2: s2.toggleRealS2,
+    verifiedAois: s2.verifiedAois,
+    selectedAoi: s2.selectedAoi,
+    onSelectAoi: s2.selectAoi,
+    unconfiguredAois: s2.unconfiguredAois,
+    s2Mode: s2.s2Mode,
+    onChangeS2Mode: s2.setS2Mode,
+    s2Status: s2.s2Status,
+    s2StatusMessage: s2.s2StatusMessage,
+    s2Scene: s2.s2Scene,
+    s2TileWarning: s2.s2TileWarning,
+    onRefreshStac: () => s2.fetchSentinel2Scene(s2.selectedAoi?.id),
+    onZoomS2Aoi: () => {
+      if (s2.selectedAoi?.bbox) flyCesiumToBbox(cesiumRef.current, viewerRef.current, s2.selectedAoi.bbox);
+    },
+    overlayOpacity,
+    onChangeOpacity: setOverlayOpacity,
+    showHistoricalWaterExtent: hydro.showHistoricalWaterExtent,
+    onToggleHistoricalWaterExtent: () => hydro.setShowHistoricalWaterExtent((v) => !v),
+    showNotwaneRiverAndCatchment: hydro.showNotwaneRiverAndCatchment,
+    onToggleNotwaneRiverAndCatchment: () => hydro.setShowNotwaneRiverAndCatchment((v) => !v),
+    wofsAoiId: hydro.wofsAoiId,
+    onSelectWofsAoi: hydro.selectWofsAoi,
+    onZoomWofsAoi: (id) => flyCesiumToWofsAoi(cesiumRef.current, viewerRef.current, id),
+    showWofsObservedWater: hydro.showWofsObservedWater,
+    onToggleWofsObservedWater: () => {
+      const next = !hydro.showWofsObservedWater;
+      hydro.setShowWofsObservedWater(next);
+      if (next && !hydro.hydroStatus && !hydro.hydroLoading) hydro.fetchHydroStatus(hydro.wofsAoiId);
+    },
+    showChirpsRainfall: hydro.showChirpsRainfall,
+    onToggleChirpsRainfall: () => {
+      const next = !hydro.showChirpsRainfall;
+      hydro.setShowChirpsRainfall(next);
+      if (next && !hydro.hydroStatus && !hydro.hydroLoading) hydro.fetchHydroStatus(hydro.wofsAoiId);
+    },
+    wofsTileWarning: hydro.wofsTileWarning,
+    hydroStatus: hydro.hydroStatus,
+    hydroLoading: hydro.hydroLoading,
+    hydroError: hydro.hydroError,
+    onRefreshHydro: () => hydro.fetchHydroStatus(hydro.wofsAoiId),
+    onInspectInSentinel2: (aoiId) => {
+      s2.setShowRealS2(true);
+      s2.selectAoi(aoiId);
+    },
+    showWeatherNodes,
+    onToggleWeatherNodes: () => setShowWeatherNodes((v) => !v),
+    weatherNodes,
+    weatherStatus,
+    showOsmContext: hydro.showOsmContext,
+    osmStatus: hydro.osmStatus,
+    osmData: hydro.osmData,
+    osmMessage: hydro.osmMessage,
+    onFetchOsmContext: () => {
+      const Cesium = cesiumRef.current;
+      const viewer = viewerRef.current;
+      if (!Cesium || !isCesiumViewerAlive(viewer)) {
+        hydro.fetchOsmContext([25.8, -24.78, 26.02, -24.55]);
+        return;
+      }
+      const rect = viewer.camera.computeViewRectangle(viewer.scene.globe.ellipsoid);
+      if (!rect) {
+        hydro.fetchOsmContext([25.8, -24.78, 26.02, -24.55]);
+        return;
+      }
+      hydro.fetchOsmContext([
+        Number(Cesium.Math.toDegrees(rect.west).toFixed(4)),
+        Number(Cesium.Math.toDegrees(rect.south).toFixed(4)),
+        Number(Cesium.Math.toDegrees(rect.east).toFixed(4)),
+        Number(Cesium.Math.toDegrees(rect.north).toFixed(4)),
+      ]);
+    },
+    onClearOsmContext: hydro.clearOsmContext,
+    activeLayers,
+    onToggleLayer,
+    extrudePolygons,
+    onToggleExtrudePolygons,
+    activeH3Resolution,
+    polygonCountLoaded,
+    showFires,
+    onToggleFires: () => setShowFires((v) => !v),
+    fireFilters,
+    onChangeFireFilters: setFireFilters,
+    fireVisibleCount: filteredFires.length,
+    fireTotalCount: allFires.length,
     fireAvailableSources,
     fireConnectorStatus: fireConnector?.status ?? null,
     fireLastSyncAt: fireConnector?.lastSync ?? fireConnector?.lastSyncAt ?? null,
     fireLastError: fireConnector?.lastError ?? null,
-    fireRefreshing, fireNotice,
+    fireRefreshing,
+    fireNotice,
     onRefreshFirms: () => void handleRefreshFirms(),
+    onZoomFires: () => {
+      if (filteredFires.length > 0) {
+        const lons = filteredFires.map((f) => f.lon);
+        const lats = filteredFires.map((f) => f.lat);
+        flyCesiumToBbox(cesiumRef.current, viewerRef.current, [
+          Math.min(...lons),
+          Math.min(...lats),
+          Math.max(...lons),
+          Math.max(...lats),
+        ]);
+      } else {
+        flyCameraToFireHotspots(null, []);
+      }
+    },
     showFirmsWms,
     onToggleFirmsWms: () => setShowFirmsWms((p) => !p),
     firmsWmsLayer,
     onChangeFirmsWmsLayer: setFirmsWmsLayer,
     firmsWmsWarning,
-  });
-
-  const handleToggleOsmBuildings = useCallback(() => {
-    setOsmBuildingsEnabled((prev) => {
-      const next = !prev;
-      if (next) {
-        setPhotorealistic3dEnabled(false);
-        if (sceneMode === '2d') setSceneMode('3d');
-      }
-      return next;
-    });
-  }, [sceneMode]);
-
-  const handleTogglePhotorealistic3d = useCallback(() => {
-    setPhotorealistic3dEnabled((prev) => {
-      const next = !prev;
-      if (next) {
-        setOsmBuildingsEnabled(false);
-        setSceneMode('3d');
-      }
-      return next;
-    });
-  }, []);
-
-  const handleSearchGeocode = useCallback(async (query: string): Promise<GeocoderResultItem[]> => {
-    return searchCesiumGeocoder(viewerRef.current, query);
-  }, []);
+    destineMetric,
+    onChangeDestineMetric: setDestineMetric,
+    destineGrid,
+    destineGridLoading,
+    destineGridError,
+    onRefreshDestineGrid: () => setDestineRefreshNonce((n) => n + 1),
+  };
 
   const handleSelectGeocodeResult = useCallback((item: GeocoderResultItem) => {
-    flyCameraToGeocoderResult(viewerRef.current, item);
+    const Cesium = cesiumRef.current;
+    const viewer = viewerRef.current;
+    if (!Cesium || !isCesiumViewerAlive(viewer)) return;
+    if (item.extent) {
+      flyCesiumToBbox(Cesium, viewer, item.extent, 1.2);
+    } else {
+      viewer.camera.flyTo({
+        destination: Cesium.Cartesian3.fromDegrees(item.lon, item.lat, 45_000),
+        duration: 1.2,
+      });
+    }
   }, []);
+
+  const handleSnapshotPng = useCallback(() => {
+    const viewer = viewerRef.current;
+    if (!isCesiumViewerAlive(viewer)) return;
+    try {
+      viewer.render();
+      const url = viewer.scene.canvas.toDataURL('image/png');
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `gcdtp-cesium-${effectiveSimRun ? `sim-d${simDayIndex + 1}` : activeDate}.png`;
+      a.click();
+    } catch {
+      // ignore if canvas tainted
+    }
+  }, [effectiveSimRun, simDayIndex, activeDate]);
 
   const totalMeasureMeters = useMemo(
     () => computeGeodesicDistanceMeters(measurePoints),
     [measurePoints]
   );
-
-  const measureElevationDelta = useMemo(() => {
-    if (measurePoints.length < 2) return null;
-    const first = measurePoints[0].elevationM;
-    const last = measurePoints[measurePoints.length - 1].elevationM;
-    if (first === null || last === null) return null;
-    return last - first;
-  }, [measurePoints]);
-
-  const activeWarning = terrainError || basemapWarning || tilesetError;
+  const activeBasemapOption =
+    cesiumBasemapOptions.find((opt) => opt.id === basemapMode) ?? cesiumBasemapOptions[0];
 
   return (
     <div
@@ -968,27 +1905,21 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
 
       <div className="flex-1 min-w-0 flex flex-col h-full relative">
         <div className={`relative flex-1 min-h-0 ${measureActive ? 'cursor-crosshair' : ''}`}>
-          <div ref={containerRef} className="w-full h-full" />
+          <div ref={containerRef} className="gcdtp-cesium-view w-full h-full" />
 
-          {(cesiumMissing || basemapStatus === 'unavailable') && (
+          {loadError && (
             <div className="absolute inset-0 z-10 pointer-events-none flex items-center justify-center p-6">
               <div className="pointer-events-auto max-w-md bg-slate-950/94 border border-amber-500/50 rounded-xl p-4 shadow-2xl text-xs text-slate-200 space-y-2">
                 <div className="flex items-center gap-2 text-amber-300 font-semibold">
                   <AlertTriangle className="w-4 h-4 shrink-0" />
-                  <span>
-                    {cesiumMissing ? 'CesiumJS engine unavailable' : 'Cesium ion token required'}
-                  </span>
+                  <span>CesiumJS unavailable</span>
                 </div>
-                <p className="text-slate-300 leading-relaxed">
-                  {cesiumMissing
-                    ? 'The CesiumJS runtime could not be loaded from the CDN. Check network access and reload the page.'
-                    : 'This platform runs exclusively on Cesium ion for globe imagery, World Terrain, geocoding, and 3D Tiles. Set VITE_CESIUM_ION_TOKEN in your environment and restart the server.'}
-                </p>
+                <p className="text-slate-300 leading-relaxed">{loadError}</p>
               </div>
             </div>
           )}
 
-          {/* Top-left contextual chips (measurement / photorealistic 3D / tileset or imagery error) */}
+          {/* Top-left contextual chips */}
           <div
             className={`absolute left-3 z-20 flex flex-col items-start gap-2 max-w-[min(360px,calc(100%-96px))] pointer-events-none ${
               splitCompare ? 'top-[72px]' : 'top-3'
@@ -1002,15 +1933,9 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
                     {measurePoints.length >= 2
                       ? formatDistanceLabel(totalMeasureMeters)
                       : 'Click points on globe'}
-                    {measureElevationDelta !== null && (
-                      <span className="text-slate-300 font-normal">
-                        {' '}
-                        · Δ {measureElevationDelta >= 0 ? `+${measureElevationDelta}` : measureElevationDelta} m
-                      </span>
-                    )}
                   </div>
                   <div className="text-xs text-slate-400">
-                    {measurePoints.length} waypoint{measurePoints.length === 1 ? '' : 's'} · right-click to clear
+                    {measurePoints.length} waypoint{measurePoints.length === 1 ? '' : 's'} · right-click to clear · Esc to exit
                   </div>
                 </div>
                 {measurePoints.length > 0 && (
@@ -1036,105 +1961,79 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
                 </button>
               </div>
             )}
+          </div>
 
-            {photorealistic3dEnabled && (
-              <div className="pointer-events-auto bg-slate-950/94 border border-[#1B7F79]/70 rounded-xl px-3 py-1.5 shadow-xl text-xs text-teal-100 flex items-center gap-2">
-                <span>Google Photorealistic 3D active · 2D raster layers drape on standard globe</span>
-                <button
-                  type="button"
-                  onClick={() => setPhotorealistic3dEnabled(false)}
-                  className="text-teal-300 hover:text-white underline shrink-0 cursor-pointer"
-                >
-                  Exit
-                </button>
-              </div>
+          <div className="absolute top-3 right-3 z-20 flex flex-col items-end gap-2 max-w-[calc(100%-24px)] pointer-events-none">
+            <div className="pointer-events-auto max-w-full">
+              <MapToolbar
+                ionActive={ionActive}
+                showOsmBuildings={showOsmBuildings}
+                onToggleOsmBuildings={() => setShowOsmBuildings((v) => !v)}
+                basemapOptions={cesiumBasemapOptions}
+                basemapMode={basemapMode}
+                onChangeBasemapMode={setBasemapMode}
+                sceneMode={sceneMode}
+                onChangeSceneMode={setSceneMode}
+                terrainEnabled={terrainEnabled}
+                onToggleTerrain={() => setTerrainEnabled((v) => !v)}
+                extrudePolygons={extrudePolygons}
+                onToggleExtrudePolygons={onToggleExtrudePolygons}
+                enableLighting={enableLighting}
+                onToggleLighting={() => setEnableLighting((v) => !v)}
+                enableShadows={enableShadows}
+                onToggleShadows={() =>
+                  setEnableShadows((v) => {
+                    const next = !v;
+                    if (next && !enableLighting) setEnableLighting(true);
+                    return next;
+                  })
+                }
+                enableAtmosphere={enableAtmosphere}
+                onToggleAtmosphere={() => setEnableAtmosphere((v) => !v)}
+                solarHourCat={solarHourCat}
+                onChangeSolarHourCat={(hour) => {
+                  setSolarHourCat(hour);
+                  if (!enableLighting) setEnableLighting(true);
+                }}
+                verticalExaggeration={verticalExaggeration}
+                onChangeVerticalExaggeration={setVerticalExaggeration}
+                measureActive={measureActive}
+                onToggleMeasure={() =>
+                  setMeasureActive((v) => {
+                    if (v) setMeasurePoints([]);
+                    return !v;
+                  })
+                }
+                splitCompare={splitCompare}
+                onToggleSplitCompare={onToggleSplitCompare}
+                isFullscreen={isFullscreen}
+                onToggleFullscreen={() => void toggleElementFullscreen(rootRef.current)}
+                onSearchGeocode={searchCesiumGeocoder}
+                onSelectGeocodeResult={handleSelectGeocodeResult}
+                onResetCamera={() => {
+                  onSelectAsset(null);
+                  onSelectFire?.(null);
+                  updateInspectedPolygon(null);
+                  flyCesiumToBotswana(cesiumRef.current, viewerRef.current);
+                }}
+                onSnapshotPng={handleSnapshotPng}
+              />
+            </div>
+
+            {!rightDrawerOpen && (
+              <button
+                id="open-context-panel-btn"
+                type="button"
+                onClick={onOpenRightDrawer}
+                aria-label="Open Context Panel"
+                title="Open Context & Telemetry Panel"
+                className="pointer-events-auto min-h-[36px] px-2.5 py-1.5 rounded-lg bg-slate-950/92 border border-slate-800 text-slate-200 hover:text-white hover:border-[#1B7F79] flex items-center gap-1.5 text-xs font-medium shadow-xl cursor-pointer"
+              >
+                <PanelRightOpen className="w-4 h-4 text-[#1B7F79]" />
+                <span>Context</span>
+              </button>
             )}
-
-            {(basemapStatus === 'error' && basemapWarning) || tilesetError ? (
-              <div className="pointer-events-auto bg-amber-950/92 border border-amber-500/50 rounded-xl px-3 py-1.5 shadow-xl text-xs text-amber-100 flex items-center gap-2">
-                <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0" />
-                <span>{tilesetError || basemapWarning}</span>
-              </div>
-            ) : null}
           </div>
-
-          <div className="absolute top-3 right-3 z-20">
-            <MapToolbar
-              basemapMode={basemapMode}
-              onChangeBasemapMode={setBasemapMode}
-              sceneMode={sceneMode}
-              onChangeSceneMode={setSceneMode}
-              hasIonToken={hasIonToken}
-              terrainEnabled={terrainEnabled}
-              onToggleTerrain={() => hasIonToken && setTerrainEnabled((v) => !v)}
-              osmBuildingsEnabled={osmBuildingsEnabled}
-              onToggleOsmBuildings={handleToggleOsmBuildings}
-              photorealistic3dEnabled={photorealistic3dEnabled}
-              onTogglePhotorealistic3d={handleTogglePhotorealistic3d}
-              extrudePolygons={extrudePolygons}
-              onToggleExtrudePolygons={onToggleExtrudePolygons}
-              enableLighting={enableLighting}
-              onToggleLighting={() => setEnableLighting((v) => !v)}
-              enableShadows={enableShadows}
-              onToggleShadows={() =>
-                setEnableShadows((v) => {
-                  const next = !v;
-                  if (next && !enableLighting) setEnableLighting(true);
-                  return next;
-                })
-              }
-              enableAtmosphere={enableAtmosphere}
-              onToggleAtmosphere={() => setEnableAtmosphere((v) => !v)}
-              solarHourCat={solarHourCat}
-              onChangeSolarHourCat={(hour) => {
-                setSolarHourCat(hour);
-                if (!enableLighting) setEnableLighting(true);
-              }}
-              verticalExaggeration={verticalExaggeration}
-              onChangeVerticalExaggeration={setVerticalExaggeration}
-              measureActive={measureActive}
-              onToggleMeasure={() =>
-                setMeasureActive((v) => {
-                  if (v) setMeasurePoints([]);
-                  return !v;
-                })
-              }
-              splitCompare={splitCompare}
-              onToggleSplitCompare={onToggleSplitCompare}
-              isFullscreen={isFullscreen}
-              onToggleFullscreen={() => void toggleElementFullscreen(rootRef.current)}
-              onSearchGeocode={handleSearchGeocode}
-              onSelectGeocodeResult={handleSelectGeocodeResult}
-              onResetCamera={() => {
-                onSelectAsset(null);
-                onSelectFire?.(null);
-                updateInspectedPolygon(null);
-                flyCameraToBotswana(viewerRef.current);
-              }}
-              onSnapshotPng={() =>
-                captureMapSnapshotPng(viewerRef.current, {
-                  label: effectiveSimRun
-                    ? `Scenario: ${effectiveSimRun.name} (Day ${simDayIndex + 1})`
-                    : `Observed/Forecast ${activeDate}`,
-                  filename: `gcdtp-cesium-${effectiveSimRun ? `sim-d${simDayIndex + 1}` : activeDate}.png`,
-                })
-              }
-            />
-          </div>
-
-          {!rightDrawerOpen && (
-            <button
-              id="open-context-panel-btn"
-              type="button"
-              onClick={onOpenRightDrawer}
-              aria-label="Open Context Panel"
-              title="Open Context & Telemetry Panel"
-              className="absolute right-3 top-[64px] z-20 min-h-[36px] px-2.5 py-1.5 rounded-lg bg-slate-950/92 border border-slate-800 text-slate-200 hover:text-white hover:border-[#1B7F79] flex items-center gap-1.5 text-xs font-medium shadow-xl cursor-pointer"
-            >
-              <PanelRightOpen className="w-4 h-4 text-[#1B7F79]" />
-              <span>Context</span>
-            </button>
-          )}
 
           {splitCompare && (
             <SplitCompareOverlay
@@ -1145,10 +2044,11 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
               todayStr={todayStr}
               activeH3Resolution={activeH3Resolution}
               h3Metric={h3Metric}
+              referenceLabel={activeBasemapOption.label}
             />
           )}
 
-          <div className="absolute right-3 bottom-3 z-20">
+          <div className="absolute right-3 bottom-7 z-20">
             <ActiveLayerLegend
               renderedLayers={renderedLayers}
               s2Mode={s2.s2Mode}
@@ -1159,54 +2059,40 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
               osmData={hydro.osmData}
               overlayOpacity={overlayOpacity}
               onChangeOpacity={setOverlayOpacity}
+              destineGrid={destineGrid}
+              destineMetric={destineMetric}
+              onChangeDestineMetric={setDestineMetric}
             />
           </div>
 
-          {/* Bottom-left coordinate/telemetry readout + Cesium ion attribution */}
+          {/* Bottom-left coordinate/telemetry readout */}
           <div className="hidden sm:flex flex-col items-start gap-1 absolute bottom-3 left-3 z-10 max-w-[calc(100%-290px)] pointer-events-none">
-            <div
-              className="pointer-events-auto flex items-center gap-2 bg-slate-950/88 backdrop-blur-md border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 select-none max-w-full"
-              title={activeWarning || undefined}
-            >
-              {activeWarning && (
-                <span
-                  className="w-2 h-2 rounded-full bg-amber-400 shrink-0"
-                  aria-label="Cesium terrain or imagery warning"
-                />
-              )}
+            <div className="pointer-events-auto flex items-center gap-2 bg-slate-950/88 backdrop-blur-md border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 select-none max-w-full">
               {cursorCoords && (
                 <>
                   <span className="font-mono tabular-nums whitespace-nowrap">
                     {cursorCoords.lat}°, {cursorCoords.lon}° E
-                    {cursorCoords.elevationM !== null ? ` · ${cursorCoords.elevationM.toLocaleString()} m` : ''}
+                    {cursorCoords.elevationM !== null ? ` · ${cursorCoords.elevationM} m` : ''}
                   </span>
                   <span className="text-slate-400">|</span>
                 </>
               )}
               <span className="truncate">
                 <span className="font-mono tabular-nums">{altitudeKm.toLocaleString()}</span> km ·{' '}
-                {photorealistic3dEnabled
-                  ? 'Photorealistic 3D'
-                  : terrainActive
-                  ? 'World DEM'
-                  : terrainError
-                  ? 'Ellipsoid (DEM error)'
-                  : 'Ellipsoid'}{' '}
-                · {basemapLabel}
-                {osmBuildingsEnabled && !photorealistic3dEnabled ? ' · OSM 3D' : ''}
+                {terrainLabel} · {activeBasemapOption.shortLabel}
               </span>
             </div>
-
-            <div
-              ref={creditRef}
-              className="gcdtp-cesium-credits pointer-events-auto bg-slate-950/75 border border-slate-800/70 rounded-md px-2 py-0.5 max-w-full overflow-hidden"
-            />
           </div>
 
           <HoverAssetCard
             hoveredAsset={hoveredAsset}
             hoverPos={hoverPos}
-            simScore={effectiveSimRun && hoveredAsset ? simulationOverlay?.scoresByAsset?.[hoveredAsset.asset.id] : undefined}
+            containerWidth={containerRef.current?.clientWidth}
+            simScore={
+              effectiveSimRun && hoveredAsset
+                ? simulationOverlay?.scoresByAsset?.[hoveredAsset.asset.id]
+                : undefined
+            }
           />
         </div>
 

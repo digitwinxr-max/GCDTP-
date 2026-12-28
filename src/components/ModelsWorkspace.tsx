@@ -19,6 +19,7 @@ import type {
   Model3DRecord,
   TwinAsset,
 } from '../types/gcdtp';
+import { SectionInfoButton } from './SectionInfoButton';
 
 interface ModelsWorkspaceProps {
   models: Model3DRecord[];
@@ -260,16 +261,19 @@ export const ModelsWorkspace: React.FC<ModelsWorkspaceProps> = ({
               </p>
             </div>
           </div>
-          {onClose && (
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Close 3D Models panel"
-              className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg bg-slate-900 border border-slate-800 text-slate-300 hover:text-white cursor-pointer shrink-0"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          )}
+          <div className="flex items-center gap-1 shrink-0">
+            <SectionInfoButton guideId="models" align="right" />
+            {onClose && (
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Close 3D Models panel"
+                className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg bg-slate-900 border border-slate-800 text-slate-300 hover:text-white cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
+          </div>
         </div>
       ) : null}
 
@@ -499,7 +503,7 @@ export const ModelsWorkspace: React.FC<ModelsWorkspaceProps> = ({
         <div className="space-y-2.5">
           {models.length === 0 ? (
             <div className="p-5 rounded-xl bg-slate-900/50 border border-slate-800 text-center text-slate-300">
-              No 3D models uploaded yet. Upload a .glb/.gltf mesh to place it directly on the Cesium globe, or a Gaussian splat (.ply/.splat/.ksplat/.spz) to inspect it in the WebGL splat viewer.
+              No 3D models uploaded yet. Upload a .glb/.gltf mesh to place it directly on the CesiumJS globe, or a Gaussian splat (.ply/.splat/.ksplat/.spz) to inspect it in the WebGL splat viewer.
             </div>
           ) : (
             models.map((model) => {

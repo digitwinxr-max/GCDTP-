@@ -1,4 +1,11 @@
-export type PolygonColorMetric = 'drought' | 'flood' | 'heat' | 'inflow' | 'composite';
+export type PolygonColorMetric =
+  | 'drought'
+  | 'flood'
+  | 'heat'
+  | 'inflow'
+  | 'composite'
+  | 'precipAnomaly'
+  | 'tempC';
 
 interface Rgb {
   r: number;
@@ -60,6 +67,24 @@ const DIVERGING_HEAT_STOPS = [
   { pos: 1.0, rgb: hexToRgb('#dc2626') }, // +8 C extreme heatwave
 ];
 
+// Diverging dry amber -> neutral -> wet teal/blue ramp for DestinE precipitation anomaly (-60% .. +80%)
+const PRECIP_ANOMALY_STOPS = [
+  { pos: 0.0, rgb: hexToRgb('#b45309') }, // -60% severe deficit
+  { pos: 0.25, rgb: hexToRgb('#f59e0b') }, // -25% dry
+  { pos: 0.43, rgb: hexToRgb('#f8fafc') }, // 0% normal
+  { pos: 0.72, rgb: hexToRgb('#14b8a6') }, // +40% wet
+  { pos: 1.0, rgb: hexToRgb('#0284c7') }, // +80% very wet
+];
+
+// Absolute 2m air temperature ramp for DestinE ERA5-Land (12 C .. 32 C)
+const ABS_TEMP_STOPS = [
+  { pos: 0.0, rgb: hexToRgb('#0284c7') }, // 12 C cool
+  { pos: 0.35, rgb: hexToRgb('#14b8a6') }, // 19 C mild
+  { pos: 0.65, rgb: hexToRgb('#f59e0b') }, // 25 C warm
+  { pos: 0.85, rgb: hexToRgb('#ea580c') }, // 29 C hot
+  { pos: 1.0, rgb: hexToRgb('#dc2626') }, // 32 C+ extreme
+];
+
 export function getPolygonRgbaBytes(
   metric: PolygonColorMetric,
   value: number | null | undefined,
@@ -75,6 +100,13 @@ export function getPolygonRgbaBytes(
     // Map -6 °C .. +8 °C onto 0 .. 1 so 0 °C lands at ~0.43 (neutral white)
     const t = (value + 6) / 14;
     rgb = interpolateStops(t, DIVERGING_HEAT_STOPS);
+  } else if (metric === 'precipAnomaly') {
+    // Map -60% .. +80% onto 0 .. 1 so 0% lands at ~0.43
+    const t = (value + 60) / 140;
+    rgb = interpolateStops(t, PRECIP_ANOMALY_STOPS);
+  } else if (metric === 'tempC') {
+    const t = (value - 12) / 20;
+    rgb = interpolateStops(t, ABS_TEMP_STOPS);
   } else if (metric === 'flood' || metric === 'inflow') {
     const norm = metric === 'inflow' ? Math.min(1, Math.log10(1 + Math.max(0, value)) / 2.6) : value / 100;
     rgb = interpolateStops(norm, HYDRO_STOPS);
@@ -96,12 +128,32 @@ export interface RampLegendMeta {
 export function getPolygonRampMeta(metric: PolygonColorMetric): RampLegendMeta {
   if (metric === 'heat') {
     return {
-      title: 'ERA5 Tmax Anomaly',
-      units: '°C vs 30-yr DOY mean',
+      title: 'ERA5 Temp Anomaly',
+      units: '°C vs multi-year baseline',
       gradientCss:
         'linear-gradient(90deg, #1d4ed8 0%, #60a5fa 25%, #f8fafc 43%, #f97316 72%, #dc2626 100%)',
       stops: ['-6°C', '-2°C', '0°C', '+4°C', '+8°C'],
-      note: 'Hexes > +5°C extrude in 3D; diverging blue-white-red scale.',
+      note: '12-month DestinE / ERA5 departure from baseline; 3D extrusion highlights positive warming.',
+    };
+  }
+  if (metric === 'precipAnomaly') {
+    return {
+      title: 'DestinE Precip Anomaly',
+      units: '% vs multi-year baseline',
+      gradientCss:
+        'linear-gradient(90deg, #b45309 0%, #f59e0b 25%, #f8fafc 43%, #14b8a6 72%, #0284c7 100%)',
+      stops: ['-60%', '-25%', '0%', '+40%', '+80%'],
+      note: 'ERA5-Land 12-month total rainfall departure from multi-year climatology.',
+    };
+  }
+  if (metric === 'tempC') {
+    return {
+      title: 'DestinE 2m Mean Temp',
+      units: '°C (12-mo mean)',
+      gradientCss:
+        'linear-gradient(90deg, #0284c7 0%, #14b8a6 35%, #f59e0b 65%, #ea580c 85%, #dc2626 100%)',
+      stops: ['12°C', '19°C', '25°C', '29°C', '32°C+'],
+      note: 'Annualized 2m air temperature streamed live from DestinE era5-land-monthly-v0.zarr.',
     };
   }
   if (metric === 'flood') {

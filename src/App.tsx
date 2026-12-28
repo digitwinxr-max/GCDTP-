@@ -28,7 +28,8 @@ import { CesiumGlobe } from './components/CesiumGlobe';
 import { AiAdvisorPanel } from './components/AiAdvisorPanel';
 import { NotificationPopover } from './components/NotificationPopover';
 import { GuidedTourModal } from './components/GuidedTourModal';
-import { SimulationLabView } from './components/SimulationLabView';
+import { SectionInfoButton } from './components/SectionInfoButton';
+import { SimulationLabView, type SimulationWorkspaceMode } from './components/SimulationLabView';
 import { DataIntegrationView } from './components/DataIntegrationView';
 import { PlatformAuditView } from './components/PlatformAuditView';
 import { SourcesLicencesModal } from './components/SourcesLicencesModal';
@@ -71,6 +72,8 @@ const STORY_TOUR_STOPS: StoryStopItem[] = [
   },
 ];
 
+const DEFAULT_ACTIVE_LAYERS = ['destine-era5-grid'];
+
 function parseInitialUrlParams(): {
   tab: TopLevelTab;
   assetId: string | null;
@@ -79,7 +82,13 @@ function parseInitialUrlParams(): {
   date: string | null;
 } {
   if (typeof window === 'undefined') {
-    return { tab: 'command-centre', assetId: null, layers: [], demo: 'none', date: null };
+    return {
+      tab: 'command-centre',
+      assetId: null,
+      layers: DEFAULT_ACTIVE_LAYERS,
+      demo: 'none',
+      date: null,
+    };
   }
   const q = new URLSearchParams(window.location.search);
   const rawTab = q.get('tab');
@@ -95,7 +104,12 @@ function parseInitialUrlParams(): {
       ? rawDemo
       : 'none';
   const rawLayers = q.get('layers');
-  const layers = rawLayers ? rawLayers.split(',').filter(Boolean) : [];
+  const layers =
+    rawLayers === null
+      ? DEFAULT_ACTIVE_LAYERS
+      : rawLayers === 'none'
+      ? []
+      : rawLayers.split(',').filter(Boolean);
   return {
     tab,
     assetId: q.get('asset') || null,
@@ -135,6 +149,7 @@ export function App() {
   const [activeLayers, setActiveLayers] = useState<string[]>(initialUrl.layers);
   const [renderedLayers, setRenderedLayers] = useState<RenderedLayerItem[]>([]);
   const [selectedAssetId, setSelectedAssetId] = useState<string | null>(initialUrl.assetId);
+  const [assetFocusNonce, setAssetFocusNonce] = useState(0);
   const [selectedFire, setSelectedFire] = useState<FireHotspotRecord | null>(null);
   const [flyToFireRequest, setFlyToFireRequest] = useState<{
     fire: FireHotspotRecord;
@@ -164,6 +179,13 @@ export function App() {
   const [activeSimRun, setActiveSimRun] = useState<SimulationRunRecord | null>(null);
   const [simDayIndex, setSimDayIndex] = useState<number>(0);
   const [timelineMode, setTimelineMode] = useState<TimelineMode>('observed');
+  const [simWorkspaceMode, setSimWorkspaceMode] = useState<SimulationWorkspaceMode>('stress');
+  const [highlightedGridBox, setHighlightedGridBox] = useState<{
+    bounds: [number, number, number, number];
+    label: string;
+    subtitle?: string;
+    nonce: number;
+  } | null>(null);
 
   const [aiReport, setAiReport] = useState<string | null>(null);
   const [aiSource, setAiSource] = useState<BriefingSource | null>(null);
@@ -360,6 +382,7 @@ export function App() {
   const handleSelectAsset = (record: AssetRecord | null) => {
     setSelectedAssetId(record ? record.asset.id : null);
     if (record) {
+      setAssetFocusNonce((n) => n + 1);
       setSelectedFire(null);
       setInspectedPolygon(null);
       setRightDrawerOpen(true);
@@ -397,6 +420,7 @@ export function App() {
     if (found) {
       if (activeTab === 'simulation-lab') {
         setSelectedAssetId(found.asset.id);
+        setAssetFocusNonce((n) => n + 1);
         setSelectedFire(null);
         setInspectedPolygon(null);
         if (typeof window !== 'undefined' && window.innerWidth >= 1440) {
@@ -686,6 +710,13 @@ export function App() {
             <span className="font-mono text-xs tabular-nums">{openAlertCount}</span>
           </button>
 
+          <SectionInfoButton
+            guideId={activeTab}
+            onStartTour={() => setHelpModalOpen(true)}
+            align="right"
+            size="md"
+          />
+
           <button
             id="help-tour-btn"
             type="button"
@@ -775,7 +806,7 @@ export function App() {
         </div>
       )}
 
-      {/* Main Active Workspace — Cesium globe remains mounted as the live visualization & simulation layer */}
+      {/* Main Active Workspace — CesiumJS 3D/2D globe remains mounted as the live visualization & simulation layer */}
       <main className="flex-1 min-h-0 relative bg-slate-950">
         <div
           className={
@@ -785,7 +816,13 @@ export function App() {
           }
         >
           {activeTab === 'simulation-lab' && (
-            <div className="w-full lg:w-[440px] xl:w-[480px] shrink-0 h-[46%] lg:h-full border-b lg:border-b-0 lg:border-r border-slate-800 min-h-0">
+            <div
+              className={`w-full shrink-0 h-[48%] lg:h-full border-b lg:border-b-0 lg:border-r border-slate-800 min-h-0 transition-all ${
+                simWorkspaceMode === 'stress'
+                  ? 'lg:w-[440px] xl:w-[480px]'
+                  : 'lg:w-[660px] xl:w-[760px]'
+              }`}
+            >
               <SimulationLabView
                 docked
                 assets={overview?.assets ?? []}
@@ -795,17 +832,28 @@ export function App() {
                 onChangeActiveRun={handleSetActiveSimRun}
                 onChangeDayIndex={setSimDayIndex}
                 onFocusAssetOnGlobe={handleSelectAssetById}
+                onModeChange={setSimWorkspaceMode}
+                onHighlightNativeGridCell={(bounds, label, subtitle) => {
+                  setHighlightedGridBox({
+                    bounds,
+                    label,
+                    subtitle,
+                    nonce: Date.now(),
+                  });
+                }}
               />
             </div>
           )}
           <div className="flex-1 min-w-0 min-h-0 h-full">
             <CesiumGlobe
               isVisible={activeTab === 'command-centre' || activeTab === 'simulation-lab'}
+              highlightedGridBox={highlightedGridBox}
             assets={assetRecords}
             overview={overview}
             activeLayers={activeLayers}
             onToggleLayer={handleToggleLayer}
             selectedAsset={selectedAsset}
+            assetFocusNonce={assetFocusNonce}
             onSelectAsset={handleSelectAsset}
             selectedFire={selectedFire}
             onSelectFire={handleSelectFire}
@@ -821,6 +869,7 @@ export function App() {
               setRightDrawerOpen(true);
               if (isCompactViewport()) setActiveLeftDrawer(null);
             }}
+            onCloseRightDrawer={() => setRightDrawerOpen(false)}
             simulationOverlay={simulationOverlay}
             activeSimRun={activeSimRun}
             simDayIndex={simDayIndex}
@@ -931,6 +980,17 @@ export function App() {
             onUpdateAssetSensitivity={updateAssetSensitivity}
             onFocusAssetOnGlobe={handleSelectAssetById}
             onOpenSourcesModal={() => setSourcesModalOpen(true)}
+            onRunDestineScenario={async (preset) => {
+              await handleRunDemoPreset(preset);
+              handleSelectTab('simulation-lab');
+            }}
+            onViewDestineHeatmap={() => {
+              setActiveLayers((prev) =>
+                prev.includes('destine-era5-grid') ? prev : ['destine-era5-grid', ...prev]
+              );
+              setExternalFlyRequest({ target: 'botswana', nonce: Date.now() });
+              handleSelectTab('command-centre');
+            }}
             models={models}
             modelsLoading={modelsLoading}
             modelsError={modelsError}

@@ -1,11 +1,17 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { History, Pause, Play, PlayCircle, RotateCcw, Sliders } from 'lucide-react';
+import { Globe, History, Pause, Play, PlayCircle, RotateCcw, Sliders } from 'lucide-react';
 import type {
   AssetRecord,
+  DestineEra5ClimatePayload,
+  SectorId,
   SimulationDayAssetPoint,
   SimulationRunRecord,
   TwinAsset,
 } from '../types/gcdtp';
+import { SectionInfoButton } from './SectionInfoButton';
+import { SectorIntelligenceWorkspace } from './SectorIntelligenceWorkspace';
+
+export type SimulationWorkspaceMode = 'stress' | SectorId;
 
 interface SimulationLabViewProps {
   assets: TwinAsset[];
@@ -15,6 +21,12 @@ interface SimulationLabViewProps {
   onChangeActiveRun: (run: SimulationRunRecord | null) => void;
   onChangeDayIndex: (day: number) => void;
   onFocusAssetOnGlobe: (assetId: string) => void;
+  onHighlightNativeGridCell?: (
+    bounds: [number, number, number, number],
+    label: string,
+    subtitle?: string
+  ) => void;
+  onModeChange?: (mode: SimulationWorkspaceMode) => void;
   docked?: boolean;
 }
 
@@ -53,8 +65,11 @@ export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
   onChangeActiveRun,
   onChangeDayIndex,
   onFocusAssetOnGlobe,
+  onHighlightNativeGridCell,
+  onModeChange,
   docked = false,
 }) => {
+  const [workspaceMode, setWorkspaceMode] = useState<SimulationWorkspaceMode>('stress');
   const [targetScope, setTargetScope] = useState<'portfolio' | 'asset'>('portfolio');
   const [targetAssetId, setTargetAssetId] = useState<string>(
     selectedAsset?.asset.id ?? assets[0]?.id ?? 'WAT-002'
@@ -65,6 +80,8 @@ export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
   const [horizonDays, setHorizonDays] = useState(14);
   const [playing, setPlaying] = useState(false);
   const [running, setRunning] = useState(false);
+  const [destineLoading, setDestineLoading] = useState(false);
+  const [destineNotice, setDestineNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [history, setHistory] = useState<SimulationRunRecord[]>([]);
 
@@ -167,15 +184,49 @@ export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
           }`}
         >
           <div>
-            <h1 className={`${docked ? 'text-base' : 'text-lg'} font-display font-bold text-white`}>
-              Simulation Lab
-            </h1>
+            <div className="flex items-center gap-2">
+              <h1 className={`${docked ? 'text-base' : 'text-lg'} font-display font-bold text-white`}>
+                Simulation Lab
+              </h1>
+              <SectionInfoButton guideId="simulation-lab" align="left" />
+            </div>
             <p className="text-xs text-slate-300 mt-1">
-              {docked
-                ? 'Persisted water-balance and thermal stress runs animate live on the Cesium globe.'
-                : 'Persisted hydrological water-balance and thermal stress engine. Saved runs sync across the portfolio and 3D globe.'}
+              {workspaceMode === 'stress'
+                ? docked
+                  ? 'Persisted water-balance and thermal stress runs animate live on the CesiumJS globe.'
+                  : 'Persisted hydrological water-balance and thermal stress engine. Saved runs sync across the portfolio and 3D globe.'
+                : 'Current-tier DestinE Earth Data Hub sector modules · Historical ERA5-Land, CMIP6 projections & Copernicus GLO-90 DSM.'}
             </p>
           </div>
+          <div className="flex flex-wrap items-center gap-1 bg-slate-900/90 border border-slate-800 rounded-lg p-1">
+            {(
+              [
+                { id: 'stress', label: 'Stress Sim' },
+                { id: 'mining', label: 'Mining' },
+                { id: 'agriculture', label: 'Agriculture' },
+                { id: 'energy', label: 'Renewable Energy' },
+                { id: 'water', label: 'Water & Hydrology' },
+              ] as const
+            ).map((m) => (
+              <button
+                key={m.id}
+                type="button"
+                onClick={() => {
+                  setWorkspaceMode(m.id);
+                  onModeChange?.(m.id);
+                }}
+                className={`px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer transition ${
+                  workspaceMode === m.id
+                    ? 'bg-[#1B7F79] text-white'
+                    : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
+                }`}
+              >
+                {m.label}
+              </button>
+            ))}
+          </div>
+
+          {workspaceMode === 'stress' && (
           <div className="flex flex-wrap items-center gap-1.5">
             {PRESETS.map((preset) => (
               <button
@@ -200,9 +251,95 @@ export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
                 {preset.label}
               </button>
             ))}
+            <button
+              type="button"
+              disabled={running || destineLoading}
+              onClick={async () => {
+                setDestineLoading(true);
+                setError(null);
+                setDestineNotice(null);
+                try {
+                  const res = await fetch(
+                    `/api/destine/climate?assetId=${encodeURIComponent(targetAssetId)}`
+                  );
+                  const data = (await res.json().catch(() => null)) as
+                    | (DestineEra5ClimatePayload & { error?: string })
+                    | null;
+                  if (!res.ok || !data?.recommendedScenario) {
+                    throw new Error(data?.error || `DestinE climate fetch failed (HTTP ${res.status})`);
+                  }
+                  const s = data.recommendedScenario;
+                  setRainMm(s.rainMmPerDay);
+                  setTempDelta(s.tempDeltaC);
+                  setDurationDays(s.durationDays);
+                  setHorizonDays(s.horizonDays);
+                  setDestineNotice(
+                    `DestinE ERA5-Land (${data.assetId}): ${data.latest12MeanTempC} °C mean (${
+                      data.tempAnomalyC !== null
+                        ? `${data.tempAnomalyC >= 0 ? '+' : ''}${data.tempAnomalyC} °C anomaly`
+                        : 'baseline'
+                    }), ${data.latest12TotalPrecipMm} mm/yr (${
+                      data.precipAnomalyPct !== null
+                        ? `${data.precipAnomalyPct >= 0 ? '+' : ''}${data.precipAnomalyPct}%`
+                        : 'n/a'
+                    }).`
+                  );
+                  await executeSimulation({
+                    name: s.name,
+                    rainMm: s.rainMmPerDay,
+                    tempDelta: s.tempDeltaC,
+                    durationDays: s.durationDays,
+                    horizonDays: s.horizonDays,
+                  });
+                } catch (err) {
+                  setError(
+                    err instanceof Error ? err.message : 'DestinE climate preset failed.'
+                  );
+                } finally {
+                  setDestineLoading(false);
+                }
+              }}
+              className="px-2.5 py-1.5 rounded-lg bg-sky-950/70 border border-sky-500/40 hover:border-sky-400 text-xs font-medium text-sky-100 hover:text-white cursor-pointer transition disabled:opacity-50 flex items-center gap-1.5"
+            >
+              <Globe className="w-3.5 h-3.5 text-sky-400" />
+              <span>{destineLoading ? 'Loading DestinE...' : 'DestinE ERA5-Land Anomaly'}</span>
+            </button>
           </div>
+          )}
+          {workspaceMode === 'stress' && destineNotice && (
+            <div className="w-full px-3 py-1.5 rounded-lg bg-sky-950/40 border border-sky-500/30 text-xs text-sky-200">
+              {destineNotice}
+            </div>
+          )}
         </div>
 
+        {workspaceMode !== 'stress' ? (
+          <SectorIntelligenceWorkspace
+            sector={workspaceMode}
+            assets={assets}
+            selectedAssetId={selectedAsset?.asset.id ?? null}
+            onFocusAssetOnGlobe={onFocusAssetOnGlobe}
+            onHighlightNativeGridCell={(bounds, label, subtitle) =>
+              onHighlightNativeGridCell?.(bounds, label, subtitle)
+            }
+            onApplyStressPreset={async (preset) => {
+              setRainMm(preset.rainMmPerDay);
+              setTempDelta(preset.tempDeltaC);
+              setDurationDays(preset.durationDays);
+              setHorizonDays(preset.horizonDays);
+              setDestineNotice(`Applied ${preset.name} to Stress Simulation Lab.`);
+              setWorkspaceMode('stress');
+              onModeChange?.('stress');
+              await executeSimulation({
+                name: preset.name,
+                rainMm: preset.rainMmPerDay,
+                tempDelta: preset.tempDeltaC,
+                durationDays: preset.durationDays,
+                horizonDays: preset.horizonDays,
+              });
+            }}
+          />
+        ) : (
         <div className={docked ? 'space-y-4' : 'grid grid-cols-1 lg:grid-cols-12 gap-5'}>
           {/* Controls & Run History */}
           <div className={docked ? 'space-y-4' : 'lg:col-span-5 space-y-4'}>
@@ -532,6 +669,7 @@ export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
             )}
           </div>
         </div>
+        )}
       </div>
     </div>
   );

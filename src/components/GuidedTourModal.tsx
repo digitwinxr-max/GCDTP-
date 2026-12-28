@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Compass, Info, X } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { GUIDED_TOUR_STEPS } from '../data/gcdtpData';
+import { SECTION_GUIDES, type SectionGuideId } from './SectionInfoButton';
 
 interface GuidedTourModalProps {
   isOpen: boolean;
@@ -10,34 +11,62 @@ interface GuidedTourModalProps {
   onTourStepChange: (step: number | null) => void;
 }
 
+const SECTION_ORDER: SectionGuideId[] = [
+  'command-centre',
+  'toolbar',
+  'views',
+  'layers',
+  'models',
+  'advisor',
+  'story',
+  'context',
+  'legend',
+  'timeline',
+  'simulation-lab',
+  'data-integration',
+  'platform-audit',
+];
+
 export const GuidedTourModal: React.FC<GuidedTourModalProps> = ({
   isOpen,
   onClose,
   tourStep,
   onTourStepChange,
 }) => {
-  const [section, setSection] = useState<'tour' | 'architecture'>('tour');
+  const [section, setSection] = useState<'tour' | 'sections' | 'architecture'>('tour');
+
+  useEffect(() => {
+    if (!isOpen && tourStep === null) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.stopPropagation();
+      if (isOpen) onClose();
+      else if (tourStep !== null) onTourStepChange(null);
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [isOpen, tourStep, onClose, onTourStepChange]);
 
   const archBlocks = [
     {
       id: 'reality',
-      name: 'Reality sources',
-      desc: 'Open-Meteo weather feeds, Planetary Computer Sentinel-2 L2A, Digital Earth Africa WOfS, CHIRPS v3 rainfall, and bounded OpenStreetMap context.',
+      name: 'Live reality sources',
+      desc: 'Open-Meteo weather/ERA5/GloFAS/ensemble feeds, Planetary Computer Sentinel-2 L2A, Digital Earth Africa WOfS, UCSB CHIRPS v3, NASA FIRMS / EONET active fires, HydroSHEDS, and OpenStreetMap Overpass.',
     },
     {
       id: 'globe',
-      name: '3D spatial engine',
-      desc: 'CesiumJS WGS84 ellipsoid globe clipped to verified AOI polygons across Botswana and SADC.',
+      name: 'CesiumJS 3D spatial engine',
+      desc: 'CesiumJS globe powered by Cesium ion (Cesium World Terrain with vertex normals & water masks, Bing Maps Aerial imagery, optional OSM 3D Buildings, and geocoding) with zero-key fallbacks.',
     },
     {
       id: 'simulation',
-      name: 'Simulation & risk',
-      desc: 'Scenario stress testing and multi-hazard asset evaluation across water, power, mining, and corridors.',
+      name: 'Simulation & risk engine',
+      desc: 'Persisted water-balance and thermal stress scenarios across Botswana’s H3 hex grid, catchments, and critical assets — animated day-by-day on the Timeline.',
     },
     {
       id: 'advisor',
-      name: 'Decision advisor',
-      desc: 'Server-side GeoAI advisory panel grounded on live database telemetry for selected assets, polygons, or the portfolio.',
+      name: 'Decision advisor & audit',
+      desc: 'Server-side GeoAI advisory panel grounded strictly on database telemetry, paired with automated Platform Audit checks for source health and parity.',
     },
   ];
 
@@ -60,17 +89,17 @@ export const GuidedTourModal: React.FC<GuidedTourModalProps> = ({
               initial={{ opacity: 0, scale: 0.97 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.97 }}
-              className="fixed inset-4 md:inset-auto md:top-1/2 md:left-1/2 md:-translate-x-1/2 md:-translate-y-1/2 md:w-full md:max-w-2xl md:max-h-[85vh] z-50 bg-[#040e1a] border border-slate-800 rounded-xl shadow-2xl flex flex-col overflow-hidden text-slate-100"
+              className="fixed inset-4 md:inset-auto md:top-1/2 md:left-1/2 md:-translate-x-1/2 md:-translate-y-1/2 md:w-full md:max-w-3xl md:max-h-[86vh] z-50 bg-[#040e1a] border border-slate-800 rounded-xl shadow-2xl flex flex-col overflow-hidden text-slate-100"
             >
               <div className="flex items-center justify-between border-b border-slate-800 px-5 py-4 bg-slate-950/60">
                 <div className="flex items-center gap-2.5">
                   <Info className="w-5 h-5 text-[#D9A441]" />
                   <div>
                     <h2 className="text-sm font-display font-bold text-white">
-                      DigiTwin XR — GCDTP Guide &amp; Overview
+                      DigiTwin XR — GCDTP Guide &amp; Platform Tour
                     </h2>
                     <p className="text-xs text-slate-300">
-                      Botswana &amp; SADC GeoClimate Digital Twin Platform
+                      Every workspace explained — data connections, controls, and outputs
                     </p>
                   </div>
                 </div>
@@ -78,43 +107,39 @@ export const GuidedTourModal: React.FC<GuidedTourModalProps> = ({
                   type="button"
                   onClick={onClose}
                   aria-label="Close help modal"
-                  className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg bg-slate-900 border border-slate-800 text-slate-300 hover:text-white cursor-pointer"
+                  className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg bg-slate-900 border border-slate-800 text-slate-300 hover:text-white cursor-pointer"
                 >
                   <X className="w-4 h-4" />
                 </button>
               </div>
 
-              <div className="flex gap-2 px-5 pt-3 border-b border-slate-800 bg-slate-950/40">
-                <button
-                  type="button"
-                  onClick={() => setSection('tour')}
-                  className={`px-3 py-2 text-xs font-medium border-b-2 cursor-pointer transition ${
-                    section === 'tour'
-                      ? 'border-[#1B7F79] text-teal-300'
-                      : 'border-transparent text-slate-300 hover:text-white'
-                  }`}
-                >
-                  Guided tour
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSection('architecture')}
-                  className={`px-3 py-2 text-xs font-medium border-b-2 cursor-pointer transition ${
-                    section === 'architecture'
-                      ? 'border-[#1B7F79] text-teal-300'
-                      : 'border-transparent text-slate-300 hover:text-white'
-                  }`}
-                >
-                  Platform overview
-                </button>
+              <div className="flex flex-wrap gap-2 px-5 pt-3 border-b border-slate-800 bg-slate-950/40">
+                {[
+                  { id: 'tour' as const, label: 'Quick walkthrough' },
+                  { id: 'sections' as const, label: 'All sections explained' },
+                  { id: 'architecture' as const, label: 'System overview' },
+                ].map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setSection(tab.id)}
+                    className={`px-3 py-2 text-xs font-medium border-b-2 cursor-pointer transition ${
+                      section === tab.id
+                        ? 'border-[#1B7F79] text-teal-300'
+                        : 'border-transparent text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
               </div>
 
               <div className="flex-1 overflow-y-auto p-5 space-y-4 text-xs">
-                {section === 'tour' ? (
+                {section === 'tour' && (
                   <div className="space-y-4">
                     <p className="text-xs text-slate-200 leading-relaxed">
-                      Take a quick interactive walkthrough of the Command Centre, unified layer legend,
-                      notification alerts, and AI Advisor.
+                      Tip: every functional work area also has a <span className="font-mono text-[#D9A441]">?</span> button
+                      that opens an instant popup explaining what it does, what live feeds it connects to, and its outputs.
                     </p>
                     <div className="space-y-2.5">
                       {GUIDED_TOUR_STEPS.map((step, i) => (
@@ -130,7 +155,14 @@ export const GuidedTourModal: React.FC<GuidedTourModalProps> = ({
                         </div>
                       ))}
                     </div>
-                    <div className="flex justify-end pt-1">
+                    <div className="flex justify-end gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => setSection('sections')}
+                        className="px-3.5 py-2 rounded-lg bg-slate-900 border border-slate-700 text-slate-200 hover:text-white text-xs font-medium cursor-pointer"
+                      >
+                        Browse all sections
+                      </button>
                       <button
                         type="button"
                         onClick={() => {
@@ -144,7 +176,45 @@ export const GuidedTourModal: React.FC<GuidedTourModalProps> = ({
                       </button>
                     </div>
                   </div>
-                ) : (
+                )}
+
+                {section === 'sections' && (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    {SECTION_ORDER.map((id, idx) => {
+                      const g = SECTION_GUIDES[id];
+                      return (
+                        <div
+                          key={id}
+                          className="p-3.5 rounded-xl bg-slate-900/60 border border-slate-800 space-y-2"
+                        >
+                          <div className="text-xs font-semibold text-white">
+                            <span className="font-mono text-[#D9A441] mr-1.5">
+                              {String(idx + 1).padStart(2, '0')}.
+                            </span>
+                            {g.title}
+                          </div>
+                          <p className="text-slate-300 leading-relaxed">{g.summary}</p>
+                          <div className="space-y-1 pt-1 border-t border-slate-800/80 text-[11px] leading-snug">
+                            <div>
+                              <span className="font-semibold text-teal-300">Connects to: </span>
+                              <span className="text-slate-300">{g.connectsTo}</span>
+                            </div>
+                            <div>
+                              <span className="font-semibold text-amber-300">How to use: </span>
+                              <span className="text-slate-300">{g.howToUse}</span>
+                            </div>
+                            <div>
+                              <span className="font-semibold text-sky-300">Outputs: </span>
+                              <span className="text-slate-300">{g.outputs}</span>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {section === 'architecture' && (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     {archBlocks.map((b) => (
                       <div

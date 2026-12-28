@@ -16,7 +16,6 @@ import { requireIngestKey, requireOperator, resolveAuthIdentity } from './server
 import {
   activateAllSources,
   queryAssetEoScenes,
-  verifyCesiumIonServices,
 } from './server/connectors.ts';
 import { getDbAdapter, isPostgresDb } from './server/db.ts';
 import { getGeoCatalog } from './server/geoCatalog.ts';
@@ -39,7 +38,20 @@ import {
 import { runScenarioSimulation } from './server/riskEngine.ts';
 import { generateGroundedBriefing } from './server/briefing.ts';
 import { runPlatformAudit } from './server/audit.ts';
-import { createDynamicWorldRouter } from './server/googleDynamicWorld.ts';
+import {
+  checkDestineStatus,
+  extractDestineEra5Climate,
+  extractDestineEra5Grid,
+  sanitizeDestineError,
+} from './server/destineEdh.ts';
+import { discoverDestineCapabilities } from './server/destineRegistry.ts';
+import {
+  extractCmip6Ensemble,
+  extractCmip6Projection,
+  getCmip6Catalog,
+} from './server/destineCmip6.ts';
+import { analyzeCopernicusTerrain } from './server/destineTerrain.ts';
+import { runSectorIntelligence } from './server/destineSectors.ts';
 import type {
   AoiBoundaryRecord,
   EnsembleDayPoint,
@@ -51,6 +63,7 @@ import type {
   OsmContextResponse,
   PolygonLayerId,
   PolygonRiskRecord,
+  SectorId,
   Sentinel2SceneMetadata,
   StacSearchStatus,
   WofsAoiId,
@@ -58,6 +71,10 @@ import type {
 } from './src/types/gcdtp.ts';
 
 dotenv.config({ override: true });
+const envLocalPath = path.resolve(process.cwd(), '.env.local');
+if (fs.existsSync(envLocalPath)) {
+  dotenv.config({ path: envLocalPath, override: true });
+}
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -274,7 +291,7 @@ async function startServer() {
       '/api/footprints',
       '/api/models',
       '/api/firms',
-      '/api/cesium',
+      '/api/destine',
     ],
     (_req, res, next) => {
       res.setHeader('Cache-Control', 'no-cache');
@@ -285,8 +302,6 @@ async function startServer() {
   app.get('/api/me', (req, res) => {
     res.json(resolveAuthIdentity(req));
   });
-
-  app.use('/api/google/dynamic-world', createDynamicWorldRouter());
 
   app.post('/api/pc/sentinel2-search', async (req, res) => {
     const {
@@ -630,82 +645,6 @@ async function startServer() {
       };
     }
 
-    // Optional Google Flood Forecasting API check (strictly server-side)
-    const floodApiKey = process.env.GOOGLE_FLOOD_API_KEY;
-    let floodForecast: GaboroneNotwaneHydroStatus['floodForecast'] = {
-      status: 'unavailable',
-      badge: 'Forecast unavailable',
-      reason:
-        'Google Flood Forecasting API key (GOOGLE_FLOOD_API_KEY) is not configured on the server.',
-      gaugeCount: 0,
-      provider: 'Google Flood Forecasting API (Optional)',
-    };
-
-    if (floodApiKey && floodApiKey.trim() !== '') {
-      const floodController = new AbortController();
-      const floodTimeout = setTimeout(() => floodController.abort(), 8000);
-      try {
-        const searchRes = await fetch(
-          `https://floodforecasting.googleapis.com/v1/gauges:searchGaugesByArea?key=${encodeURIComponent(
-            floodApiKey
-          )}`,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            signal: floodController.signal,
-            body: JSON.stringify({
-              regionCode: 'BW',
-              pageSize: 10,
-            }),
-          }
-        );
-        clearTimeout(floodTimeout);
-        if (!searchRes.ok) {
-          floodForecast = {
-            status: 'unavailable',
-            badge: 'Forecast unavailable',
-            reason: `Google Flood Forecasting API returned HTTP ${searchRes.status} (key unapproved or restricted).`,
-            gaugeCount: 0,
-            provider: 'Google Flood Forecasting API',
-          };
-        } else {
-          const gaugePayload = (await searchRes.json()) as {
-            gauges?: Array<{ gaugeId?: string }>;
-          };
-          const gauges = Array.isArray(gaugePayload.gauges) ? gaugePayload.gauges : [];
-          if (gauges.length === 0) {
-            floodForecast = {
-              status: 'unavailable',
-              badge: 'Forecast unavailable',
-              reason: 'No active Google Flood Forecasting gauges found for Botswana (BW) in query.',
-              gaugeCount: 0,
-              provider: 'Google Flood Forecasting API',
-            };
-          } else {
-            floodForecast = {
-              status: 'ok',
-              badge: `${gauges.length} gauge(s) found`,
-              reason: `Connected to Google Flood Forecasting API (${gauges.length} BW gauge(s) returned).`,
-              gaugeCount: gauges.length,
-              provider: 'Google Flood Forecasting API',
-            };
-          }
-        }
-      } catch (err) {
-        clearTimeout(floodTimeout);
-        floodForecast = {
-          status: 'unavailable',
-          badge: 'Forecast unavailable',
-          reason:
-            err instanceof Error
-              ? `Google Flood Forecasting API unreachable: ${err.message}`
-              : 'Google Flood Forecasting API unreachable.',
-          gaugeCount: 0,
-          provider: 'Google Flood Forecasting API',
-        };
-      }
-    }
-
     const chirpsRamp = await chirpsPromise;
     const hydroFetchedAt = new Date().toISOString();
     const hydroLatencyMs = Date.now() - hydroStartMs;
@@ -729,19 +668,18 @@ async function startServer() {
       recordCount: chirpsRamp.cells?.length ?? 0,
       latencyMs: hydroLatencyMs,
     });
-    await db.updateDataSourceState('google-flood', {
-      status: floodForecast.status === 'ok' ? 'live' : 'unavailable',
-      lastSyncAt: hydroFetchedAt,
-      lastError: floodForecast.status === 'unavailable' ? floodForecast.reason : null,
-      recordCount: floodForecast.gaugeCount,
-      latencyMs: hydroLatencyMs,
-    });
 
     const responsePayload: GaboroneNotwaneHydroStatus = {
       fetchedAt: hydroFetchedAt,
       wofs: wofsResult,
       chirpsRamp,
-      floodForecast,
+      floodForecast: {
+        status: 'unavailable',
+        badge: 'Not configured',
+        reason: 'Use Open-Meteo GloFAS Flood API discharge telemetry for regional hydrological status.',
+        gaugeCount: 0,
+        provider: 'Open-Meteo GloFAS',
+      },
       exposure: {
         status: 'not-assessed',
         label: 'Not yet assessed',
@@ -1079,18 +1017,6 @@ async function startServer() {
     res.json({ ok: true, ...activation, sources, overview });
   });
 
-  app.get('/api/cesium/status', async (req, res) => {
-    try {
-      const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
-      const status = await verifyCesiumIonServices({ forceRefresh });
-      res.json(status);
-    } catch (err) {
-      res.status(500).json({
-        error: err instanceof Error ? err.message : 'Unable to verify Cesium ion status.',
-      });
-    }
-  });
-
   app.get('/api/firms/status', async (req, res) => {
     try {
       const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
@@ -1116,6 +1042,259 @@ async function startServer() {
       });
     } catch (err) {
       res.status(500).json({ error: sanitizeFirmsError(err) });
+    }
+  });
+
+  app.get('/api/destine/status', async (req, res) => {
+    try {
+      const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+      const db = getDbAdapter();
+      await db.init();
+      const statusPayload = await checkDestineStatus({ forceRefresh });
+      const sources = await db.listDataSources();
+      const connector = sources.find((s) => s.key === 'destine-edh') ?? null;
+      res.json({
+        ...statusPayload,
+        connector,
+      });
+    } catch (err) {
+      res.status(500).json({ error: sanitizeDestineError(err) });
+    }
+  });
+
+  app.get('/api/destine/climate', async (req, res) => {
+    try {
+      const latParam = typeof req.query.lat === 'string' ? Number(req.query.lat) : NaN;
+      const lonParam = typeof req.query.lon === 'string' ? Number(req.query.lon) : NaN;
+      const customName =
+        typeof req.query.name === 'string' && req.query.name.trim()
+          ? req.query.name.trim().slice(0, 80)
+          : null;
+
+      if (
+        Number.isFinite(latParam) &&
+        Number.isFinite(lonParam) &&
+        latParam >= -90 &&
+        latParam <= 90 &&
+        lonParam >= -180 &&
+        lonParam <= 180
+      ) {
+        const cellId =
+          typeof req.query.cellId === 'string' && req.query.cellId.trim()
+            ? req.query.cellId.trim()
+            : `GRID_${latParam.toFixed(1)}_${lonParam.toFixed(1)}`;
+        const climate = await extractDestineEra5Climate({
+          assetId: cellId,
+          assetName: customName || `DestinE Grid (${latParam.toFixed(2)}°, ${lonParam.toFixed(2)}°)`,
+          lat: latParam,
+          lon: lonParam,
+        });
+        return res.json(climate);
+      }
+
+      const db = getDbAdapter();
+      await db.init();
+      const assets = await db.listAssets();
+      const requestedId =
+        typeof req.query.assetId === 'string' && req.query.assetId.trim()
+          ? req.query.assetId.trim()
+          : 'WAT-002';
+      const asset = assets.find((a) => a.id === requestedId) ?? assets[0];
+      if (!asset) {
+        return res.status(404).json({ error: 'No twin assets available.' });
+      }
+      const climate = await extractDestineEra5Climate({
+        assetId: asset.id,
+        assetName: asset.name,
+        lat: asset.lat,
+        lon: asset.lon,
+      });
+      return res.json(climate);
+    } catch (err) {
+      const msg = sanitizeDestineError(err);
+      const status = /not configured/i.test(msg) ? 503 : 502;
+      return res.status(status).json({ error: msg });
+    }
+  });
+
+  app.get('/api/destine/grid', async (req, res) => {
+    try {
+      const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+      const grid = await extractDestineEra5Grid({ forceRefresh });
+      return res.json(grid);
+    } catch (err) {
+      const msg = sanitizeDestineError(err);
+      const status = /not configured/i.test(msg) ? 503 : 502;
+      return res.status(status).json({ error: msg });
+    }
+  });
+
+  app.get('/api/destine/capabilities', async (req, res) => {
+    try {
+      const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+      const payload = await discoverDestineCapabilities({ forceRefresh });
+      return res.json(payload);
+    } catch (err) {
+      return res.status(502).json({ error: sanitizeDestineError(err) });
+    }
+  });
+
+  app.get('/api/destine/cmip6/catalog', async (_req, res) => {
+    try {
+      const catalog = await getCmip6Catalog();
+      return res.json(catalog);
+    } catch (err) {
+      return res.status(502).json({ error: sanitizeDestineError(err) });
+    }
+  });
+
+  app.get('/api/destine/cmip6/extract', async (req, res) => {
+    try {
+      const db = getDbAdapter();
+      await db.init();
+      const assets = await db.listAssets();
+      const requestedId =
+        typeof req.query.assetId === 'string' && req.query.assetId.trim()
+          ? req.query.assetId.trim()
+          : 'WAT-002';
+      const asset = assets.find((a) => a.id === requestedId) ?? assets[0];
+      const latParam = typeof req.query.lat === 'string' ? Number(req.query.lat) : NaN;
+      const lonParam = typeof req.query.lon === 'string' ? Number(req.query.lon) : NaN;
+      const hasCoords =
+        Number.isFinite(latParam) &&
+        Number.isFinite(lonParam) &&
+        latParam >= -85 &&
+        latParam <= 85 &&
+        lonParam >= -180 &&
+        lonParam <= 180;
+
+      if (!hasCoords && !asset) {
+        return res.status(404).json({ error: 'No asset or valid coordinates provided.' });
+      }
+
+      const modelId =
+        typeof req.query.model === 'string' && req.query.model.trim()
+          ? req.query.model.trim()
+          : 'EC-Earth3-CC';
+      const ssp =
+        typeof req.query.ssp === 'string' && /^ssp\d{3}$/i.test(req.query.ssp.trim())
+          ? req.query.ssp.trim().toLowerCase()
+          : 'ssp245';
+
+      const payload = await extractCmip6Projection({
+        modelId,
+        ssp,
+        targetId: hasCoords ? `COORD_${latParam.toFixed(2)}_${lonParam.toFixed(2)}` : asset!.id,
+        targetName: hasCoords ? `Custom (${latParam.toFixed(2)}°, ${lonParam.toFixed(2)}°)` : asset!.name,
+        lat: hasCoords ? latParam : asset!.lat,
+        lon: hasCoords ? lonParam : asset!.lon,
+      });
+      return res.json(payload);
+    } catch (err) {
+      const msg = sanitizeDestineError(err);
+      return res.status(/not configured/i.test(msg) ? 503 : 502).json({ error: msg });
+    }
+  });
+
+  app.get('/api/destine/cmip6/ensemble', async (req, res) => {
+    try {
+      const db = getDbAdapter();
+      await db.init();
+      const assets = await db.listAssets();
+      const requestedId =
+        typeof req.query.assetId === 'string' && req.query.assetId.trim()
+          ? req.query.assetId.trim()
+          : 'WAT-002';
+      const asset = assets.find((a) => a.id === requestedId) ?? assets[0];
+      if (!asset) {
+        return res.status(404).json({ error: 'No asset available for CMIP6 ensemble.' });
+      }
+      const ssp =
+        typeof req.query.ssp === 'string' && /^ssp\d{3}$/i.test(req.query.ssp.trim())
+          ? req.query.ssp.trim().toLowerCase()
+          : 'ssp245';
+      const payload = await extractCmip6Ensemble({
+        ssp,
+        targetId: asset.id,
+        targetName: asset.name,
+        lat: asset.lat,
+        lon: asset.lon,
+      });
+      return res.json(payload);
+    } catch (err) {
+      const msg = sanitizeDestineError(err);
+      return res.status(/not configured/i.test(msg) ? 503 : 502).json({ error: msg });
+    }
+  });
+
+  app.get('/api/destine/terrain', async (req, res) => {
+    try {
+      const db = getDbAdapter();
+      await db.init();
+      const assets = await db.listAssets();
+      const requestedId =
+        typeof req.query.assetId === 'string' && req.query.assetId.trim()
+          ? req.query.assetId.trim()
+          : 'MIN-006';
+      const asset = assets.find((a) => a.id === requestedId) ?? assets[0];
+      const latParam = typeof req.query.lat === 'string' ? Number(req.query.lat) : NaN;
+      const lonParam = typeof req.query.lon === 'string' ? Number(req.query.lon) : NaN;
+      const hasCoords =
+        Number.isFinite(latParam) &&
+        Number.isFinite(lonParam) &&
+        latParam >= -85 &&
+        latParam <= 85 &&
+        lonParam >= -180 &&
+        lonParam <= 180;
+
+      if (!hasCoords && !asset) {
+        return res.status(404).json({ error: 'No asset or valid coordinates available.' });
+      }
+      const payload = await analyzeCopernicusTerrain({
+        targetId: hasCoords ? `COORD_${latParam.toFixed(2)}_${lonParam.toFixed(2)}` : asset!.id,
+        targetName: hasCoords ? `Custom (${latParam.toFixed(2)}°, ${lonParam.toFixed(2)}°)` : asset!.name,
+        lat: hasCoords ? latParam : asset!.lat,
+        lon: hasCoords ? lonParam : asset!.lon,
+      });
+      return res.json(payload);
+    } catch (err) {
+      const msg = sanitizeDestineError(err);
+      return res.status(/not configured/i.test(msg) ? 503 : 502).json({ error: msg });
+    }
+  });
+
+  app.get('/api/destine/sector/:sector', async (req, res) => {
+    try {
+      const rawSector = String(req.params.sector || '').toLowerCase();
+      if (!['mining', 'agriculture', 'energy', 'water'].includes(rawSector)) {
+        return res.status(400).json({ error: `Unsupported sector '${rawSector}'.` });
+      }
+      const sector = rawSector as SectorId;
+      const assetId =
+        typeof req.query.assetId === 'string' && req.query.assetId.trim()
+          ? req.query.assetId.trim()
+          : undefined;
+      const modelId =
+        typeof req.query.model === 'string' && req.query.model.trim()
+          ? req.query.model.trim()
+          : 'EC-Earth3-CC';
+      const ssp =
+        typeof req.query.ssp === 'string' && /^ssp\d{3}$/i.test(req.query.ssp.trim())
+          ? req.query.ssp.trim().toLowerCase()
+          : 'ssp245';
+      const includeEnsemble = req.query.ensemble !== '0';
+
+      const payload = await runSectorIntelligence({
+        sector,
+        assetId,
+        modelId,
+        ssp,
+        includeEnsemble,
+      });
+      return res.json(payload);
+    } catch (err) {
+      const msg = sanitizeDestineError(err);
+      return res.status(/not configured/i.test(msg) ? 503 : 502).json({ error: msg });
     }
   });
 
@@ -1949,6 +2128,7 @@ async function startServer() {
             (l) => !l.latestS2SceneId || !l.latestWofsSceneId
           );
           const hasFirmsKey = Boolean(process.env.FIRMS_MAP_KEY?.trim());
+          const hasDestineKey = Boolean(process.env.DESTINE_EDH_API_KEY?.trim());
           const needsActivation =
             missingScenesOnAssets ||
             sources.some((s) => {
@@ -1956,9 +2136,13 @@ async function startServer() {
                 s.key !== 'pc-sentinel2' &&
                 s.key !== 'dea-wofs' &&
                 s.key !== 'nasa-firms' &&
-                s.key !== 'open-meteo-ensemble'
+                s.key !== 'open-meteo-ensemble' &&
+                s.key !== 'destine-edh'
               ) {
                 return false;
+              }
+              if (s.key === 'destine-edh') {
+                return hasDestineKey && (s.status !== 'live' || !s.lastSyncAt);
               }
               if (s.status !== 'live' || !s.lastSyncAt) return true;
               if ((s.key === 'pc-sentinel2' || s.key === 'dea-wofs') && s.recordCount === 0) {
@@ -1974,9 +2158,6 @@ async function startServer() {
               }
               return false;
             });
-          if (process.env.VITE_CESIUM_ION_TOKEN?.trim()) {
-            void verifyCesiumIonServices().catch(() => {});
-          }
           if (needsActivation) {
             void activateAllSources().catch(() => {});
           }

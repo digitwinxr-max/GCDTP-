@@ -10,7 +10,7 @@ export interface BriefingToolAction {
 export interface GroundedBriefingRequest {
   selectedAssetId?: string;
   polygon?: {
-    layer: PolygonLayerId | 'asset-footprints';
+    layer: PolygonLayerId | 'asset-footprints' | 'destine-era5-grid';
     polygonId: string;
     title?: string;
     date?: string;

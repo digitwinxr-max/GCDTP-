@@ -7,6 +7,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import type { ProviderSummarySnapshot, UnifiedAlert } from '../types/gcdtp';
+import { SectionInfoButton } from './SectionInfoButton';
 
 interface PlatformAuditViewProps {
   providers: ProviderSummarySnapshot;
@@ -73,7 +74,10 @@ export const PlatformAuditView: React.FC<PlatformAuditViewProps> = ({
           <div className="flex items-center gap-2.5">
             <ShieldCheck className="w-5 h-5 text-[#1B7F79]" />
             <div>
-              <h1 className="text-lg font-display font-bold text-white">Platform Audit</h1>
+              <div className="flex items-center gap-2">
+                <h1 className="text-lg font-display font-bold text-white">Platform Audit</h1>
+                <SectionInfoButton guideId="platform-audit" align="left" />
+              </div>
               <p className="text-xs text-slate-300 mt-0.5">
                 Live SQLite integrity, ingest freshness, endpoint probes, and UI layer parity checks.
               </p>

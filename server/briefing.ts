@@ -4,7 +4,7 @@ import { getGeoCatalog } from './geoCatalog.ts';
 import type { OverviewPayload, PolygonLayerId, PolygonRiskRecord } from '../src/types/gcdtp.ts';
 
 export interface BriefingPolygonContext {
-  layer: PolygonLayerId | 'asset-footprints';
+  layer: PolygonLayerId | 'asset-footprints' | 'destine-era5-grid';
   polygonId: string;
   title?: string;
   date?: string;
@@ -101,7 +101,7 @@ const ADVISOR_FUNCTION_DECLARATIONS: FunctionDeclaration[] = [
 ];
 
 function resolvePolygonRow(polygon: BriefingPolygonContext): PolygonRiskRecord | null {
-  if (polygon.layer === 'asset-footprints') return null;
+  if (polygon.layer === 'asset-footprints' || polygon.layer === 'destine-era5-grid') return null;
   const queryLayer: PolygonLayerId = polygon.layer === 'h3-res5' ? 'h3-res4' : polygon.layer;
   const dates = listPolygonRiskDates(queryLayer);
   if (dates.length === 0) return null;

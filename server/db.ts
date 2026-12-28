@@ -35,7 +35,6 @@ import type {
   TwinAsset,
   UnifiedAlert,
 } from '../src/types/gcdtp.ts';
-import { getEarthEngineConfigSummary } from './googleEarthEngine.ts';
 
 const { Pool } = pg;
 
@@ -519,20 +518,6 @@ export const SEEDED_DATA_SOURCES: Array<
     detail: 'Bounded local roads, buildings, facilities, and unofficial industrial/bridge footprints.',
   },
   {
-    key: 'google-flood',
-    name: 'Google Flood Forecasting API',
-    category: 'Flood Gauges',
-    mode: 'on-demand',
-    defaultStatus: 'unavailable',
-    defaultRecordCount: 0,
-    url: 'https://floodforecasting.googleapis.com/v1/gauges:searchGaugesByArea',
-    licence: 'Google Maps / Flood Hub Terms',
-    attribution: 'Google Flood Forecasting API',
-    feedsLayers: [],
-    feedsAssets: ['WAT-002', 'WAT-004', 'ECO-009', 'TRN-010'],
-    detail: 'Server-side regional flood gauge lookup when GOOGLE_FLOOD_API_KEY is configured.',
-  },
-  {
     key: 'nasa-firms',
     name: 'NASA Active Fire (FIRMS / EONET)',
     category: 'Thermal / Wildfire',
@@ -547,18 +532,18 @@ export const SEEDED_DATA_SOURCES: Array<
     detail: 'Satellite thermal & active fire observations across Botswana (NASA FIRMS with FIRMS_MAP_KEY, else EONET Wildfires).',
   },
   {
-    key: 'cesium-terrain',
-    name: 'Cesium ion Terrain & Imagery',
+    key: 'cesium-ion',
+    name: 'Cesium ion Globe & World Terrain',
     category: 'Terrain / Elevation',
     mode: 'on-demand',
-    defaultStatus: 'unavailable',
-    defaultRecordCount: 0,
-    url: 'https://ion.cesium.com/',
-    licence: 'Cesium ion Community / Commercial Terms',
-    attribution: 'Cesium World Terrain / Bing Maps Aerial / WGS84 Ellipsoid',
-    feedsLayers: ['World Terrain', 'Cesium ion Aerial'],
+    defaultStatus: 'on-demand',
+    defaultRecordCount: 4,
+    url: 'https://cesium.com/platform/cesium-ion/',
+    licence: 'Cesium ion / Bing Maps / OpenStreetMap',
+    attribution: 'Cesium ion · Cesium World Terrain · Bing Maps Aerial · OSM Buildings',
+    feedsLayers: ['Cesium World Terrain', 'Bing Maps Aerial', 'OSM 3D Buildings'],
     feedsAssets: ALL_ASSET_IDS,
-    detail: 'Cesium World Terrain and ion imagery when VITE_CESIUM_ION_TOKEN is verified; otherwise WGS84 Ellipsoid.',
+    detail: 'CesiumJS 3D globe with Cesium World Terrain (normals + water masks), Bing Maps Aerial imagery, optional OSM 3D Buildings, and geocoding via VITE_CESIUM_ION_TOKEN.',
   },
   {
     key: 'geoboundaries',
@@ -589,6 +574,20 @@ export const SEEDED_DATA_SOURCES: Array<
     detail: '150 HydroBASINS Level-7 catchments and 3,000 HydroRIVERS stream reaches.',
   },
   {
+    key: 'destine-edh',
+    name: 'DestinE Earth Data Hub (EDH)',
+    category: 'Climate Reanalysis & Projections',
+    mode: 'on-demand',
+    defaultStatus: 'on-demand',
+    defaultRecordCount: 0,
+    url: 'https://earthdatahub.destine.eu/',
+    licence: 'Destination Earth / Copernicus Open Data Policy',
+    attribution: 'Destination Earth (DestinE) · Earth Data Hub (ERA5-Land / CMIP6 / Copernicus DEM)',
+    feedsLayers: ['Climate & Hydrology', 'Scenario Projections'],
+    feedsAssets: ALL_ASSET_IDS,
+    detail: 'STAC v1 catalog & cloud-native Zarr v3 ERA5-Land, CMIP6 ScenarioMIP, and Copernicus DEM access via DESTINE_EDH_API_KEY.',
+  },
+  {
     key: 'models-3d',
     name: '3D Digital Twin Meshes & Splats',
     category: '3D Models (GLB / Splat)',
@@ -601,66 +600,6 @@ export const SEEDED_DATA_SOURCES: Array<
     feedsLayers: ['3D Models'],
     feedsAssets: ALL_ASSET_IDS,
     detail: 'Georeferenced GLB/glTF engineering meshes and Gaussian splat scenes stored locally.',
-  },
-  {
-    key: 'google-earth-engine',
-    name: 'Google Earth Engine Service',
-    category: 'Earth Engine Compute',
-    mode: 'on-demand',
-    defaultStatus: 'unavailable',
-    defaultRecordCount: 0,
-    url: 'https://earthengine.googleapis.com/',
-    licence: 'Google Earth Engine Terms',
-    attribution: 'Google Earth Engine',
-    feedsLayers: ['Dynamic World Land Cover'],
-    feedsAssets: ['WAT-002', 'URB-003', 'WAT-004'],
-    detail:
-      'Shared server-side Earth Engine runtime supporting service account JSON and Cloud Run metadata/ADC identity.',
-  },
-  {
-    key: 'google-dynamic-world',
-    name: 'Google Dynamic World v1',
-    category: 'Land Cover (10 m)',
-    mode: 'on-demand',
-    defaultStatus: 'unavailable',
-    defaultRecordCount: 0,
-    url: 'https://developers.google.com/earth-engine/datasets/catalog/GOOGLE_DYNAMICWORLD_V1',
-    licence: 'CC BY 4.0',
-    attribution: 'Google & World Resources Institute (GOOGLE/DYNAMICWORLD/V1)',
-    feedsLayers: ['Dynamic World Land Cover'],
-    feedsAssets: ['WAT-002', 'URB-003', 'WAT-004'],
-    detail:
-      'Stage-1 on-demand 10 m near-real-time 9-class land cover and pixel confidence analysis over verified AOIs.',
-  },
-  {
-    key: 'google-alphaearth',
-    name: 'AlphaEarth Foundations Embeddings',
-    category: 'Foundation Embeddings (Stub)',
-    mode: 'on-demand',
-    defaultStatus: 'unavailable',
-    defaultRecordCount: 0,
-    url: 'https://developers.google.com/earth-engine/datasets/catalog/GOOGLE_SATELLITE_EMBEDDING_V1_ANNUAL',
-    licence: 'CC BY 4.0',
-    attribution: 'Google DeepMind / Google Earth Engine (GOOGLE/SATELLITE_EMBEDDING/V1/ANNUAL)',
-    feedsLayers: [],
-    feedsAssets: ['WAT-002', 'URB-003', 'WAT-004'],
-    detail:
-      'Catalog registration & access check only — AlphaEarth embedding processing is out of scope in Stage 1.',
-  },
-  {
-    key: 'google-weathernext3',
-    name: 'Google WeatherNext 3 Forecast',
-    category: 'AI Weather Forecast (Stub)',
-    mode: 'on-demand',
-    defaultStatus: 'unavailable',
-    defaultRecordCount: 0,
-    url: 'https://developers.google.com/earth-engine/datasets/catalog',
-    licence: 'Google WeatherNext Terms / Earth Engine Access Required',
-    attribution: 'Google DeepMind / WeatherNext',
-    feedsLayers: [],
-    feedsAssets: ALL_ASSET_IDS,
-    detail:
-      'Catalog registration & access/status check only — WeatherNext 3 forecast ingestion is out of scope in Stage 1.',
   },
 ];
 
@@ -1577,15 +1516,14 @@ function seedInitialAssets(db: DatabaseSync): void {
 }
 
 function seedDataSourcesSqlite(db: DatabaseSync): void {
-  const hasIon = Boolean(process.env.VITE_CESIUM_ION_TOKEN?.trim());
   const hasFirms = Boolean(process.env.FIRMS_MAP_KEY?.trim());
-  const hasGoogleFlood = Boolean(process.env.GOOGLE_FLOOD_API_KEY?.trim());
-  const geeSummary = getEarthEngineConfigSummary();
-  const hasGeeConfig = geeSummary.configured;
+  const hasCesiumIon = Boolean(process.env.VITE_CESIUM_ION_TOKEN?.trim());
+  const hasDestineEdh = Boolean(process.env.DESTINE_EDH_API_KEY?.trim());
   const nowIso = new Date().toISOString();
 
-  // Never overwrite runtime status, lastSyncAt, lastError, recordCount, latencyMs on existing rows,
-  // except migrating legacy 'planned' statuses and reflecting env-configured terrain/flood/FIRMS/GEE keys.
+  // Remove deprecated ArcGIS and non-functioning placeholder connectors from existing DBs
+  db.exec(`DELETE FROM data_sources WHERE key IN ('arcgis-globe', 'cesium-terrain', 'google-flood', 'google-earth-engine', 'google-dynamic-world', 'google-alphaearth', 'google-weathernext3')`);
+
   const stmt = db.prepare(`
     INSERT INTO data_sources (
       key, name, category, mode, status, url, licence, attribution,
@@ -1597,14 +1535,9 @@ function seedDataSourcesSqlite(db: DatabaseSync): void {
       mode = excluded.mode,
       status = CASE
         WHEN data_sources.status = 'planned' THEN excluded.status
-        WHEN data_sources.key = 'cesium-terrain' AND excluded.status = 'unavailable' THEN 'unavailable'
-        WHEN data_sources.key = 'cesium-terrain' AND excluded.status = 'configured' AND data_sources.status = 'unavailable' THEN 'configured'
         WHEN data_sources.key = 'nasa-firms' AND excluded.status = 'configured' AND data_sources.status IN ('on-demand', 'unavailable') THEN 'configured'
-        WHEN data_sources.key = 'google-flood' AND excluded.status = 'unavailable' AND data_sources.status != 'live' THEN excluded.status
-        WHEN data_sources.key IN ('google-earth-engine', 'google-dynamic-world', 'google-alphaearth', 'google-weathernext3')
-          AND excluded.status = 'unavailable' AND data_sources.status IN ('configured', 'authenticated', 'error') THEN 'unavailable'
-        WHEN data_sources.key IN ('google-earth-engine', 'google-dynamic-world', 'google-alphaearth', 'google-weathernext3')
-          AND excluded.status = 'configured' AND data_sources.status = 'unavailable' THEN 'configured'
+        WHEN data_sources.key = 'destine-edh' AND excluded.status = 'configured' AND data_sources.status IN ('on-demand', 'unavailable') THEN 'configured'
+        WHEN data_sources.key = 'cesium-ion' AND excluded.status = 'live' THEN 'live'
         ELSE data_sources.status
       END,
       url = excluded.url,
@@ -1615,26 +1548,15 @@ function seedDataSourcesSqlite(db: DatabaseSync): void {
   `);
 
   for (const s of SEEDED_DATA_SOURCES) {
-    const isGeeKey =
-      s.key === 'google-earth-engine' ||
-      s.key === 'google-dynamic-world' ||
-      s.key === 'google-alphaearth' ||
-      s.key === 'google-weathernext3';
     const initialStatus: DataSourceStatus =
-      s.key === 'cesium-terrain'
-        ? hasIon
-          ? 'configured'
-          : 'unavailable'
-        : s.key === 'nasa-firms' && hasFirms
+      s.key === 'nasa-firms' && hasFirms
         ? 'configured'
-        : s.key === 'google-flood' && hasGoogleFlood
-        ? 'on-demand'
-        : isGeeKey
-        ? hasGeeConfig
-          ? 'configured'
-          : 'unavailable'
+        : s.key === 'destine-edh' && hasDestineEdh
+        ? 'configured'
+        : s.key === 'cesium-ion' && hasCesiumIon
+        ? 'live'
         : s.defaultStatus;
-    const initialLastSync = s.defaultStatus === 'live' ? nowIso : null;
+    const initialLastSync = initialStatus === 'live' ? nowIso : null;
 
     stmt.run(
       s.key,
@@ -1646,7 +1568,7 @@ function seedDataSourcesSqlite(db: DatabaseSync): void {
       s.licence,
       s.attribution,
       initialLastSync,
-      isGeeKey && !hasGeeConfig ? geeSummary.reason : null,
+      null,
       s.defaultRecordCount,
       null,
       JSON.stringify(s.feedsLayers),
@@ -3147,33 +3069,21 @@ class PostgresDbAdapter implements DbAdapter {
           }
         }
 
-        const hasIon = Boolean(process.env.VITE_CESIUM_ION_TOKEN?.trim());
         const hasFirms = Boolean(process.env.FIRMS_MAP_KEY?.trim());
-        const hasGoogleFlood = Boolean(process.env.GOOGLE_FLOOD_API_KEY?.trim());
-        const geeSummary = getEarthEngineConfigSummary();
-        const hasGeeConfig = geeSummary.configured;
+        const hasCesiumIon = Boolean(process.env.VITE_CESIUM_ION_TOKEN?.trim());
+        const hasDestineEdh = Boolean(process.env.DESTINE_EDH_API_KEY?.trim());
         const nowIso = new Date().toISOString();
+        await client.query(`DELETE FROM data_sources WHERE key IN ('arcgis-globe', 'cesium-terrain', 'google-flood', 'google-earth-engine', 'google-dynamic-world', 'google-alphaearth', 'google-weathernext3')`);
         for (const s of SEEDED_DATA_SOURCES) {
-          const isGeeKey =
-            s.key === 'google-earth-engine' ||
-            s.key === 'google-dynamic-world' ||
-            s.key === 'google-alphaearth' ||
-            s.key === 'google-weathernext3';
           const initialStatus: DataSourceStatus =
-            s.key === 'cesium-terrain'
-              ? hasIon
-                ? 'configured'
-                : 'unavailable'
-              : s.key === 'nasa-firms' && hasFirms
+            s.key === 'nasa-firms' && hasFirms
               ? 'configured'
-              : s.key === 'google-flood' && hasGoogleFlood
-              ? 'on-demand'
-              : isGeeKey
-              ? hasGeeConfig
-                ? 'configured'
-                : 'unavailable'
+              : s.key === 'destine-edh' && hasDestineEdh
+              ? 'configured'
+              : s.key === 'cesium-ion' && hasCesiumIon
+              ? 'live'
               : s.defaultStatus;
-          const initialLastSync = s.defaultStatus === 'live' ? nowIso : null;
+          const initialLastSync = initialStatus === 'live' ? nowIso : null;
           await client.query(
             `INSERT INTO data_sources (
               key, name, category, mode, status, url, licence, attribution,
@@ -3185,14 +3095,9 @@ class PostgresDbAdapter implements DbAdapter {
               mode = EXCLUDED.mode,
               status = CASE
                 WHEN data_sources.status = 'planned' THEN EXCLUDED.status
-                WHEN data_sources.key = 'cesium-terrain' AND EXCLUDED.status = 'unavailable' THEN 'unavailable'
-                WHEN data_sources.key = 'cesium-terrain' AND EXCLUDED.status = 'configured' AND data_sources.status = 'unavailable' THEN 'configured'
                 WHEN data_sources.key = 'nasa-firms' AND EXCLUDED.status = 'configured' AND data_sources.status IN ('on-demand', 'unavailable') THEN 'configured'
-                WHEN data_sources.key = 'google-flood' AND EXCLUDED.status = 'unavailable' AND data_sources.status != 'live' THEN EXCLUDED.status
-                WHEN data_sources.key IN ('google-earth-engine', 'google-dynamic-world', 'google-alphaearth', 'google-weathernext3')
-                  AND EXCLUDED.status = 'unavailable' AND data_sources.status IN ('configured', 'authenticated', 'error') THEN 'unavailable'
-                WHEN data_sources.key IN ('google-earth-engine', 'google-dynamic-world', 'google-alphaearth', 'google-weathernext3')
-                  AND EXCLUDED.status = 'configured' AND data_sources.status = 'unavailable' THEN 'configured'
+                WHEN data_sources.key = 'destine-edh' AND EXCLUDED.status = 'configured' AND data_sources.status IN ('on-demand', 'unavailable') THEN 'configured'
+                WHEN data_sources.key = 'cesium-ion' AND EXCLUDED.status = 'live' THEN 'live'
                 ELSE data_sources.status
               END,
               url = EXCLUDED.url,
@@ -3210,7 +3115,7 @@ class PostgresDbAdapter implements DbAdapter {
               s.licence,
               s.attribution,
               initialLastSync,
-              isGeeKey && !hasGeeConfig ? geeSummary.reason : null,
+              null,
               s.defaultRecordCount,
               null,
               JSON.stringify(s.feedsLayers),

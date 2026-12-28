@@ -20,6 +20,7 @@ import type {
   OverviewPayload,
   UnifiedAlert,
 } from '../types/gcdtp';
+import { DestineClimateChartCard } from './DestineClimateChartCard';
 
 interface RightTelemetryPanelProps {
   selectedAsset: AssetRecord | null;
@@ -434,6 +435,9 @@ export const RightTelemetryPanel: React.FC<RightTelemetryPanelProps> = ({
             </div>
           )}
         </div>
+
+        {/* DestinE Earth Data Hub 12-Month ERA5-Land Zarr Climatology */}
+        <DestineClimateChartCard assetId={chartAssetId} compact />
 
         {/* Asset x 21-Day Risk Matrix Heatmap */}
         {overview?.assets && heatmapDates.length > 0 && (

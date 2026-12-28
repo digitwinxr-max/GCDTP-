@@ -1,7 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Box,
-  Building2,
   Camera,
   Check,
   Columns2,
@@ -20,27 +19,29 @@ import {
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
-  CESIUM_IMAGERY_OPTIONS,
   type BasemapMode,
   type GeocoderResultItem,
   type GlobeSceneMode,
 } from '../globe/viewer';
 import type { AssetRecord, SimulationRunRecord } from '../types/gcdtp';
+import { SectionInfoButton } from './SectionInfoButton';
 
-type ActivePopover = 'search' | 'imagery' | 'scene' | 'tiles3d' | 'environment' | null;
+type ActivePopover = 'search' | 'imagery' | 'scene' | 'environment' | null;
+
+export interface ToolbarBasemapOption {
+  id: BasemapMode;
+  label: string;
+  shortLabel: string;
+}
 
 interface MapToolbarProps {
+  basemapOptions: ToolbarBasemapOption[];
   basemapMode: BasemapMode;
   onChangeBasemapMode: (mode: BasemapMode) => void;
   sceneMode: GlobeSceneMode;
   onChangeSceneMode: (mode: GlobeSceneMode) => void;
-  hasIonToken: boolean;
   terrainEnabled: boolean;
   onToggleTerrain: () => void;
-  osmBuildingsEnabled: boolean;
-  onToggleOsmBuildings: () => void;
-  photorealistic3dEnabled: boolean;
-  onTogglePhotorealistic3d: () => void;
   extrudePolygons: boolean;
   onToggleExtrudePolygons: () => void;
   enableLighting: boolean;
@@ -63,26 +64,24 @@ interface MapToolbarProps {
   onSelectGeocodeResult: (item: GeocoderResultItem) => void;
   onResetCamera: () => void;
   onSnapshotPng: () => void;
+  ionActive?: boolean;
+  showOsmBuildings?: boolean;
+  onToggleOsmBuildings?: () => void;
 }
 
 const SCENE_MODE_OPTIONS: Array<{ id: GlobeSceneMode; badge: string; label: string }> = [
   { id: '3d', badge: '3D', label: '3D globe' },
-  { id: 'columbus', badge: '2.5D', label: 'Columbus view' },
   { id: '2d', badge: '2D', label: '2D flat map' },
 ];
 
 export const MapToolbar: React.FC<MapToolbarProps> = ({
+  basemapOptions,
   basemapMode,
   onChangeBasemapMode,
   sceneMode,
   onChangeSceneMode,
-  hasIonToken,
   terrainEnabled,
   onToggleTerrain,
-  osmBuildingsEnabled,
-  onToggleOsmBuildings,
-  photorealistic3dEnabled,
-  onTogglePhotorealistic3d,
   extrudePolygons,
   onToggleExtrudePolygons,
   enableLighting,
@@ -105,7 +104,15 @@ export const MapToolbar: React.FC<MapToolbarProps> = ({
   onSelectGeocodeResult,
   onResetCamera,
   onSnapshotPng,
+  ionActive = false,
+  showOsmBuildings = false,
+  onToggleOsmBuildings,
 }) => {
+  const effectiveBasemapOptions: ToolbarBasemapOption[] = basemapOptions;
+  const engineTitle = 'CesiumJS';
+  const geocoderShort = ionActive ? 'Ion' : 'OSM';
+  const geocoderName = ionActive ? 'Cesium ion Geocoder' : 'OpenStreetMap Nominatim';
+  const terrainName = ionActive ? 'Cesium World Terrain' : '3D terrain';
   const [openPopover, setOpenPopover] = useState<ActivePopover>(null);
   const [copiedLink, setCopiedLink] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -130,13 +137,16 @@ export const MapToolbar: React.FC<MapToolbarProps> = ({
       }
     };
     const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpenPopover(null);
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setOpenPopover(null);
+      }
     };
     document.addEventListener('mousedown', handleOutside);
-    document.addEventListener('keydown', handleKey);
+    document.addEventListener('keydown', handleKey, true);
     return () => {
       document.removeEventListener('mousedown', handleOutside);
-      document.removeEventListener('keydown', handleKey);
+      document.removeEventListener('keydown', handleKey, true);
     };
   }, [openPopover]);
 
@@ -157,7 +167,7 @@ export const MapToolbar: React.FC<MapToolbarProps> = ({
         setSearchError('No matching places found.');
       }
     } catch {
-      setSearchError('Cesium ion geocoder request failed.');
+      setSearchError(`${geocoderName} request failed.`);
       setSearchResults([]);
     } finally {
       setSearchLoading(false);
@@ -178,12 +188,10 @@ export const MapToolbar: React.FC<MapToolbarProps> = ({
     'w-9 h-9 rounded-lg border flex items-center justify-center transition cursor-pointer shrink-0';
   const btnIdle = 'bg-slate-900 border-slate-800 text-slate-200 hover:text-white hover:border-slate-700';
   const btnActive = 'bg-[#1B7F79] border-[#1B7F79] text-white';
-  const btnDisabled = 'bg-slate-900/50 border-slate-800/70 text-slate-500 cursor-not-allowed';
 
   const activeSceneBadge = SCENE_MODE_OPTIONS.find((s) => s.id === sceneMode)?.badge ?? '3D';
-  const activeImageryLabel =
-    CESIUM_IMAGERY_OPTIONS.find((b) => b.id === basemapMode)?.label ?? basemapMode;
-  const any3dTiles = osmBuildingsEnabled || photorealistic3dEnabled;
+  const activeBasemapLabel =
+    effectiveBasemapOptions.find((b) => b.id === basemapMode)?.label ?? basemapMode;
   const envCustomized =
     enableLighting || enableShadows || !enableAtmosphere || verticalExaggeration !== 1;
   const formattedSolarHour = `${String(solarHourCat).padStart(2, '0')}:00 CAT`;
@@ -193,20 +201,19 @@ export const MapToolbar: React.FC<MapToolbarProps> = ({
       ref={toolbarRef}
       id="map-toolbar"
       role="toolbar"
-      aria-label="Cesium globe controls"
-      className="relative flex flex-wrap justify-end items-center gap-1 bg-slate-950/92 backdrop-blur-md border border-slate-800 rounded-xl p-1.5 shadow-2xl max-w-[calc(100vw-80px)]"
+      aria-label={`${engineTitle} globe controls`}
+      className="relative flex flex-wrap justify-end items-center gap-1 bg-slate-950/92 backdrop-blur-md border border-slate-800 rounded-xl p-1.5 shadow-2xl max-w-full"
     >
-      {/* Cesium ion Geocoder Search */}
+      {/* Geocoder Search */}
       <div className="relative">
         <button
           id="toolbar-search-btn"
           type="button"
-          disabled={!hasIonToken}
-          onClick={() => hasIonToken && togglePopover('search')}
-          aria-label="Search places with Cesium ion geocoder"
+          onClick={() => togglePopover('search')}
+          aria-label={`Search places with ${geocoderName}`}
           aria-expanded={openPopover === 'search'}
-          title={hasIonToken ? 'Search places (Cesium ion geocoder)' : 'Place search requires VITE_CESIUM_ION_TOKEN'}
-          className={`${btnBase} ${!hasIonToken ? btnDisabled : openPopover === 'search' ? btnActive : btnIdle}`}
+          title={`Search places (${geocoderName})`}
+          className={`${btnBase} ${openPopover === 'search' ? btnActive : btnIdle}`}
         >
           <Search className="w-4 h-4" />
         </button>
@@ -215,7 +222,7 @@ export const MapToolbar: React.FC<MapToolbarProps> = ({
           <div className="absolute right-0 mt-2 w-72 max-w-[calc(100vw-32px)] bg-slate-950/98 border border-slate-800 rounded-xl p-2.5 shadow-2xl z-30 space-y-2">
             <div className="text-xs font-semibold text-slate-200 flex items-center justify-between">
               <span>Search places</span>
-              <span className="font-mono text-slate-400">Cesium ion</span>
+              <span className="font-mono text-slate-400">{geocoderShort}</span>
             </div>
             <form onSubmit={(e) => void handleRunSearch(e)} className="flex items-center gap-1.5">
               <div className="relative flex-1">
@@ -275,15 +282,15 @@ export const MapToolbar: React.FC<MapToolbarProps> = ({
         )}
       </div>
 
-      {/* Cesium ion Imagery Picker */}
+      {/* Basemap Picker */}
       <div className="relative">
         <button
           id="toolbar-basemap-btn"
           type="button"
           onClick={() => togglePopover('imagery')}
-          aria-label="Switch Cesium ion imagery"
+          aria-label={`Switch ${engineTitle} basemap`}
           aria-expanded={openPopover === 'imagery'}
-          title={`Cesium ion imagery: ${activeImageryLabel}`}
+          title={`Basemap: ${activeBasemapLabel}`}
           className={`${btnBase} ${openPopover === 'imagery' ? btnActive : btnIdle}`}
         >
           <MapIcon className="w-4 h-4" />
@@ -292,53 +299,47 @@ export const MapToolbar: React.FC<MapToolbarProps> = ({
         {openPopover === 'imagery' && (
           <div className="absolute right-0 mt-2 w-64 bg-slate-950/98 border border-slate-800 rounded-xl p-1.5 shadow-2xl z-30 space-y-1">
             <div className="px-2 py-1 text-xs font-semibold text-slate-200 border-b border-slate-800 flex items-center justify-between">
-              <span>Cesium ion imagery</span>
-              <span className="font-mono text-slate-400">Ion only</span>
+              <span>Globe imagery</span>
+              <span className="font-mono text-slate-400">{ionActive ? 'Ion' : 'Open'}</span>
             </div>
-            {!hasIonToken ? (
-              <div className="px-2.5 py-2 text-xs text-amber-200">
-                Configure VITE_CESIUM_ION_TOKEN to stream Cesium ion imagery.
-              </div>
-            ) : (
-              CESIUM_IMAGERY_OPTIONS.map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => {
-                    onChangeBasemapMode(opt.id);
-                    setOpenPopover(null);
-                  }}
-                  className={`w-full text-left px-2.5 py-2 rounded-lg text-xs flex items-start justify-between gap-2 cursor-pointer ${
-                    basemapMode === opt.id
-                      ? 'bg-[#1B7F79]/25 text-teal-100 border border-[#1B7F79]'
-                      : 'text-slate-200 hover:bg-slate-900 border border-transparent'
-                  }`}
-                >
-                  <div className="min-w-0">
-                    <div className="font-medium leading-tight">{opt.label}</div>
-                    <div className="text-xs text-slate-400 leading-snug mt-0.5">
-                      Asset {opt.assetId}
-                    </div>
+            {effectiveBasemapOptions.map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => {
+                  onChangeBasemapMode(opt.id);
+                  setOpenPopover(null);
+                }}
+                className={`w-full text-left px-2.5 py-2 rounded-lg text-xs flex items-start justify-between gap-2 cursor-pointer ${
+                  basemapMode === opt.id
+                    ? 'bg-[#1B7F79]/25 text-teal-100 border border-[#1B7F79]'
+                    : 'text-slate-200 hover:bg-slate-900 border border-transparent'
+                }`}
+              >
+                <div className="min-w-0">
+                  <div className="font-medium leading-tight">{opt.label}</div>
+                  <div className="text-xs text-slate-400 leading-snug mt-0.5">
+                    {opt.shortLabel}
                   </div>
-                  {basemapMode === opt.id && (
-                    <Check className="w-3.5 h-3.5 text-teal-300 shrink-0 mt-0.5" />
-                  )}
-                </button>
-              ))
-            )}
+                </div>
+                {basemapMode === opt.id && (
+                  <Check className="w-3.5 h-3.5 text-teal-300 shrink-0 mt-0.5" />
+                )}
+              </button>
+            ))}
           </div>
         )}
       </div>
 
-      {/* Scene Mode Switcher (3D / 2.5D Columbus / 2D) */}
+      {/* Scene Mode Switcher (3D / 2D) */}
       <div className="relative">
         <button
           id="toolbar-scene-mode-btn"
           type="button"
           onClick={() => togglePopover('scene')}
-          aria-label="Switch Cesium scene mode"
+          aria-label={`Switch ${engineTitle} view mode`}
           aria-expanded={openPopover === 'scene'}
-          title={`Scene mode: ${SCENE_MODE_OPTIONS.find((s) => s.id === sceneMode)?.label ?? '3D globe'}`}
+          title={`View mode: ${SCENE_MODE_OPTIONS.find((s) => s.id === sceneMode)?.label ?? '3D globe'}`}
           className={`${btnBase} font-mono text-xs font-semibold ${
             openPopover === 'scene' ? btnActive : btnIdle
           }`}
@@ -373,91 +374,24 @@ export const MapToolbar: React.FC<MapToolbarProps> = ({
         )}
       </div>
 
-      {/* Cesium World Terrain DEM Toggle */}
+      {/* Terrain Toggle */}
       <button
         id="toolbar-terrain-btn"
         type="button"
-        disabled={!hasIonToken}
         onClick={onToggleTerrain}
-        aria-label="Toggle Cesium World Terrain DEM"
+        aria-label={`Toggle ${terrainName}`}
         aria-pressed={terrainEnabled}
         title={
-          hasIonToken
-            ? terrainEnabled
-              ? 'Cesium World Terrain (asset 1): On'
-              : 'Cesium World Terrain (asset 1): Off (WGS84 Ellipsoid)'
-            : 'World Terrain requires VITE_CESIUM_ION_TOKEN'
+          terrainEnabled
+            ? ionActive
+              ? 'Cesium World Terrain: On'
+              : 'Terrain: On'
+            : 'Terrain: Off (Flat)'
         }
-        className={`${btnBase} ${!hasIonToken ? btnDisabled : terrainEnabled ? btnActive : btnIdle}`}
+        className={`${btnBase} ${terrainEnabled ? btnActive : btnIdle}`}
       >
         <Mountain className="w-4 h-4" />
       </button>
-
-      {/* Cesium ion 3D Tiles Menu (OSM Buildings + Google Photorealistic 3D Tiles) */}
-      <div className="relative">
-        <button
-          id="toolbar-3dtiles-btn"
-          type="button"
-          disabled={!hasIonToken}
-          onClick={() => hasIonToken && togglePopover('tiles3d')}
-          aria-label="Toggle Cesium ion 3D Tiles"
-          aria-expanded={openPopover === 'tiles3d'}
-          title={hasIonToken ? 'Cesium ion 3D Tiles' : '3D Tiles require VITE_CESIUM_ION_TOKEN'}
-          className={`${btnBase} ${
-            !hasIonToken
-              ? btnDisabled
-              : openPopover === 'tiles3d' || any3dTiles
-              ? btnActive
-              : btnIdle
-          }`}
-        >
-          <Building2 className="w-4 h-4" />
-        </button>
-
-        {openPopover === 'tiles3d' && (
-          <div className="absolute right-0 mt-2 w-68 bg-slate-950/98 border border-slate-800 rounded-xl p-1.5 shadow-2xl z-30 space-y-1">
-            <div className="px-2 py-1 text-xs font-semibold text-slate-200 border-b border-slate-800">
-              Cesium ion 3D Tiles
-            </div>
-            <button
-              type="button"
-              onClick={onToggleOsmBuildings}
-              className={`w-full text-left px-2.5 py-2 rounded-lg text-xs flex items-start justify-between gap-2 cursor-pointer ${
-                osmBuildingsEnabled
-                  ? 'bg-[#1B7F79]/25 text-teal-100 border border-[#1B7F79]'
-                  : 'text-slate-200 hover:bg-slate-900 border border-transparent'
-              }`}
-            >
-              <div>
-                <div className="font-medium">Cesium OSM Buildings</div>
-                <div className="text-xs text-slate-400 mt-0.5">
-                  Asset 96188 · drapes with all overlays
-                </div>
-              </div>
-              {osmBuildingsEnabled && <Check className="w-3.5 h-3.5 text-teal-300 shrink-0 mt-0.5" />}
-            </button>
-            <button
-              type="button"
-              onClick={onTogglePhotorealistic3d}
-              className={`w-full text-left px-2.5 py-2 rounded-lg text-xs flex items-start justify-between gap-2 cursor-pointer ${
-                photorealistic3dEnabled
-                  ? 'bg-[#1B7F79]/25 text-teal-100 border border-[#1B7F79]'
-                  : 'text-slate-200 hover:bg-slate-900 border border-transparent'
-              }`}
-            >
-              <div>
-                <div className="font-medium">Google Photorealistic 3D Tiles</div>
-                <div className="text-xs text-slate-400 mt-0.5">
-                  Asset 2275207 · 3D mesh (hides 2D rasters)
-                </div>
-              </div>
-              {photorealistic3dEnabled && (
-                <Check className="w-3.5 h-3.5 text-teal-300 shrink-0 mt-0.5" />
-              )}
-            </button>
-          </div>
-        )}
-      </div>
 
       {/* 3D Extrude Polygons Toggle */}
       <button
@@ -505,7 +439,7 @@ export const MapToolbar: React.FC<MapToolbarProps> = ({
                 />
               </label>
               <label className="flex items-center justify-between gap-2 text-slate-200 cursor-pointer">
-                <span>Terrain &amp; 3D shadows</span>
+                <span>Direct shadows</span>
                 <input
                   type="checkbox"
                   checked={enableShadows}
@@ -514,7 +448,7 @@ export const MapToolbar: React.FC<MapToolbarProps> = ({
                 />
               </label>
               <label className="flex items-center justify-between gap-2 text-slate-200 cursor-pointer">
-                <span>Atmosphere &amp; fog</span>
+                <span>Atmosphere &amp; stars</span>
                 <input
                   type="checkbox"
                   checked={enableAtmosphere}
@@ -522,6 +456,18 @@ export const MapToolbar: React.FC<MapToolbarProps> = ({
                   className="w-4 h-4 accent-[#1B7F79] cursor-pointer"
                 />
               </label>
+              {ionActive && onToggleOsmBuildings && (
+                <label className="flex items-center justify-between gap-2 text-slate-200 cursor-pointer">
+                  <span>3D Buildings (OSM)</span>
+                  <input
+                    id="toolbar-osm-buildings-toggle"
+                    type="checkbox"
+                    checked={showOsmBuildings}
+                    onChange={onToggleOsmBuildings}
+                    className="w-4 h-4 accent-[#1B7F79] cursor-pointer"
+                  />
+                </label>
+              )}
             </div>
 
             <div className="space-y-1 pt-2 border-t border-slate-800">
@@ -583,7 +529,7 @@ export const MapToolbar: React.FC<MapToolbarProps> = ({
         onClick={onToggleSplitCompare}
         aria-label="Toggle split layer comparison"
         aria-pressed={splitCompare}
-        title={splitCompare ? 'Exit split comparison' : 'Split Cesium overlay comparison'}
+        title={splitCompare ? 'Exit split comparison' : 'Compare reference imagery and overlays'}
         className={`${btnBase} ${splitCompare ? btnActive : btnIdle}`}
       >
         <Columns2 className="w-4 h-4" />
@@ -636,11 +582,13 @@ export const MapToolbar: React.FC<MapToolbarProps> = ({
         type="button"
         onClick={onSnapshotPng}
         aria-label="Export PNG snapshot"
-        title="Download PNG snapshot of Cesium globe"
+        title={`Download PNG snapshot of ${engineTitle} globe`}
         className={`${btnBase} ${btnIdle}`}
       >
         <Camera className="w-4 h-4" />
       </button>
+
+      <SectionInfoButton guideId="toolbar" align="right" />
     </div>
   );
 };
@@ -653,6 +601,7 @@ export const SplitCompareOverlay: React.FC<{
   todayStr: string;
   activeH3Resolution: 4 | 5;
   h3Metric: string;
+  referenceLabel?: string;
 }> = ({
   splitPct,
   onChangeSplitPct,
@@ -661,6 +610,7 @@ export const SplitCompareOverlay: React.FC<{
   todayStr,
   activeH3Resolution,
   h3Metric,
+  referenceLabel = 'Bing Maps Aerial (Ion)',
 }) => (
   <div className="absolute inset-0 pointer-events-none z-10">
     <div
@@ -679,7 +629,7 @@ export const SplitCompareOverlay: React.FC<{
       </div>
     </div>
     <div className="absolute top-3 left-3 bg-slate-950/92 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-200 shadow-lg">
-      <div className="font-semibold">Cesium base imagery</div>
+      <div className="font-semibold">{referenceLabel}</div>
       <div className="text-xs font-mono text-slate-400">Reference ({todayStr})</div>
     </div>
     <div className="pointer-events-auto absolute bottom-16 left-1/2 -translate-x-1/2 bg-slate-950/92 border border-slate-700 rounded-full px-3 py-1 flex items-center gap-2 text-xs text-slate-200 shadow-xl">
@@ -701,8 +651,9 @@ export const SplitCompareOverlay: React.FC<{
 export const HoverAssetCard: React.FC<{
   hoveredAsset: AssetRecord | null;
   hoverPos: { x: number; y: number } | null;
+  containerWidth?: number;
   simScore?: number;
-}> = ({ hoveredAsset, hoverPos, simScore }) => (
+}> = ({ hoveredAsset, hoverPos, containerWidth, simScore }) => (
   <AnimatePresence>
     {hoveredAsset && hoverPos && (() => {
       const hoverRisk = simScore ?? hoveredAsset.score?.compositeRisk ?? null;
@@ -713,7 +664,7 @@ export const HoverAssetCard: React.FC<{
           exit={{ opacity: 0, scale: 0.95, y: -4 }}
           style={{
             position: 'absolute',
-            left: Math.min(hoverPos.x + 15, 360),
+            left: Math.max(12, Math.min(hoverPos.x + 15, (containerWidth ?? 600) - 240)),
             top: Math.max(hoverPos.y - 100, 12),
           }}
           className="z-40 w-56 bg-[#0b121f]/95 border border-slate-700 rounded-lg p-3 shadow-2xl backdrop-blur-md pointer-events-none"

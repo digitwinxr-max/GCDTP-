@@ -32,7 +32,9 @@ import {
   formatSatelliteName,
   normalizeFireConfidence,
 } from '../globe/fires';
+import { DestineClimateChartCard } from './DestineClimateChartCard';
 import { RightTelemetryPanel } from './RightTelemetryPanel';
+import { SectionInfoButton } from './SectionInfoButton';
 
 interface AssetLineageResponse {
   link: AssetLinkRecord | null;
@@ -273,6 +275,7 @@ export const ContextPanel: React.FC<ContextPanelProps> = ({
               Portfolio
             </button>
           )}
+          <SectionInfoButton guideId="context" align="right" />
           <button
             type="button"
             onClick={onClose}
@@ -404,97 +407,163 @@ export const ContextPanel: React.FC<ContextPanelProps> = ({
                     </p>
                   )}
                 </div>
+
+                <DestineClimateChartCard assetId={selectedAsset.asset.id} compact />
               </>
             ) : inspectedPolygon ? (
-              <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-3.5 space-y-3">
-                <div>
-                  <div className="font-mono text-xs text-teal-300">
-                    {inspectedPolygon.polygonId} · {inspectedPolygon.layer}
+              <div className="space-y-3">
+                <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-3.5 space-y-3">
+                  <div>
+                    <div className="font-mono text-xs text-teal-300">
+                      {inspectedPolygon.polygonId} · {inspectedPolygon.layer}
+                    </div>
+                    <h3 className="font-display font-semibold text-base text-white mt-0.5">
+                      {inspectedPolygon.title}
+                    </h3>
+                    {(inspectedPolygon.subtitle || inspectedPolygon.areaKm2) && (
+                      <p className="text-xs text-slate-300 mt-0.5">
+                        {inspectedPolygon.subtitle}
+                        {inspectedPolygon.subtitle && inspectedPolygon.areaKm2 ? ' · ' : ''}
+                        {inspectedPolygon.areaKm2
+                          ? `${Math.round(inspectedPolygon.areaKm2).toLocaleString()} km²`
+                          : ''}
+                      </p>
+                    )}
                   </div>
-                  <h3 className="font-display font-semibold text-base text-white mt-0.5">
-                    {inspectedPolygon.title}
-                  </h3>
-                  {(inspectedPolygon.subtitle || inspectedPolygon.areaKm2) && (
-                    <p className="text-xs text-slate-300 mt-0.5">
-                      {inspectedPolygon.subtitle}
-                      {inspectedPolygon.subtitle && inspectedPolygon.areaKm2 ? ' · ' : ''}
-                      {inspectedPolygon.areaKm2
-                        ? `${Math.round(inspectedPolygon.areaKm2).toLocaleString()} km²`
-                        : ''}
+
+                  {inspectedPolygon.destineCell ? (
+                    <div className="space-y-2.5 font-mono tabular-nums">
+                      <div className="grid grid-cols-2 gap-2 bg-slate-950/70 border border-sky-500/30 rounded-lg p-2.5">
+                        <div>
+                          <span className="font-sans text-slate-400 block">12-mo Mean T2m</span>
+                          <span className="text-white font-semibold">
+                            {inspectedPolygon.destineCell.tempC} °C
+                          </span>
+                        </div>
+                        <div>
+                          <span className="font-sans text-slate-400 block">Temp Anomaly</span>
+                          <span
+                            className={`font-semibold ${
+                              (inspectedPolygon.destineCell.tempAnomalyC ?? 0) >= 0
+                                ? 'text-amber-300'
+                                : 'text-sky-300'
+                            }`}
+                          >
+                            {inspectedPolygon.destineCell.tempAnomalyC !== null
+                              ? `${inspectedPolygon.destineCell.tempAnomalyC >= 0 ? '+' : ''}${
+                                  inspectedPolygon.destineCell.tempAnomalyC
+                                } °C`
+                              : '—'}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="font-sans text-slate-400 block">Annual Precip</span>
+                          <span className="text-sky-200 font-semibold">
+                            {inspectedPolygon.destineCell.precipMm} mm
+                          </span>
+                        </div>
+                        <div>
+                          <span className="font-sans text-slate-400 block">Precip Anomaly</span>
+                          <span
+                            className={`font-semibold ${
+                              (inspectedPolygon.destineCell.precipAnomalyPct ?? 0) < 0
+                                ? 'text-amber-300'
+                                : 'text-emerald-300'
+                            }`}
+                          >
+                            {inspectedPolygon.destineCell.precipAnomalyPct !== null
+                              ? `${
+                                  inspectedPolygon.destineCell.precipAnomalyPct >= 0 ? '+' : ''
+                                }${inspectedPolygon.destineCell.precipAnomalyPct}%`
+                              : '—'}
+                          </span>
+                        </div>
+                      </div>
+                      <div className="text-xs text-slate-400 font-sans">
+                        Source: DestinE Earth Data Hub · era5-land-monthly-v0.zarr (0.5° Botswana tile)
+                      </div>
+                    </div>
+                  ) : inspectedPolygon.record ? (
+                    <div className="space-y-2.5 font-mono tabular-nums">
+                      <div className="grid grid-cols-4 gap-1.5 text-center bg-slate-950/70 border border-slate-800 rounded-lg p-2.5">
+                        <div>
+                          <span className="font-sans text-slate-400 block">Comp</span>
+                          <span className="text-white font-semibold">
+                            {inspectedPolygon.record.composite}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="font-sans text-slate-400 block">Flood</span>
+                          <span className="text-sky-300 font-semibold">
+                            {inspectedPolygon.record.flood}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="font-sans text-slate-400 block">Drought</span>
+                          <span className="text-amber-300 font-semibold">
+                            {inspectedPolygon.record.drought}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="font-sans text-slate-400 block">Heat</span>
+                          <span className="text-rose-300 font-semibold">
+                            {inspectedPolygon.record.heat}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="bg-slate-950/60 border border-slate-800 rounded-lg p-2.5 space-y-1.5">
+                        <div className="flex justify-between text-slate-300">
+                          <span className="font-sans">Rain / Tmax</span>
+                          <span>
+                            {inspectedPolygon.record.precipMm ?? '—'} mm ·{' '}
+                            {inspectedPolygon.record.tempMaxC ?? '—'} °C
+                          </span>
+                        </div>
+                        <div className="flex justify-between text-slate-300">
+                          <span className="font-sans">ERA5 Δ / Inflow</span>
+                          <span>
+                            {inspectedPolygon.record.anomalyC !== null
+                              ? `${inspectedPolygon.record.anomalyC >= 0 ? '+' : ''}${inspectedPolygon.record.anomalyC}°C`
+                              : '—'}{' '}
+                            · {inspectedPolygon.record.inflowM3s ?? '—'} m³/s
+                          </span>
+                        </div>
+                        <div className="flex justify-between text-slate-300">
+                          <span className="font-sans">SPI / Water store</span>
+                          <span>
+                            {inspectedPolygon.record.spi ?? '—'} ·{' '}
+                            {inspectedPolygon.record.waterStoreMm ?? '—'} mm
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="text-xs text-slate-400 font-sans">
+                        Source: {inspectedPolygon.record.source} ·{' '}
+                        {inspectedPolygon.record.fetchedAt.slice(0, 16).replace('T', ' ')}
+                      </div>
+                    </div>
+                  ) : (
+                    <p className="text-xs text-slate-300">
+                      No stored DB observation row for this footprint.
                     </p>
+                  )}
+
+                  {inspectedPolygon.isOkavango && (
+                    <div className="p-2.5 rounded-lg bg-amber-950/40 border border-amber-500/35 text-xs text-amber-200 leading-snug">
+                      Okavango seasonal flood pulse — tracked separately from convective flash-flood alerts.
+                    </div>
                   )}
                 </div>
 
-                {inspectedPolygon.record ? (
-                  <div className="space-y-2.5 font-mono tabular-nums">
-                    <div className="grid grid-cols-4 gap-1.5 text-center bg-slate-950/70 border border-slate-800 rounded-lg p-2.5">
-                      <div>
-                        <span className="font-sans text-slate-400 block">Comp</span>
-                        <span className="text-white font-semibold">
-                          {inspectedPolygon.record.composite}
-                        </span>
-                      </div>
-                      <div>
-                        <span className="font-sans text-slate-400 block">Flood</span>
-                        <span className="text-sky-300 font-semibold">
-                          {inspectedPolygon.record.flood}
-                        </span>
-                      </div>
-                      <div>
-                        <span className="font-sans text-slate-400 block">Drought</span>
-                        <span className="text-amber-300 font-semibold">
-                          {inspectedPolygon.record.drought}
-                        </span>
-                      </div>
-                      <div>
-                        <span className="font-sans text-slate-400 block">Heat</span>
-                        <span className="text-rose-300 font-semibold">
-                          {inspectedPolygon.record.heat}
-                        </span>
-                      </div>
-                    </div>
-
-                    <div className="bg-slate-950/60 border border-slate-800 rounded-lg p-2.5 space-y-1.5">
-                      <div className="flex justify-between text-slate-300">
-                        <span className="font-sans">Rain / Tmax</span>
-                        <span>
-                          {inspectedPolygon.record.precipMm ?? '—'} mm ·{' '}
-                          {inspectedPolygon.record.tempMaxC ?? '—'} °C
-                        </span>
-                      </div>
-                      <div className="flex justify-between text-slate-300">
-                        <span className="font-sans">ERA5 Δ / Inflow</span>
-                        <span>
-                          {inspectedPolygon.record.anomalyC !== null
-                            ? `${inspectedPolygon.record.anomalyC >= 0 ? '+' : ''}${inspectedPolygon.record.anomalyC}°C`
-                            : '—'}{' '}
-                          · {inspectedPolygon.record.inflowM3s ?? '—'} m³/s
-                        </span>
-                      </div>
-                      <div className="flex justify-between text-slate-300">
-                        <span className="font-sans">SPI / Water store</span>
-                        <span>
-                          {inspectedPolygon.record.spi ?? '—'} ·{' '}
-                          {inspectedPolygon.record.waterStoreMm ?? '—'} mm
-                        </span>
-                      </div>
-                    </div>
-
-                    <div className="text-xs text-slate-400 font-sans">
-                      Source: {inspectedPolygon.record.source} ·{' '}
-                      {inspectedPolygon.record.fetchedAt.slice(0, 16).replace('T', ' ')}
-                    </div>
-                  </div>
-                ) : (
-                  <p className="text-xs text-slate-300">
-                    No stored DB observation row for this footprint.
-                  </p>
-                )}
-
-                {inspectedPolygon.isOkavango && (
-                  <div className="p-2.5 rounded-lg bg-amber-950/40 border border-amber-500/35 text-xs text-amber-200 leading-snug">
-                    Okavango seasonal flood pulse — tracked separately from convective flash-flood alerts.
-                  </div>
+                {inspectedPolygon.destineCell && (
+                  <DestineClimateChartCard
+                    lat={inspectedPolygon.destineCell.lat}
+                    lon={inspectedPolygon.destineCell.lon}
+                    cellId={inspectedPolygon.destineCell.cellId}
+                    title={inspectedPolygon.title}
+                    compact
+                  />
                 )}
               </div>
             ) : selectedFire ? (() => {
@@ -761,6 +830,11 @@ export const ContextPanel: React.FC<ContextPanelProps> = ({
                     </div>
                   )}
                 </div>
+
+                <DestineClimateChartCard
+                  assetId={portfolioSummary.topAssets[0]?.asset.id || 'WAT-002'}
+                  compact
+                />
               </div>
             )}
           </div>

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Pause, Play, X } from 'lucide-react';
 import type { SimulationRunRecord } from '../types/gcdtp';
+import { SectionInfoButton } from './SectionInfoButton';
 
 export type TimelineMode = 'observed' | 'scenario';
 
@@ -260,16 +261,19 @@ export const TimelineBar: React.FC<TimelineBarProps> = ({
       </div>
 
       {/* Active Date / Sim Day Readout */}
-      <div className="shrink-0 font-mono tabular-nums text-xs px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-slate-100 whitespace-nowrap">
-        {inScenario ? (
-          <span className="text-amber-200">
-            Day {simDayIndex + 1}/{scenarioHorizon}
-          </span>
-        ) : (
-          <span>
-            {selectedDate} · {dateIdx + 1}/{dates.length}d
-          </span>
-        )}
+      <div className="flex items-center gap-2 shrink-0">
+        <div className="font-mono tabular-nums text-xs px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-slate-100 whitespace-nowrap">
+          {inScenario ? (
+            <span className="text-amber-200">
+              Day {simDayIndex + 1}/{scenarioHorizon}
+            </span>
+          ) : (
+            <span>
+              {selectedDate} · {dateIdx + 1}/{dates.length}d
+            </span>
+          )}
+        </div>
+        <SectionInfoButton guideId="timeline" align="right" placement="top" />
       </div>
     </div>
   );

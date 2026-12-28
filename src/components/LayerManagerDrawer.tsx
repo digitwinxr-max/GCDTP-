@@ -31,6 +31,8 @@ import { formatFireProductLabel } from '../globe/fires';
 import {
   AoiBoundaryRecord,
   DataSourceStatus,
+  DestineEra5GridPayload,
+  DestineGridMetric,
   FireConfidenceFilter,
   FireHotspotFilterState,
   FirePeriodFilter,
@@ -43,6 +45,7 @@ import {
   WofsAoiId,
 } from '../types/gcdtp';
 import { FIRMS_WMS_LAYER_OPTIONS } from '../globe/fires';
+import { SectionInfoButton } from './SectionInfoButton';
 
 type AccordionKey =
   | 'polygons'
@@ -145,9 +148,16 @@ export interface LayerManagerDrawerProps {
   firmsWmsLayer: string;
   onChangeFirmsWmsLayer: (layerId: string) => void;
   firmsWmsWarning: string | null;
+  destineMetric?: DestineGridMetric;
+  onChangeDestineMetric?: (m: DestineGridMetric) => void;
+  destineGrid?: DestineEra5GridPayload | null;
+  destineGridLoading?: boolean;
+  destineGridError?: string | null;
+  onRefreshDestineGrid?: () => void;
 }
 
 export const DB_POLYGON_LAYERS = [
+  { id: 'destine-era5-grid', name: 'DestinE ERA5-Land Climate Heatmap', badge: 'DestinE Zarr' },
   { id: 'h3-drought', name: 'H3 Drought Hex Grid', badge: 'DB · H3' },
   { id: 'catchments-flood', name: 'Catchments Flash-Flood & Inflow', badge: 'HydroBASINS L7' },
   { id: 'rivers-hydrorivers', name: 'HydroRIVERS Stream Network', badge: '3,000 reaches' },
@@ -228,6 +238,12 @@ export const LayerManagerDrawer: React.FC<LayerManagerDrawerProps> = ({
   firmsWmsLayer,
   onChangeFirmsWmsLayer,
   firmsWmsWarning,
+  destineMetric = 'tempAnomaly',
+  onChangeDestineMetric,
+  destineGrid,
+  destineGridLoading = false,
+  destineGridError = null,
+  onRefreshDestineGrid,
 }) => {
   const [openSection, setOpenSection] = useState<AccordionKey | null>('polygons');
   const [showUnconfiguredAois, setShowUnconfiguredAois] = useState(false);
@@ -300,14 +316,17 @@ export const LayerManagerDrawer: React.FC<LayerManagerDrawerProps> = ({
             </p>
           </div>
         </div>
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="Close Layer Manager"
-          className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg bg-slate-900 border border-slate-800 text-slate-300 hover:text-white cursor-pointer shrink-0"
-        >
-          <X className="w-4 h-4" />
-        </button>
+        <div className="flex items-center gap-1 shrink-0">
+          <SectionInfoButton guideId="layers" align="right" />
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close Layer Manager"
+            className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg bg-slate-900 border border-slate-800 text-slate-300 hover:text-white cursor-pointer shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
       </div>
 
       <div className="flex-1 overflow-y-auto divide-y divide-slate-800/80 text-xs">
@@ -335,17 +354,88 @@ export const LayerManagerDrawer: React.FC<LayerManagerDrawerProps> = ({
           {openSection === 'polygons' && (
             <div className="px-3.5 pb-3.5 pt-1 space-y-2.5 bg-slate-950/35">
               <div className="p-3 rounded-xl bg-slate-900/70 border border-slate-800 space-y-2.5">
-                {DB_POLYGON_LAYERS.map((layer) => (
-                  <div key={layer.id}>
-                    {renderToggleRow(
-                      activeLayers.includes(layer.id),
-                      () => onToggleLayer(layer.id),
-                      layer.name,
-                      layer.id.startsWith('h3') ? `H3 res-${activeH3Resolution}` : layer.badge,
-                      'text-teal-300 border-teal-500/35 bg-teal-500/10'
-                    )}
-                  </div>
-                ))}
+                {DB_POLYGON_LAYERS.map((layer) => {
+                  const isDestine = layer.id === 'destine-era5-grid';
+                  const destineBadge = destineGridLoading
+                    ? 'Streaming...'
+                    : destineGridError
+                    ? 'Error'
+                    : destineGrid
+                    ? `${destineGrid.cellCount} cells`
+                    : layer.badge;
+                  return (
+                    <div key={layer.id} className="space-y-2">
+                      {renderToggleRow(
+                        activeLayers.includes(layer.id),
+                        () => onToggleLayer(layer.id),
+                        layer.name,
+                        isDestine
+                          ? destineBadge
+                          : layer.id.startsWith('h3')
+                          ? `H3 res-${activeH3Resolution}`
+                          : layer.badge,
+                        isDestine
+                          ? 'text-sky-200 border-sky-500/40 bg-sky-950/60'
+                          : 'text-teal-300 border-teal-500/35 bg-teal-500/10'
+                      )}
+                      {isDestine && activeLayers.includes('destine-era5-grid') && (
+                        <div className="pl-6 space-y-2">
+                          {onChangeDestineMetric && (
+                            <div className="grid grid-cols-3 gap-1">
+                              {(
+                                [
+                                  { id: 'tempAnomaly', label: 'Temp Δ°C' },
+                                  { id: 'precipAnomaly', label: 'Rain Δ%' },
+                                  { id: 'tempC', label: '2m Temp' },
+                                ] as const
+                              ).map((opt) => (
+                                <button
+                                  key={opt.id}
+                                  type="button"
+                                  onClick={() => onChangeDestineMetric(opt.id)}
+                                  className={`px-1.5 py-1 rounded text-[11px] font-medium cursor-pointer border transition ${
+                                    destineMetric === opt.id
+                                      ? 'bg-sky-600/80 border-sky-400 text-white'
+                                      : 'bg-slate-950 border-slate-800 text-slate-300 hover:text-white'
+                                  }`}
+                                >
+                                  {opt.label}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                          {destineGridError && (
+                            <div className="p-2 rounded bg-rose-950/50 border border-rose-500/40 text-[11px] text-rose-200">
+                              {destineGridError}
+                            </div>
+                          )}
+                          {destineGrid && (
+                            <div className="flex items-center justify-between gap-2 text-[11px] text-slate-300 font-mono tabular-nums bg-slate-950/70 border border-slate-800 rounded px-2 py-1.5">
+                              <span>
+                                {destineGrid.summary.meanTempC}°C ·{' '}
+                                {destineGrid.summary.meanTempAnomalyC !== null
+                                  ? `${destineGrid.summary.meanTempAnomalyC >= 0 ? '+' : ''}${destineGrid.summary.meanTempAnomalyC}°C`
+                                  : ''}{' '}
+                                · {destineGrid.summary.meanAnnualPrecipMm} mm
+                              </span>
+                              {onRefreshDestineGrid && (
+                                <button
+                                  type="button"
+                                  onClick={onRefreshDestineGrid}
+                                  disabled={destineGridLoading}
+                                  className="text-sky-300 hover:text-white cursor-pointer shrink-0"
+                                  title="Refresh DestinE grid"
+                                >
+                                  <RefreshCw className={`w-3 h-3 ${destineGridLoading ? 'animate-spin' : ''}`} />
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
                 <div className="pt-2 border-t border-slate-800/80">
                   {renderToggleRow(
                     extrudePolygons,
@@ -358,7 +448,7 @@ export const LayerManagerDrawer: React.FC<LayerManagerDrawerProps> = ({
                   )}
                 </div>
                 <p className="text-xs text-slate-300 leading-snug">
-                  Rendered via Cesium GroundPrimitive (<span className="font-mono tabular-nums">{polygonCountLoaded}</span> geometries cached). Auto-switches H3 res-4 ↔ res-5 below 450 km altitude. Click any cell to inspect stored DB source &amp; timestamp.
+                  Rendered on the CesiumJS globe (<span className="font-mono tabular-nums">{polygonCountLoaded}</span> geometries cached + live DestinE Zarr tiles). Click any cell to inspect telemetry &amp; 12-month graphs.
                 </p>
               </div>
             </div>

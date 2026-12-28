@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp, Layers } from 'lucide-react';
 import { CHIRPS_RAINFALL_RAMP } from '../data/chirpsConfig';
 import { WOFS_OBSERVATIONS_LEGEND } from '../data/gaboroneNotwaneHydro';
@@ -9,8 +9,11 @@ import {
 } from '../data/sentinel2Config';
 import { getPolygonRampMeta } from '../utils/colorRamps';
 import { FIRE_LEGEND_CONFIDENCE, FIRE_LEGEND_SOURCES } from '../globe/fires';
+import { SectionInfoButton } from './SectionInfoButton';
 import {
   AoiBoundaryRecord,
+  DestineEra5GridPayload,
+  DestineGridMetric,
   GaboroneNotwaneHydroStatus,
   OsmContextResponse,
   RenderedLayerItem,
@@ -29,6 +32,9 @@ interface ActiveLayerLegendProps {
   osmData: OsmContextResponse | null;
   overlayOpacity: number;
   onChangeOpacity: (val: number) => void;
+  destineGrid?: DestineEra5GridPayload | null;
+  destineMetric?: DestineGridMetric;
+  onChangeDestineMetric?: (m: DestineGridMetric) => void;
 }
 
 export const ActiveLayerLegend: React.FC<ActiveLayerLegendProps> = ({
@@ -41,8 +47,13 @@ export const ActiveLayerLegend: React.FC<ActiveLayerLegendProps> = ({
   osmData,
   overlayOpacity,
   onChangeOpacity,
+  destineGrid,
+  destineMetric = 'tempAnomaly',
+  onChangeDestineMetric,
 }) => {
-  const [collapsed, setCollapsed] = useState(false);
+  // Starts collapsed so no floating data palette obscures the globe until called.
+  const [collapsed, setCollapsed] = useState(true);
+  const rootRef = useRef<HTMLDivElement | null>(null);
   const [selectedLayerId, setSelectedLayerId] = useState<string>(
     renderedLayers[0]?.id ?? ''
   );
@@ -56,31 +67,75 @@ export const ActiveLayerLegend: React.FC<ActiveLayerLegendProps> = ({
     }
   }, [renderedLayers, selectedLayerId]);
 
+  useEffect(() => {
+    if (collapsed) return;
+    const onOutside = (e: MouseEvent) => {
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
+        setCollapsed(true);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setCollapsed(true);
+      }
+    };
+    document.addEventListener('mousedown', onOutside);
+    document.addEventListener('keydown', onKey, true);
+    return () => {
+      document.removeEventListener('mousedown', onOutside);
+      document.removeEventListener('keydown', onKey, true);
+    };
+  }, [collapsed]);
+
   if (renderedLayers.length === 0) return null;
 
   const activeItem =
     renderedLayers.find((item) => item.id === selectedLayerId) ?? renderedLayers[0];
 
+  if (collapsed) {
+    return (
+      <button
+        id="active-layer-legend"
+        type="button"
+        onClick={() => setCollapsed(false)}
+        aria-label="Expand active layer legend"
+        aria-expanded={false}
+        className="flex items-center gap-1.5 h-8 px-2.5 rounded-lg bg-slate-950/90 hover:bg-slate-900 backdrop-blur-md border border-slate-800 text-xs font-medium text-slate-200 hover:text-white shadow-xl cursor-pointer transition"
+      >
+        <Layers className="w-3.5 h-3.5 text-[#1B7F79] shrink-0" />
+        <span>
+          Legend <span className="font-mono text-teal-300 tabular-nums">({renderedLayers.length})</span>
+        </span>
+        <ChevronUp className="w-3.5 h-3.5 text-slate-400" />
+      </button>
+    );
+  }
+
   return (
     <div
+      ref={rootRef}
       id="active-layer-legend"
-      className="w-64 max-w-[calc(100vw-24px)] bg-slate-950/94 backdrop-blur-md border border-slate-800 rounded-xl shadow-2xl text-slate-100 overflow-hidden"
+      className="w-64 max-w-[calc(100vw-24px)] bg-slate-950/96 backdrop-blur-md border border-slate-800 rounded-xl shadow-2xl text-slate-100"
     >
-      <div className="px-3 py-2 flex items-center justify-between border-b border-slate-800/80">
+      <div className="px-3 py-2 flex items-center justify-between gap-2 border-b border-slate-800/80">
         <div className="flex items-center gap-2 min-w-0">
           <Layers className="w-4 h-4 text-[#1B7F79] shrink-0" />
           <span className="text-xs font-semibold text-slate-100 truncate">
             Legend (<span className="font-mono tabular-nums">{renderedLayers.length}</span> active)
           </span>
         </div>
-        <button
-          type="button"
-          onClick={() => setCollapsed((v) => !v)}
-          aria-label={collapsed ? 'Expand legend' : 'Collapse legend'}
-          className="p-1 text-slate-300 hover:text-white cursor-pointer"
-        >
-          {collapsed ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
-        </button>
+        <div className="flex items-center gap-1 shrink-0">
+          <SectionInfoButton guideId="legend" align="right" placement="top" />
+          <button
+            type="button"
+            onClick={() => setCollapsed(true)}
+            aria-label="Collapse legend"
+            className="p-1 text-slate-300 hover:text-white cursor-pointer"
+          >
+            <ChevronDown className="w-4 h-4" />
+          </button>
+        </div>
       </div>
 
       {!collapsed && (
@@ -104,7 +159,7 @@ export const ActiveLayerLegend: React.FC<ActiveLayerLegendProps> = ({
             </div>
           )}
 
-          {activeItem.kind === 'polygon-risk' && (() => {
+          {(activeItem.kind === 'polygon-risk' || activeItem.kind === 'destine-grid') && (() => {
             const meta = getPolygonRampMeta(activeItem.metricMode || 'drought');
             return (
               <div className="space-y-2">
@@ -114,6 +169,30 @@ export const ActiveLayerLegend: React.FC<ActiveLayerLegendProps> = ({
                     {activeItem.statusLabel}
                   </span>
                 </div>
+                {activeItem.kind === 'destine-grid' && onChangeDestineMetric && (
+                  <div className="grid grid-cols-3 gap-1">
+                    {(
+                      [
+                        { id: 'tempAnomaly', label: 'Temp Δ°C' },
+                        { id: 'precipAnomaly', label: 'Rain Δ%' },
+                        { id: 'tempC', label: '2m Temp' },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => onChangeDestineMetric(opt.id)}
+                        className={`px-1.5 py-1 rounded text-[11px] font-medium cursor-pointer transition border ${
+                          destineMetric === opt.id
+                            ? 'bg-sky-600/80 border-sky-400 text-white'
+                            : 'bg-slate-900 border-slate-800 text-slate-300 hover:text-white'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
                 <div
                   className="h-2.5 w-full rounded border border-white/20"
                   style={{ background: meta.gradientCss }}
@@ -126,6 +205,34 @@ export const ActiveLayerLegend: React.FC<ActiveLayerLegendProps> = ({
                 <div className="text-xs text-slate-300 leading-snug">
                   <span className="font-mono text-slate-200">{meta.units}</span> · {meta.note}
                 </div>
+                {activeItem.kind === 'destine-grid' && destineGrid && (
+                  <div className="grid grid-cols-2 gap-1.5 font-mono tabular-nums bg-slate-900/80 border border-slate-800 rounded p-2 text-[11px]">
+                    <div>
+                      <span className="font-sans text-slate-400 block">Botswana T2m</span>
+                      <span className="text-slate-100">{destineGrid.summary.meanTempC} °C</span>
+                    </div>
+                    <div>
+                      <span className="font-sans text-slate-400 block">Mean Anom</span>
+                      <span className="text-amber-200">
+                        {destineGrid.summary.meanTempAnomalyC !== null
+                          ? `${destineGrid.summary.meanTempAnomalyC >= 0 ? '+' : ''}${destineGrid.summary.meanTempAnomalyC}°C`
+                          : 'n/a'}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="font-sans text-slate-400 block">Annual Precip</span>
+                      <span className="text-sky-200">{destineGrid.summary.meanAnnualPrecipMm} mm</span>
+                    </div>
+                    <div>
+                      <span className="font-sans text-slate-400 block">Rain Anom</span>
+                      <span className="text-emerald-200">
+                        {destineGrid.summary.meanPrecipAnomalyPct !== null
+                          ? `${destineGrid.summary.meanPrecipAnomalyPct >= 0 ? '+' : ''}${destineGrid.summary.meanPrecipAnomalyPct}%`
+                          : 'n/a'}
+                      </span>
+                    </div>
+                  </div>
+                )}
                 {activeItem.sourceNote && (
                   <div className="text-xs text-slate-400 truncate">
                     Source: {activeItem.sourceNote}

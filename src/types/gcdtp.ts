@@ -27,6 +27,8 @@ export type TopLevelTab =
 
 export type DemoModeId = 'none' | 'drought-hex' | 'catchment-flood' | 'heat-anomaly';
 
+export type DestineGridMetric = 'tempAnomaly' | 'precipAnomaly' | 'tempC';
+
 export interface RenderedLayerItem {
   id: string;
   kind:
@@ -38,22 +40,25 @@ export interface RenderedLayerItem {
     | 'river-catchment'
     | 'weather'
     | 'polygon-risk'
+    | 'destine-grid'
     | 'hydro-rivers'
     | 'asset-footprints'
     | 'fires';
   name: string;
   category: string;
   statusLabel: string;
-  metricMode?: 'drought' | 'flood' | 'heat' | 'inflow' | 'composite';
+  metricMode?: 'drought' | 'flood' | 'heat' | 'inflow' | 'composite' | 'precipAnomaly' | 'tempC';
+  destineMetric?: DestineGridMetric;
   sourceNote?: string;
 }
 
 export interface InspectedPolygonInfo {
   polygonId: string;
-  layer: PolygonLayerId | 'asset-footprints';
+  layer: PolygonLayerId | 'asset-footprints' | 'destine-era5-grid';
   title: string;
   subtitle?: string;
   record: PolygonRiskRecord | null;
+  destineCell?: DestineGridCellRecord | null;
   areaKm2?: number;
   isOkavango?: boolean;
 }
@@ -359,27 +364,502 @@ export interface FirmsIngestSummary {
   ingestedAt: string;
 }
 
-export interface CesiumServiceCheck {
-  status: 'connected' | 'unconfigured' | 'auth-failed' | 'unavailable';
-  assetId?: number;
-  name: string;
-  type?: string;
+export type DestineEntitlementState =
+  | 'unlocked'
+  | 'locked-upgraded-access'
+  | 'auth-failed'
+  | 'unconfigured'
+  | 'unavailable';
+
+export interface DestineEdhCollectionEntitlement {
+  collectionId: string;
+  title: string;
+  itemCount: number;
+  sampleItemId: string;
+  sampleHref: string;
   httpStatus: number | null;
+  entitlement: DestineEntitlementState;
   latencyMs: number;
-  attributions?: string[];
+  note: string;
+}
+
+export interface DestineEdhStatusPayload {
+  configured: boolean;
+  status: 'connected' | 'unconfigured' | 'auth-failed' | 'unavailable';
+  valid: boolean;
+  apiDomain: string;
+  stacCatalogUrl: string;
+  unlockedCollections: number;
+  totalCollections: number;
+  climateDtUpgradeRequired: boolean;
+  collections: DestineEdhCollectionEntitlement[];
+  error: string | null;
+  checkedAt: string;
+}
+
+export interface DestineEra5MonthPoint {
+  month: string;
+  tempC: number;
+  precipMm: number;
+  baselineTempC: number | null;
+  baselinePrecipMm: number | null;
+}
+
+export interface DestineEra5ClimatePayload {
+  assetId: string;
+  assetName: string;
+  datasetId: string;
+  datasetUrl: string;
+  gridLat: number;
+  gridLon: number;
+  latestMonth: string;
+  baselinePeriod: string;
+  latest12MeanTempC: number;
+  baselineMeanTempC: number | null;
+  tempAnomalyC: number | null;
+  latest12TotalPrecipMm: number;
+  baselineAnnualPrecipMm: number | null;
+  precipAnomalyPct: number | null;
+  months: DestineEra5MonthPoint[];
+  recommendedScenario: {
+    name: string;
+    rainMmPerDay: number;
+    tempDeltaC: number;
+    durationDays: number;
+    horizonDays: number;
+  };
+  fetchedAt: string;
+  cached: boolean;
+}
+
+export interface DestineGridCellRecord {
+  cellId: string;
+  lat: number;
+  lon: number;
+  west: number;
+  south: number;
+  east: number;
+  north: number;
+  tempC: number;
+  baselineTempC: number | null;
+  tempAnomalyC: number | null;
+  precipMm: number;
+  baselinePrecipMm: number | null;
+  precipAnomalyPct: number | null;
+}
+
+export interface DestineEra5GridPayload {
+  datasetId: string;
+  datasetUrl: string;
+  resolutionDeg: number;
+  latestMonth: string;
+  baselinePeriod: string;
+  cellCount: number;
+  summary: {
+    meanTempC: number;
+    meanTempAnomalyC: number | null;
+    maxTempC: number;
+    minTempC: number;
+    meanAnnualPrecipMm: number;
+    meanPrecipAnomalyPct: number | null;
+  };
+  cells: DestineGridCellRecord[];
+  fetchedAt: string;
+  cached: boolean;
+}
+
+export type DestineDatasetAccessStatus =
+  | 'accessible-botswana'
+  | 'accessible-no-botswana-coverage'
+  | 'restricted-upgraded-access'
+  | 'auth-failed'
+  | 'unavailable';
+
+export interface DestineVariableMeta {
+  name: string;
+  units: string;
+  longName: string;
+}
+
+export interface DestineDatasetCapability {
+  collectionId: string;
+  datasetId: string;
+  title: string;
+  accessStatus: DestineDatasetAccessStatus;
+  httpStatus: number | null;
+  coversBotswana: boolean;
+  coverageNote: string;
+  bbox: [number, number, number, number] | null;
+  variables: DestineVariableMeta[];
+  temporalCoverage: {
+    start: string | null;
+    end: string | null;
+  };
+  spatialResolution: string;
+  temporalResolution: string;
+  datasetVersion: string;
+  source: string;
+  href: string;
+  authRequirements: string;
+  lastSuccessfulExtraction: string | null;
+  license: string;
+  externalPublicationAllowed: boolean;
+  publicationNote: string;
+}
+
+export interface DestineEdenProbeResult {
+  endpointUrl: string;
+  reachable: boolean;
+  httpStatus: number | null;
+  collectionsCount: number | null;
+  latencyMs: number;
+  authNote: string;
+  checkedAt: string;
   error: string | null;
 }
 
-export interface CesiumServiceStatus {
-  hasToken: boolean;
-  status: 'connected' | 'configured' | 'auth-failed' | 'unavailable';
+export interface DestineRequestMetrics {
+  totalRequests: number;
+  failedRequests: number;
+  rateLimited429: number;
+  lastError: string | null;
+  lastSuccessByDataset: Record<string, string>;
+}
+
+export interface DestineCapabilityRegistryPayload {
+  configured: boolean;
+  apiDomain: string;
+  stacCatalogUrl: string;
+  botswanaBbox: [number, number, number, number];
+  summary: {
+    totalDatasets: number;
+    accessibleBotswana: number;
+    accessibleOutsideBotswana: number;
+    restrictedUpgradedAccess: number;
+  };
+  datasets: DestineDatasetCapability[];
+  edenProbe: DestineEdenProbeResult;
+  requestMetrics: DestineRequestMetrics;
   checkedAt: string;
-  accountAssetCount: number | null;
-  auth: CesiumServiceCheck;
-  terrain: CesiumServiceCheck;
-  imagery: CesiumServiceCheck;
-  buildings3d?: CesiumServiceCheck;
-  commercialNotice: string | null;
+  cached: boolean;
+}
+
+export type Cmip6SspId = 'ssp126' | 'ssp245' | 'ssp370' | 'ssp585' | 'ssp119' | 'ssp434' | 'ssp460';
+
+export interface Cmip6ModelInfo {
+  modelId: string;
+  title: string;
+  historicalItemId: string;
+  scenarioItemId: string;
+  gridLabel: string;
+  nativeResolution: string;
+  ssps: string[];
+  variables: string[];
+  coversBotswana: boolean;
+}
+
+export interface Cmip6CatalogPayload {
+  models: Cmip6ModelInfo[];
+  commonVariables: string[];
+  commonScenarios: string[];
+  disclaimer: string;
+  checkedAt: string;
+}
+
+export interface Cmip6PeriodSummary {
+  label: string;
+  startYear: number;
+  endYear: number;
+  isHistorical: boolean;
+  meanTasC: number | null;
+  meanTasMaxC: number | null;
+  annualPrMm: number | null;
+  meanRsdsWm2: number | null;
+  meanHursPct: number | null;
+  meanWindMs: number | null;
+  tempDeltaVsHistC: number | null;
+  precipDeltaVsHistPct: number | null;
+  rsdsDeltaVsHistPct: number | null;
+}
+
+export interface Cmip6AnnualPoint {
+  year: number;
+  periodType: 'historical' | 'projection';
+  tasC: number | null;
+  prMm: number | null;
+  rsdsWm2: number | null;
+  tempAnomalyVsHistC: number | null;
+  precipAnomalyVsHistPct: number | null;
+}
+
+export interface Cmip6ExtractionPayload {
+  modelId: string;
+  ssp: string;
+  availableSsps: string[];
+  targetId: string;
+  targetName: string;
+  requestedLat: number;
+  requestedLon: number;
+  gridLat: number;
+  gridLon: number;
+  nativeGridCellBounds: [number, number, number, number]; // [west, south, east, north]
+  nativeResolution: string;
+  variablesExtracted: string[];
+  missingVariables: string[];
+  historicalPeriod: Cmip6PeriodSummary;
+  futurePeriods: Cmip6PeriodSummary[];
+  scenarioComparison: Array<{
+    ssp: string;
+    midCenturyTempDeltaC: number | null;
+    midCenturyPrecipDeltaPct: number | null;
+    lateCenturyTempDeltaC: number | null;
+    lateCenturyPrecipDeltaPct: number | null;
+  }>;
+  annualSeries: Cmip6AnnualPoint[];
+  provenance: {
+    source: string;
+    historicalDataset: string;
+    scenarioDataset: string;
+    license: string;
+    externalPublicationAllowed: boolean;
+    notClimateDtNotice: string;
+    biasAdjustmentNotice: string;
+    uncertaintyNotice: string;
+  };
+  fetchedAt: string;
+  cached: boolean;
+}
+
+export interface Cmip6EnsembleModelMember {
+  modelId: string;
+  nativeResolution: string;
+  gridCellBounds: [number, number, number, number];
+  historicalMeanTasC: number;
+  historicalAnnualPrMm: number;
+  midCenturyTempDeltaC: number | null;
+  midCenturyPrecipDeltaPct: number | null;
+  lateCenturyTempDeltaC: number | null;
+  lateCenturyPrecipDeltaPct: number | null;
+}
+
+export interface Cmip6EnsemblePayload {
+  ssp: string;
+  targetId: string;
+  targetName: string;
+  lat: number;
+  lon: number;
+  commonVariables: string[];
+  modelsEvaluated: number;
+  members: Cmip6EnsembleModelMember[];
+  ensembleSummary: {
+    midCenturyTempDeltaMeanC: number | null;
+    midCenturyTempDeltaRangeC: [number, number] | null;
+    midCenturyPrecipDeltaMeanPct: number | null;
+    midCenturyPrecipDeltaRangePct: [number, number] | null;
+    lateCenturyTempDeltaMeanC: number | null;
+    lateCenturyTempDeltaRangeC: [number, number] | null;
+    lateCenturyPrecipDeltaMeanPct: number | null;
+    lateCenturyPrecipDeltaRangePct: [number, number] | null;
+  };
+  disclaimer: string;
+  fetchedAt: string;
+  cached: boolean;
+}
+
+export interface TerrainProfilePoint {
+  distanceM: number;
+  lat: number;
+  lon: number;
+  elevationM: number;
+  slopeDeg: number;
+}
+
+export interface DestineTerrainAnalysisPayload {
+  targetId: string;
+  targetName: string;
+  lat: number;
+  lon: number;
+  datasetId: string;
+  datasetLabel: string;
+  surfaceModelDisclaimer: string;
+  processingEngine: string;
+  crsValidation: {
+    sourceCrs: string;
+    projectedZoneCode: string;
+    projectedZoneName: string;
+    utmItemAvailableInEdh: boolean;
+    withinBotswanaBounds: boolean;
+    cellSpacingXM: number;
+    cellSpacingYM: number;
+  };
+  gridSize: number;
+  patchBounds: [number, number, number, number]; // [west, south, east, north]
+  stats: {
+    centerElevationM: number;
+    minElevationM: number;
+    maxElevationM: number;
+    meanElevationM: number;
+    reliefM: number;
+    centerSlopeDeg: number;
+    meanSlopeDeg: number;
+    maxSlopeDeg: number;
+    meanSlopePct: number;
+    centerAspectDeg: number;
+    dominantAspectCardinal: string;
+    dominantSlopeClass: 'flat' | 'gentle' | 'moderate' | 'steep';
+    maxFlowAccumCells: number;
+    meanFlowAccumCells: number;
+    drainageChannelFractionPct: number;
+    pourPointDirection: string;
+  };
+  hillshadeGrid: number[][]; // 0..255 shaded relief
+  elevationGrid: number[][]; // m above EGM2008 geoid
+  flowAccumGrid: number[][]; // upstream contributing cell counts inside patch
+  westEastProfile: TerrainProfilePoint[];
+  southNorthProfile: TerrainProfilePoint[];
+  license: string;
+  externalPublicationAllowed: boolean;
+  fetchedAt: string;
+  cached: boolean;
+}
+
+export interface Era5MultiVarMonthPoint {
+  month: string;
+  tempC: number;
+  precipMm: number;
+  soilMoistureM3m3: number | null;
+  runoffMm: number | null;
+  solarKwhM2Day: number | null;
+  evapMm: number | null;
+  pevMm: number | null;
+  windSpeed10mMs: number | null;
+  baselineTempC: number | null;
+  baselinePrecipMm: number | null;
+  baselineSoilMoistureM3m3: number | null;
+}
+
+export interface DestineEra5MultiVarPayload {
+  targetId: string;
+  targetName: string;
+  gridLat: number;
+  gridLon: number;
+  nativeGridCellBounds: [number, number, number, number];
+  latestMonth: string;
+  baselinePeriod: string;
+  months: Era5MultiVarMonthPoint[];
+  summary: {
+    meanTempC: number;
+    tempAnomalyC: number | null;
+    annualPrecipMm: number;
+    precipAnomalyPct: number | null;
+    meanSoilMoistureM3m3: number | null;
+    soilMoistureAnomalyPct: number | null;
+    annualRunoffMm: number | null;
+    meanSolarKwhM2Day: number | null;
+    annualSolarKwhM2: number | null;
+    meanWindSpeed10mMs: number | null;
+    dryMonthsLatest12: number;
+    wetSeasonPrecipMm: number;
+    drySeasonPrecipMm: number;
+    netWaterBalanceMm: number | null;
+  };
+  availableVariables: string[];
+  missingVariables: string[];
+  fetchedAt: string;
+  cached: boolean;
+}
+
+export type SectorId = 'mining' | 'agriculture' | 'energy' | 'water';
+
+export interface Sentinel1CoverageDiscovery {
+  collectionId: string;
+  itemsInspected: number;
+  botswanaItemsFound: number;
+  botswanaCoverage: boolean;
+  statusLabel: string;
+  insarNotice: string;
+  historicalRadarAvailable: boolean;
+  sampleAvailableRegions: Array<{
+    itemId: string;
+    region: string;
+    bbox: [number, number, number, number];
+    startDate: string | null;
+    endDate: string | null;
+  }>;
+  checkedAt: string;
+}
+
+export interface SectorSiteComparisonRow {
+  assetId: string;
+  assetName: string;
+  sector: string;
+  lat: number;
+  lon: number;
+  meanTempC: number;
+  annualPrecipMm: number;
+  meanSolarKwhM2Day: number | null;
+  meanWind10mMs: number | null;
+  meanSlopeDeg: number | null;
+  elevationM: number | null;
+  futureTempDeltaC: number | null;
+  futurePrecipDeltaPct: number | null;
+}
+
+export interface SectorAnalysisPayload {
+  sector: SectorId;
+  sectorTitle: string;
+  targetAsset: {
+    assetId: string;
+    assetName: string;
+    sector: string;
+    lat: number;
+    lon: number;
+    regionalContextNote: string;
+  };
+  scopeNotice: string;
+  methodologyNote: string;
+  era5: DestineEra5MultiVarPayload;
+  terrain: DestineTerrainAnalysisPayload;
+  cmip6: Cmip6ExtractionPayload;
+  ensemble: Cmip6EnsemblePayload | null;
+  radarDiscovery?: Sentinel1CoverageDiscovery;
+  siteComparison?: SectorSiteComparisonRow[];
+  hydroContext?: {
+    catchmentId: string | null;
+    aoiId: string | null;
+    aoiStatus: string | null;
+    latestCompositeRisk: number | null;
+    latestDroughtIndex: number | null;
+    latestFloodIndex: number | null;
+    runoffToRainRatioPct: number | null;
+  };
+  sectorKpis: Array<{
+    label: string;
+    value: string;
+    unit?: string;
+    provenance: string;
+    tone?: 'neutral' | 'good' | 'warn' | 'alert';
+  }>;
+  dataQualityIndicators: Array<{
+    label: string;
+    status: 'available' | 'partial' | 'unavailable';
+    detail: string;
+  }>;
+  recommendedStressPreset: {
+    name: string;
+    rainMmPerDay: number;
+    tempDeltaC: number;
+    durationDays: number;
+    horizonDays: number;
+  };
+  licenceControl: {
+    datasetsUsed: string[];
+    licenseSummary: string;
+    externalPublicationAllowed: boolean;
+    restrictedItemsExcluded: string[];
+    attributionText: string;
+  };
+  fetchedAt: string;
 }
 
 export interface IngestRunRecord {
@@ -715,85 +1195,3 @@ export interface Model3DRecord {
   createdAt: string;
   updatedAt: string;
 }
-
-export type DynamicWorldClassCode = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
-
-export type DynamicWorldClassName =
-  | 'water'
-  | 'trees'
-  | 'grass'
-  | 'flooded_vegetation'
-  | 'crops'
-  | 'shrub_and_scrub'
-  | 'built'
-  | 'bare'
-  | 'snow_and_ice';
-
-export interface DynamicWorldClassStat {
-  code: DynamicWorldClassCode;
-  name: DynamicWorldClassName;
-  label: string;
-  color: string;
-  areaKm2: number;
-  areaHa: number;
-  percentageOfConfident: number;
-  percentageOfTotalAoi: number;
-}
-
-export type DynamicWorldAnalysisStatus = 'ok' | 'no-data' | 'insufficient-confidence';
-
-export interface DynamicWorldAnalysisRequest {
-  aoiId: string;
-  startDate: string;
-  endDate: string;
-  confidenceThreshold?: number;
-}
-
-export interface DynamicWorldProvenance {
-  provider: 'Google Earth Engine';
-  datasetId: 'GOOGLE/DYNAMICWORLD/V1';
-  datasetName: string;
-  spatialResolutionM: number;
-  licence: string;
-  attribution: string;
-  aoiId: string;
-  aoiName: string;
-  aoiSource: string;
-  queriedAt: string;
-  caveats: string[];
-}
-
-export interface DynamicWorldAnalysisResult {
-  status: DynamicWorldAnalysisStatus;
-  message: string;
-  aoiId: string;
-  aoiName: string;
-  observationPeriod: {
-    startDate: string;
-    endDate: string;
-    days: number;
-  };
-  confidenceThreshold: number;
-  availableImageCount: number;
-  latestObservationDate: string | null;
-  totalAoiAreaKm2: number;
-  confidentClassifiedAreaKm2: number;
-  lowConfidenceOrMaskedAreaKm2: number;
-  lowConfidenceOrMaskedPct: number;
-  confidenceStats: {
-    mean: number | null;
-    min: number | null;
-    max: number | null;
-  };
-  classes: DynamicWorldClassStat[];
-  provenance: DynamicWorldProvenance;
-}
-
-export interface GoogleEarthEngineConfigSummary {
-  configured: boolean;
-  authMode: 'service-account' | 'adc-metadata' | 'unconfigured';
-  projectId: string | null;
-  reason: string | null;
-}
-
-

@@ -94,40 +94,26 @@
   position: relative !important;
 }
 
-.gcdtp-cesium-credits .cesium-widget-credits {
-  position: static !important;
-  display: inline-flex !important;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  line-height: 1.25;
-  color: #cbd5e1;
-  text-shadow: none;
-  pointer-events: auto;
+.gcdtp-cesium-view .cesium-widget-credits {
+  font-family: var(--font-mono), monospace !important;
+  font-size: 9px !important;
+  color: #94a3b8 !important;
+  background: rgba(2, 6, 23, 0.72) !important;
+  padding: 2px 6px !important;
+  border-radius: 6px !important;
+  right: 8px !important;
+  left: auto !important;
+  bottom: 4px !important;
+  max-width: 65vw !important;
 }
 
-.gcdtp-cesium-credits .cesium-credit-logoContainer {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
+.gcdtp-cesium-view .cesium-widget-credits a {
+  color: #cbd5e1 !important;
 }
 
-.gcdtp-cesium-credits .cesium-credit-logoContainer img {
-  height: 14px;
-  width: auto;
-  vertical-align: middle;
+.gcdtp-cesium-view .cesium-credit-logoContainer {
+  transform: scale(0.75);
+  transform-origin: left center;
+  opacity: 0.85;
 }
 
-.gcdtp-cesium-credits .cesium-credit-textContainer {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px;
-}
-
-.gcdtp-cesium-credits a {
-  color: #99f6e4;
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
