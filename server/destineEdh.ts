@@ -14,6 +14,11 @@ import type {
   Era5MultiVarMonthPoint,
 } from '../src/types/gcdtp.ts';
 import { getDbAdapter } from './db.ts';
+import {
+  DestineRequestError,
+  destineRequestManager,
+  parseRetryAfterHeader,
+} from './destineRequestManager.ts';
 
 export const DESTINE_STAC_URL = 'https://earthdatahub.destine.eu/api/stac/v1';
 export const DESTINE_API_DOMAIN = 'https://api.earthdatahub.destine.eu';
@@ -246,32 +251,50 @@ export function classifyDestineHttpStatus(httpStatus: number | null): DestineEnt
   return 'unavailable';
 }
 
+/**
+ * Single entry point for every Earth Data Hub upstream call. Concurrency limiting,
+ * single-flight deduplication, bounded retries, Retry-After handling and operation
+ * deadlines all live in the shared request manager.
+ */
 export async function fetchWithTimeout(
   url: string,
   init: RequestInit,
   fetchImpl: typeof fetch,
   timeoutMs = REQUEST_TIMEOUT_MS
 ): Promise<Response> {
-  const controller = new AbortController();
-  const tid = setTimeout(() => controller.abort(), timeoutMs);
   requestMetricsState.totalRequests += 1;
+  let res: Response;
   try {
-    const res = await fetchImpl(url, { ...init, signal: controller.signal });
-    if (res.status === 429) {
-      requestMetricsState.rateLimited429 += 1;
-    }
-    if (res.status >= 400 && res.status !== 403) {
-      requestMetricsState.failedRequests += 1;
-      requestMetricsState.lastError = `HTTP ${res.status} from ${new URL(url).hostname}`;
-    }
-    return res;
+    res = await destineRequestManager.request(url, init, fetchImpl, timeoutMs, {
+      onAttempt: (info) => {
+        if (info.status === 429) requestMetricsState.rateLimited429 += 1;
+      },
+    });
   } catch (err) {
+    // Counted here only for requests that never produced a response, so a failed
+    // upstream request is counted exactly once on either path.
     requestMetricsState.failedRequests += 1;
     requestMetricsState.lastError = sanitizeDestineError(err);
     throw err;
-  } finally {
-    clearTimeout(tid);
   }
+
+  if (res.status >= 400 && res.status !== 403) {
+    requestMetricsState.failedRequests += 1;
+    requestMetricsState.lastError = `HTTP ${res.status} from ${new URL(url).hostname}`;
+    if (res.status === 429) {
+      // A rate limit is not a generic upstream failure: callers answer the browser with
+      // 429 and the same Retry-After the Earth Data Hub asked for. The delay is parsed
+      // the same way the manager parses it, so delta-seconds and HTTP-dates both work.
+      const host = new URL(url).hostname;
+      const retryAfterMs = parseRetryAfterHeader(res.headers.get('retry-after'), Date.now());
+      throw new DestineRequestError('rate-limit', `DestinE upstream rate limit (HTTP 429) at ${host}.`, {
+        status: 429,
+        host,
+        retryAfterSec: retryAfterMs === null ? null : Math.max(1, Math.ceil(retryAfterMs / 1000)),
+      });
+    }
+  }
+  return res;
 }
 
 export async function checkDestineStatus(opts?: {

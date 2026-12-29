@@ -100,6 +100,18 @@ gcloud scheduler jobs create http gcdtp-ingest-3h \
 - **Storage & Persistence**: Uploaded binaries are stored locally under `./data/uploads/models/` (ignored in git) with metadata and WGS84 ENU transforms persisted in `models_3d`.
 - **Accuracy Guardrail**: Placing a model on a seeded asset centroid automatically sets `accuracyClass = 'approximate'`; `survey-grade` requires explicit surveyed coordinates.
 
+## DestinE Reliability Controls
+
+Every Earth Data Hub call goes through one request manager (`server/destineRequestManager.ts`), which owns concurrency, retries, cancellation and rate limits.
+
+- **Scheduling classes**: bulk extractions (`cmip6-extract`, `cmip6-ensemble`, `sector`) run at *background* priority; status, catalog, climate and grid calls run at *interactive* priority and are dispatched first. A background waiter older than the starvation window (5 s) still takes the next slot, so bulk work cannot be locked out.
+- **Queue accounting**: `GET /api/destine/diagnostics` (operator role) reports active and queued counts split by class, per-host queue depth, peak values and cooldowns. Aborted, expired or failed waiters release their slots, so the counters return to zero when work drains.
+- **Cancellation**: an HTTP client that disconnects before the response is written aborts its own upstream work; work shared by two callers survives until the last caller leaves. Cancellation applies while queued, in flight and during retry backoff.
+- **Rate limits**: HTTP 429 with `Retry-After` is honoured up to `DESTINE_MAX_RETRY_AFTER_MS` (default 10 s). A rate limit also pauses the whole host for that window, so waiting requests back off together instead of each discovering the limit. When the window is too long, the route answers `429` with the upstream `Retry-After` header instead of retrying.
+- **Error contract**: DestinE routes answer `429` (upstream rate limit), `503` (queue full or not configured), `504` (timeout or operation deadline) and `499` (client cancelled) with a `code` field.
+
+Rate-limit counters are held in memory per identity and reset when the process restarts; persisting them requires a state table in both the SQLite and PostgreSQL adapters.
+
 ## Known Limitations
 
 - **No DEM / Terrain Elevation (unless `VITE_CESIUM_ION_TOKEN` is set)**: Without a Cesium Ion token, the 3D Cesium globe renders on the `WGS84 Ellipsoid (No DEM)`.

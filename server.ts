@@ -13,6 +13,16 @@ import {
   queryOverpassWithFailover,
 } from './src/utils/osmContextService.ts';
 import { requireIngestKey, requireOperator, resolveAuthIdentity } from './server/auth.ts';
+import { destineAccess, getDestineAccessSnapshot } from './server/destineAccess.ts';
+import {
+  sendDestineOrInternalError,
+  sendDestineRouteError,
+} from './server/destineRouteErrors.ts';
+import {
+  destineRequestManager,
+  getDestineManagerMetrics,
+  reloadDestineRequestManagerConfig,
+} from './server/destineRequestManager.ts';
 import {
   activateAllSources,
   queryAssetEoScenes,
@@ -42,7 +52,7 @@ import {
   checkDestineStatus,
   extractDestineEra5Climate,
   extractDestineEra5Grid,
-  sanitizeDestineError,
+  getDestineRequestMetrics,
 } from './server/destineEdh.ts';
 import { discoverDestineCapabilities } from './server/destineRegistry.ts';
 import {
@@ -75,6 +85,9 @@ const envLocalPath = path.resolve(process.cwd(), '.env.local');
 if (fs.existsSync(envLocalPath)) {
   dotenv.config({ path: envLocalPath, override: true });
 }
+// The request manager module is evaluated before this point, so its environment-derived
+// configuration is re-read here; defaults and retry policy are unchanged.
+reloadDestineRequestManagerConfig();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1045,7 +1058,24 @@ async function startServer() {
     }
   });
 
-  app.get('/api/destine/status', async (req, res) => {
+  // Operational view of the DestinE scheduler: queue depth by class, rate limits and
+  // cooldowns. Read-only and cheap, so it can be polled while an extraction runs.
+  app.get('/api/destine/diagnostics', requireOperator, async (_req, res) => {
+    const metrics = getDestineManagerMetrics();
+    const hosts = Object.keys(metrics.byHost);
+    res.json({
+      checkedAt: new Date().toISOString(),
+      config: destineRequestManager.getConfig(),
+      manager: metrics,
+      cooldowns: Object.fromEntries(
+        hosts.map((host) => [host, destineRequestManager.hostCooldownRemainingMs(host)])
+      ),
+      access: getDestineAccessSnapshot(),
+      requestMetrics: getDestineRequestMetrics(),
+    });
+  });
+
+  app.get('/api/destine/status', ...destineAccess('status'), async (req, res) => {
     try {
       const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
       const db = getDbAdapter();
@@ -1058,11 +1088,13 @@ async function startServer() {
         connector,
       });
     } catch (err) {
-      res.status(500).json({ error: sanitizeDestineError(err) });
+      // This route also reads the database, so an unexpected failure here is an internal
+      // error rather than a bad gateway.
+      return sendDestineOrInternalError(res, err);
     }
   });
 
-  app.get('/api/destine/climate', async (req, res) => {
+  app.get('/api/destine/climate', ...destineAccess('climate'), async (req, res) => {
     try {
       const latParam = typeof req.query.lat === 'string' ? Number(req.query.lat) : NaN;
       const lonParam = typeof req.query.lon === 'string' ? Number(req.query.lon) : NaN;
@@ -1111,44 +1143,40 @@ async function startServer() {
       });
       return res.json(climate);
     } catch (err) {
-      const msg = sanitizeDestineError(err);
-      const status = /not configured/i.test(msg) ? 503 : 502;
-      return res.status(status).json({ error: msg });
+      return sendDestineRouteError(res, err);
     }
   });
 
-  app.get('/api/destine/grid', async (req, res) => {
+  app.get('/api/destine/grid', ...destineAccess('grid'), async (req, res) => {
     try {
       const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
       const grid = await extractDestineEra5Grid({ forceRefresh });
       return res.json(grid);
     } catch (err) {
-      const msg = sanitizeDestineError(err);
-      const status = /not configured/i.test(msg) ? 503 : 502;
-      return res.status(status).json({ error: msg });
+      return sendDestineRouteError(res, err);
     }
   });
 
-  app.get('/api/destine/capabilities', async (req, res) => {
+  app.get('/api/destine/capabilities', ...destineAccess('capabilities'), async (req, res) => {
     try {
       const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
       const payload = await discoverDestineCapabilities({ forceRefresh });
       return res.json(payload);
     } catch (err) {
-      return res.status(502).json({ error: sanitizeDestineError(err) });
+      return sendDestineRouteError(res, err);
     }
   });
 
-  app.get('/api/destine/cmip6/catalog', async (_req, res) => {
+  app.get('/api/destine/cmip6/catalog', ...destineAccess('catalog'), async (_req, res) => {
     try {
       const catalog = await getCmip6Catalog();
       return res.json(catalog);
     } catch (err) {
-      return res.status(502).json({ error: sanitizeDestineError(err) });
+      return sendDestineRouteError(res, err);
     }
   });
 
-  app.get('/api/destine/cmip6/extract', async (req, res) => {
+  app.get('/api/destine/cmip6/extract', ...destineAccess('cmip6-extract'), async (req, res) => {
     try {
       const db = getDbAdapter();
       await db.init();
@@ -1191,12 +1219,11 @@ async function startServer() {
       });
       return res.json(payload);
     } catch (err) {
-      const msg = sanitizeDestineError(err);
-      return res.status(/not configured/i.test(msg) ? 503 : 502).json({ error: msg });
+      return sendDestineRouteError(res, err);
     }
   });
 
-  app.get('/api/destine/cmip6/ensemble', async (req, res) => {
+  app.get('/api/destine/cmip6/ensemble', ...destineAccess('cmip6-ensemble'), async (req, res) => {
     try {
       const db = getDbAdapter();
       await db.init();
@@ -1222,12 +1249,11 @@ async function startServer() {
       });
       return res.json(payload);
     } catch (err) {
-      const msg = sanitizeDestineError(err);
-      return res.status(/not configured/i.test(msg) ? 503 : 502).json({ error: msg });
+      return sendDestineRouteError(res, err);
     }
   });
 
-  app.get('/api/destine/terrain', async (req, res) => {
+  app.get('/api/destine/terrain', ...destineAccess('terrain'), async (req, res) => {
     try {
       const db = getDbAdapter();
       await db.init();
@@ -1258,12 +1284,11 @@ async function startServer() {
       });
       return res.json(payload);
     } catch (err) {
-      const msg = sanitizeDestineError(err);
-      return res.status(/not configured/i.test(msg) ? 503 : 502).json({ error: msg });
+      return sendDestineRouteError(res, err);
     }
   });
 
-  app.get('/api/destine/sector/:sector', async (req, res) => {
+  app.get('/api/destine/sector/:sector', ...destineAccess('sector'), async (req, res) => {
     try {
       const rawSector = String(req.params.sector || '').toLowerCase();
       if (!['mining', 'agriculture', 'energy', 'water'].includes(rawSector)) {
@@ -1293,8 +1318,7 @@ async function startServer() {
       });
       return res.json(payload);
     } catch (err) {
-      const msg = sanitizeDestineError(err);
-      return res.status(/not configured/i.test(msg) ? 503 : 502).json({ error: msg });
+      return sendDestineRouteError(res, err);
     }
   });
 
