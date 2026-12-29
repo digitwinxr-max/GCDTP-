@@ -2,11 +2,15 @@ import zlib from 'node:zlib';
 import type {
   Cmip6AnnualPoint,
   Cmip6CatalogPayload,
+  Cmip6DataQuality,
+  Cmip6DataQualityStatus,
   Cmip6EnsembleModelMember,
   Cmip6EnsemblePayload,
+  Cmip6EnsembleRejection,
   Cmip6ExtractionPayload,
   Cmip6ModelInfo,
   Cmip6PeriodSummary,
+  Cmip6VariableQuality,
 } from '../src/types/gcdtp.ts';
 import {
   DESTINE_API_DOMAIN,
@@ -91,6 +95,117 @@ export const CMIP6_MODEL_SPECS: StaticCmip6ModelSpec[] = [
   },
 ];
 
+export type Cmip6ErrorKind = 'entitlement' | 'unavailable' | 'invalid' | 'incomplete';
+
+/** Structured extraction failure so routes can report why a dataset is unusable. */
+export class Cmip6DataError extends Error {
+  readonly kind: Cmip6ErrorKind;
+  readonly code: string;
+  readonly details: Record<string, unknown>;
+
+  constructor(kind: Cmip6ErrorKind, code: string, message: string, details: Record<string, unknown> = {}) {
+    super(message);
+    this.name = 'Cmip6DataError';
+    this.kind = kind;
+    this.code = code;
+    this.details = details;
+  }
+
+  toPayload(): { error: string; code: string; kind: Cmip6ErrorKind; details: Record<string, unknown> } {
+    return { error: this.message, code: this.code, kind: this.kind, details: this.details };
+  }
+}
+
+interface Cmip6VariableSpec {
+  units: string;
+  plausible: [number, number];
+  required: boolean;
+}
+
+/**
+ * Physical ranges are deliberately wide: they reject sentinel/fill values and unit
+ * confusion (for example pr expressed in mm/day) without second-guessing model physics.
+ */
+const CMIP6_VARIABLE_SPECS: Record<string, Cmip6VariableSpec> = {
+  tas: { units: 'K', plausible: [150, 350], required: true },
+  tasmax: { units: 'K', plausible: [150, 360], required: false },
+  pr: { units: 'kg m-2 s-1', plausible: [0, 0.1], required: true },
+  rsds: { units: 'W m-2', plausible: [0, 700], required: false },
+  hurs: { units: '%', plausible: [0, 100], required: false },
+  sfcWind: { units: 'm s-1', plausible: [0, 80], required: false },
+  sfcWindmax: { units: 'm s-1', plausible: [0, 100], required: false },
+};
+
+export const CMIP6_CORE_VARIABLES = Object.entries(CMIP6_VARIABLE_SPECS)
+  .filter(([, spec]) => spec.required)
+  .map(([name]) => name);
+
+function normalizeUnits(units: string | undefined): string {
+  return String(units ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+function unitsMatch(actual: string | undefined, expected: string): boolean {
+  return normalizeUnits(actual) === normalizeUnits(expected);
+}
+
+interface Cmip6ChunkFailure {
+  chunkIndex: number;
+  reason: 'http' | 'decode' | 'empty';
+  status?: number;
+}
+
+interface Cmip6ChunkReadResult {
+  byYear: Map<number, number[]>;
+  requestedChunks: number;
+  loadedChunks: number;
+  failures: Cmip6ChunkFailure[];
+  rejectedSamples: number;
+  unitMismatch: string | null;
+}
+
+function describeFailure(failure: Cmip6ChunkFailure): string {
+  if (failure.reason === 'http') return `chunk ${failure.chunkIndex}: HTTP ${failure.status ?? 'error'}`;
+  if (failure.reason === 'decode') return `chunk ${failure.chunkIndex}: undecodable payload`;
+  return `chunk ${failure.chunkIndex}: empty payload`;
+}
+
+function variableQuality(
+  variable: string,
+  result: Cmip6ChunkReadResult,
+  units: string
+): Cmip6VariableQuality {
+  const failureReasons = result.failures.map(describeFailure);
+  if (result.unitMismatch) failureReasons.push(result.unitMismatch);
+  return {
+    variable,
+    units,
+    requestedChunks: result.requestedChunks,
+    loadedChunks: result.loadedChunks,
+    failedChunks: result.failures.length,
+    yearsRetrieved: result.byYear.size,
+    rejectedSamples: result.rejectedSamples,
+    complete:
+      result.unitMismatch === null &&
+      result.failures.length === 0 &&
+      result.rejectedSamples === 0 &&
+      result.byYear.size > 0,
+    failureReasons,
+  };
+}
+
+/** Classifies why a variable yielded no usable data. */
+function classifyFailure(results: Cmip6ChunkReadResult[]): Cmip6ErrorKind {
+  const all = results.flatMap((r) => r.failures);
+  if (results.some((r) => r.unitMismatch)) return 'invalid';
+  const httpFailures = all.filter((f) => f.reason === 'http');
+  if (httpFailures.length > 0) {
+    const authOnly = httpFailures.every((f) => f.status === 401 || f.status === 403);
+    return authOnly ? 'entitlement' : 'unavailable';
+  }
+  if (all.some((f) => f.reason === 'decode')) return 'invalid';
+  return results.some((r) => r.rejectedSamples > 0) ? 'invalid' : 'incomplete';
+}
+
 interface Cmip6StoreMeta {
   zarrBaseUrl: string;
   lats: Float64Array;
@@ -105,13 +220,17 @@ interface Cmip6StoreMeta {
 }
 
 const CMIP6_CACHE_TTL_MS = 60 * 60 * 1000;
+const CMIP6_STORE_FAILURE_TTL_MS = 10 * 60 * 1000;
 const storeMetaCache = new Map<string, Cmip6StoreMeta>();
+// Negative cache: a locked or missing dataset is not re-probed on every request.
+const storeFailureCache = new Map<string, { until: number; kind: Cmip6ErrorKind; message: string }>();
 const extractionCache = new Map<string, { expiresAt: number; payload: Cmip6ExtractionPayload }>();
 const ensembleCache = new Map<string, { expiresAt: number; payload: Cmip6EnsemblePayload }>();
 let catalogCache: { expiresAt: number; payload: Cmip6CatalogPayload } | null = null;
 
 export function clearCmip6Caches(): void {
   storeMetaCache.clear();
+  storeFailureCache.clear();
   extractionCache.clear();
   ensembleCache.clear();
   catalogCache = null;
@@ -170,6 +289,13 @@ async function ensureCmip6StoreMeta(
     return existing;
   }
 
+  const cachedFailure = storeFailureCache.get(itemId);
+  if (cachedFailure && Date.now() < cachedFailure.until) {
+    throw new Cmip6DataError(cachedFailure.kind, 'CMIP6_STORE_UNAVAILABLE_CACHED', cachedFailure.message, {
+      itemId,
+    });
+  }
+
   const zarrBaseUrl = `${DESTINE_API_DOMAIN}/cmip6/${itemId}-v0.zarr`;
   const [zarrRes, latRes, lonRes, timeRes] = await Promise.all([
     fetchWithTimeout(`${zarrBaseUrl}/zarr.json`, { headers: { Authorization: authHeader } }, fetchImpl, 15000),
@@ -180,7 +306,16 @@ async function ensureCmip6StoreMeta(
 
   if (!zarrRes.ok || !latRes.ok || !lonRes.ok || !timeRes.ok) {
     const bad = [zarrRes, latRes, lonRes, timeRes].find((r) => !r.ok);
-    throw new Error(`CMIP6 metadata fetch failed for ${itemId} (HTTP ${bad?.status ?? 502}).`);
+    const status = bad?.status ?? 502;
+    const kind: Cmip6ErrorKind = status === 401 || status === 403 ? 'entitlement' : 'unavailable';
+    const message = `CMIP6 metadata fetch failed for ${itemId} (HTTP ${status}).`;
+    storeFailureCache.set(itemId, { until: Date.now() + CMIP6_STORE_FAILURE_TTL_MS, kind, message });
+    throw new Cmip6DataError(
+      kind,
+      kind === 'entitlement' ? 'CMIP6_ENTITLEMENT_REQUIRED' : 'CMIP6_STORE_UNAVAILABLE',
+      message,
+      { itemId, status }
+    );
   }
 
   const zarrJson = (await zarrRes.json()) as {
@@ -253,6 +388,7 @@ async function ensureCmip6StoreMeta(
     fetchedAt: Date.now(),
   };
   storeMetaCache.set(itemId, result);
+  storeFailureCache.delete(itemId);
   return result;
 }
 
@@ -315,11 +451,30 @@ async function readCmip6AnnualByTimeChunks(params: {
   chunkIndicesT: number[];
   authHeader: string;
   fetchImpl: typeof fetch;
-}): Promise<Map<number, number[]>> {
+}): Promise<Cmip6ChunkReadResult> {
   const { meta, varName, expIdx, yi, xi, chunkIndicesT, authHeader, fetchImpl } = params;
+  const requestedChunks = chunkIndicesT.length;
+  const emptyResult = (failure: string): Cmip6ChunkReadResult => ({
+    byYear: new Map(),
+    requestedChunks,
+    loadedChunks: 0,
+    failures: [],
+    rejectedSamples: 0,
+    unitMismatch: failure,
+  });
+
   const chunkShape = meta.varChunks[varName];
   const shape = meta.varShapes[varName];
-  if (!chunkShape || !shape) return new Map();
+  if (!chunkShape || !shape) return emptyResult(`${varName} is absent from the store metadata`);
+
+  const spec = CMIP6_VARIABLE_SPECS[varName];
+  const declaredUnits = meta.varUnits[varName];
+  if (spec && !unitsMatch(declaredUnits, spec.units)) {
+    return emptyResult(
+      `${varName} declares units '${declaredUnits ?? 'unknown'}', expected '${spec.units}'`
+    );
+  }
+  const plausible = spec?.plausible;
 
   const hasExpAxis = expIdx !== null && shape.length === 4;
   const tChunkLen = hasExpAxis ? chunkShape[1] : chunkShape[0];
@@ -333,44 +488,80 @@ async function readCmip6AnnualByTimeChunks(params: {
   const lX = xi % xChunkLen;
 
   const byYear = new Map<number, number[]>();
+  const failures: Cmip6ChunkFailure[] = [];
+  let loadedChunks = 0;
+  let rejectedSamples = 0;
 
   await Promise.all(
     chunkIndicesT.map(async (cT) => {
       const startT = cT * tChunkLen;
-      if (startT >= tTotal) return;
+      if (startT >= tTotal) {
+        failures.push({ chunkIndex: cT, reason: 'empty' });
+        return;
+      }
       const endT = Math.min(tTotal - 1, startT + tChunkLen - 1);
       const url = hasExpAxis
         ? `${meta.zarrBaseUrl}/${varName}/c/${expIdx}/${cT}/${cY}/${cX}`
         : `${meta.zarrBaseUrl}/${varName}/c/${cT}/${cY}/${cX}`;
-      const res = await fetchWithTimeout(url, { headers: { Authorization: authHeader } }, fetchImpl, 20000);
-      if (!res.ok) return;
-      const buf = Buffer.from(await res.arrayBuffer());
-      const blocksize = buf.readUInt32LE(8);
-      const blockCache = new Map<number, Buffer>();
-
-      for (let tGlobal = startT; tGlobal <= endT; tGlobal++) {
-        const lT = tGlobal - startT;
-        const elemIdx = (lT * yChunkLen + lY) * xChunkLen + lX;
-        const byteOff = elemIdx * 4;
-        const bIdx = Math.floor(byteOff / blocksize);
-        const inB = byteOff % blocksize;
-        let block = blockCache.get(bIdx);
-        if (!block) {
-          block = decodeBloscZstdBlock(buf, bIdx);
-          blockCache.set(bIdx, block);
+      let buf: Buffer;
+      try {
+        const res = await fetchWithTimeout(url, { headers: { Authorization: authHeader } }, fetchImpl, 20000);
+        if (!res.ok) {
+          failures.push({ chunkIndex: cT, reason: 'http', status: res.status });
+          return;
         }
-        const val = block.readFloatLE(inB);
-        if (!Number.isFinite(val) || Math.abs(val) > 1e15) continue;
-        const year = meta.years[tGlobal];
-        if (!Number.isFinite(year)) continue;
-        const list = byYear.get(year) ?? [];
-        list.push(val);
-        byYear.set(year, list);
+        buf = Buffer.from(await res.arrayBuffer());
+      } catch {
+        failures.push({ chunkIndex: cT, reason: 'decode' });
+        return;
+      }
+
+      try {
+        if (buf.length < 16) throw new Error('truncated chunk');
+        const blocksize = buf.readUInt32LE(8);
+        if (blocksize === 0) throw new Error('zero block size');
+        const blockCache = new Map<number, Buffer>();
+
+        for (let tGlobal = startT; tGlobal <= endT; tGlobal++) {
+          const lT = tGlobal - startT;
+          const elemIdx = (lT * yChunkLen + lY) * xChunkLen + lX;
+          const byteOff = elemIdx * 4;
+          const bIdx = Math.floor(byteOff / blocksize);
+          const inB = byteOff % blocksize;
+          let block = blockCache.get(bIdx);
+          if (!block) {
+            block = decodeBloscZstdBlock(buf, bIdx);
+            blockCache.set(bIdx, block);
+          }
+          if (inB + 4 > block.length) {
+            rejectedSamples += 1;
+            continue;
+          }
+          const val = block.readFloatLE(inB);
+          const outOfRange =
+            plausible !== undefined && (val < plausible[0] || val > plausible[1]);
+          if (!Number.isFinite(val) || Math.abs(val) > 1e15 || outOfRange) {
+            rejectedSamples += 1;
+            continue;
+          }
+          const year = meta.years[tGlobal];
+          if (!Number.isFinite(year)) {
+            rejectedSamples += 1;
+            continue;
+          }
+          const list = byYear.get(year) ?? [];
+          list.push(val);
+          byYear.set(year, list);
+        }
+        loadedChunks += 1;
+      } catch {
+        failures.push({ chunkIndex: cT, reason: 'decode' });
       }
     })
   );
 
-  return byYear;
+  failures.sort((a, b) => a.chunkIndex - b.chunkIndex);
+  return { byYear, requestedChunks, loadedChunks, failures, rejectedSamples, unitMismatch: null };
 }
 
 function selectRepresentativeChunksForYears(
@@ -589,8 +780,45 @@ export async function extractCmip6Projection(params: {
     ),
   ]);
 
-  const histByVar = new Map<string, Map<number, number[]>>(histResults);
-  const scenByVar = new Map<string, Map<number, number[]>>(scenResults);
+  const histReads = new Map<string, Cmip6ChunkReadResult>(histResults);
+  const scenReads = new Map<string, Cmip6ChunkReadResult>(scenResults);
+  const histByVar = new Map<string, Map<number, number[]>>(
+    [...histReads].map(([name, read]) => [name, read.byYear] as [string, Map<number, number[]>])
+  );
+  const scenByVar = new Map<string, Map<number, number[]>>(
+    [...scenReads].map(([name, read]) => [name, read.byYear] as [string, Map<number, number[]>])
+  );
+
+  // Core variables must carry usable data before any aggregate is published.
+  const emptyRead = (): Cmip6ChunkReadResult => ({
+    byYear: new Map(),
+    requestedChunks: 0,
+    loadedChunks: 0,
+    failures: [],
+    rejectedSamples: 0,
+    unitMismatch: null,
+  });
+  const coreReads = ['tas', 'pr'].flatMap((name) => [
+    histReads.get(name) ?? emptyRead(),
+    scenReads.get(name) ?? emptyRead(),
+  ]);
+  const missingCore = [
+    (histByVar.get('tas')?.size ?? 0) === 0 ? 'tas (historical)' : null,
+    (scenByVar.get('tas')?.size ?? 0) === 0 ? 'tas (scenario)' : null,
+    (histByVar.get('pr')?.size ?? 0) === 0 ? 'pr (historical)' : null,
+    (scenByVar.get('pr')?.size ?? 0) === 0 ? 'pr (scenario)' : null,
+  ].filter((label): label is string => label !== null);
+  if (missingCore.length > 0) {
+    const kind = classifyFailure(coreReads);
+    throw new Cmip6DataError(
+      kind,
+      'CMIP6_EXTRACTION_INCOMPLETE',
+      `CMIP6 extraction for ${spec.modelId} ${activeSsp} is incomplete: no usable ${missingCore.join(
+        ', '
+      )} data.`,
+      { modelId: spec.modelId, ssp: activeSsp, missing: missingCore }
+    );
+  }
 
   const histYears = Array.from(histByVar.get('tas')?.keys() ?? [])
     .filter((y) => y >= 1995 && y <= 2014)
@@ -696,11 +924,11 @@ export async function extractCmip6Projection(params: {
           fetchImpl,
         }),
       ]);
-      const yrs = Array.from(tasM.keys()).sort((a, b) => a - b);
+      const yrs = Array.from(tasM.byYear.keys()).sort((a, b) => a - b);
       const midYrs = yrs.filter((y) => y >= 2041 && y <= 2065);
       const lateYrs = yrs.filter((y) => y >= 2080 && y <= 2100);
-      const midSt = summarizeYears(midYrs, tasM, emptyMap, prM, emptyMap, emptyMap, emptyMap);
-      const lateSt = summarizeYears(lateYrs, tasM, emptyMap, prM, emptyMap, emptyMap, emptyMap);
+      const midSt = summarizeYears(midYrs, tasM.byYear, emptyMap, prM.byYear, emptyMap, emptyMap, emptyMap);
+      const lateSt = summarizeYears(lateYrs, tasM.byYear, emptyMap, prM.byYear, emptyMap, emptyMap, emptyMap);
       return {
         ssp: sspId,
         midCenturyTempDeltaC:
@@ -770,6 +998,43 @@ export async function extractCmip6Projection(params: {
     });
   }
 
+  const qualityVariables = candidateVars.map((name) => {
+    const hist = histReads.get(name) ?? emptyRead();
+    const scen = scenReads.get(name) ?? emptyRead();
+    const merged: Cmip6ChunkReadResult = {
+      byYear: new Map([...hist.byYear, ...scen.byYear]),
+      requestedChunks: hist.requestedChunks + scen.requestedChunks,
+      loadedChunks: hist.loadedChunks + scen.loadedChunks,
+      failures: [...hist.failures, ...scen.failures],
+      rejectedSamples: hist.rejectedSamples + scen.rejectedSamples,
+      unitMismatch: hist.unitMismatch ?? scen.unitMismatch,
+    };
+    return variableQuality(name, merged, CMIP6_VARIABLE_SPECS[name]?.units ?? '');
+  });
+
+  const issues: string[] = [];
+  for (const quality of qualityVariables) {
+    if (!quality.complete) {
+      issues.push(
+        `${quality.variable}: ${quality.failureReasons.join('; ') || 'incomplete coverage'} (${
+          quality.yearsRetrieved
+        } year(s) retrieved)`
+      );
+    }
+  }
+  // Variables a dataset simply does not publish are reported through `missingVariables`,
+  // not as extraction-quality issues.
+  const dataQuality: Cmip6DataQuality = {
+    status: issues.length === 0 ? 'complete' : 'partial',
+    coreVariables: CMIP6_CORE_VARIABLES,
+    coreVariablesComplete: CMIP6_CORE_VARIABLES.every((name) => {
+      const quality = qualityVariables.find((q) => q.variable === name);
+      return quality !== undefined && quality.yearsRetrieved > 0;
+    }),
+    variables: qualityVariables,
+    issues,
+  };
+
   const payload: Cmip6ExtractionPayload = {
     modelId: spec.modelId,
     ssp: activeSsp,
@@ -801,11 +1066,15 @@ export async function extractCmip6Projection(params: {
       uncertaintyNotice:
         'Single-GCM coarse grid representation (~78–185 km). Evaluate multi-model spread before infrastructure design.',
     },
+    dataQuality,
     fetchedAt: new Date().toISOString(),
     cached: false,
   };
 
-  extractionCache.set(cacheKey, { expiresAt: Date.now() + CMIP6_CACHE_TTL_MS, payload });
+  // Partial results are reported honestly but never cached, so a retry can recover them.
+  if (dataQuality.status === 'complete') {
+    extractionCache.set(cacheKey, { expiresAt: Date.now() + CMIP6_CACHE_TTL_MS, payload });
+  }
   recordDestineRequestSuccess(spec.scenarioItemId);
   return payload;
 }
@@ -839,8 +1108,11 @@ export async function extractCmip6Ensemble(params: {
   }
 
   const eligible = CMIP6_MODEL_SPECS.filter((m) => m.defaultSsps.includes(ssp));
+  type MemberOutcome =
+    | { ok: true; member: Cmip6EnsembleModelMember }
+    | { ok: false; rejection: Cmip6EnsembleRejection };
   const membersRaw = await Promise.all(
-    eligible.map(async (spec): Promise<Cmip6EnsembleModelMember | null> => {
+    eligible.map(async (spec): Promise<MemberOutcome | null> => {
       try {
         const [histMeta, scenMeta] = await Promise.all([
           ensureCmip6StoreMeta(spec.historicalItemId, authHeader, fetchImpl),
@@ -908,18 +1180,27 @@ export async function extractCmip6Ensemble(params: {
         ]);
 
         const empty = new Map<number, number[]>();
-        const hYrs = Array.from(hTas.keys()).filter((y) => y >= 1995 && y <= 2014);
-        const sYrs = Array.from(sTas.keys());
+        const hYrs = Array.from(hTas.byYear.keys()).filter((y) => y >= 1995 && y <= 2014);
+        const sYrs = Array.from(sTas.byYear.keys());
         const midYrs = sYrs.filter((y) => y >= 2041 && y <= 2065);
         const lateYrs = sYrs.filter((y) => y >= 2080 && y <= 2100);
 
-        const hSt = summarizeYears(hYrs, hTas, empty, hPr, empty, empty, empty);
-        const midSt = summarizeYears(midYrs, sTas, empty, sPr, empty, empty, empty);
-        const lateSt = summarizeYears(lateYrs, sTas, empty, sPr, empty, empty, empty);
+        const hSt = summarizeYears(hYrs, hTas.byYear, empty, hPr.byYear, empty, empty, empty);
+        const midSt = summarizeYears(midYrs, sTas.byYear, empty, sPr.byYear, empty, empty, empty);
+        const lateSt = summarizeYears(lateYrs, sTas.byYear, empty, sPr.byYear, empty, empty, empty);
 
-        if (hSt.meanTasC === null || hSt.annualPrMm === null) return null;
+        if (hSt.meanTasC === null || hSt.annualPrMm === null) {
+          return {
+            ok: false,
+            rejection: {
+              modelId: spec.modelId,
+              kind: classifyFailure([hTas, hPr]),
+              reason: 'historical baseline tas/pr produced no usable annual values',
+            },
+          };
+        }
 
-        return {
+        const member: Cmip6EnsembleModelMember = {
           modelId: spec.modelId,
           nativeResolution: spec.nativeResolution,
           gridCellBounds: sCell.bounds,
@@ -938,13 +1219,39 @@ export async function extractCmip6Ensemble(params: {
               ? Number((((lateSt.annualPrMm - hSt.annualPrMm) / hSt.annualPrMm) * 100).toFixed(1))
               : null,
         };
-      } catch {
-        return null;
+        return { ok: true, member };
+      } catch (error) {
+        if (error instanceof Cmip6DataError) {
+          return { ok: false, rejection: { modelId: spec.modelId, kind: error.kind, reason: error.message } };
+        }
+        return {
+          ok: false,
+          rejection: {
+            modelId: spec.modelId,
+            kind: 'unavailable',
+            reason: error instanceof Error ? error.message : 'unknown extraction failure',
+          },
+        };
       }
     })
   );
 
-  const members = membersRaw.filter((m): m is Cmip6EnsembleModelMember => m !== null);
+  const outcomes = membersRaw.filter((outcome): outcome is MemberOutcome => outcome !== null);
+  const members = outcomes.flatMap((outcome) => (outcome.ok ? [outcome.member] : []));
+  const rejectedMembers = outcomes.flatMap((outcome) => (outcome.ok ? [] : [outcome.rejection]));
+
+  if (members.length === 0) {
+    const kind: Cmip6ErrorKind =
+      rejectedMembers.length > 0 && rejectedMembers.every((r) => r.kind === 'entitlement')
+        ? 'entitlement'
+        : 'unavailable';
+    throw new Cmip6DataError(
+      kind,
+      'CMIP6_ENSEMBLE_EMPTY',
+      `No CMIP6 ensemble member produced usable tas/pr data for ${ssp}.`,
+      { ssp, rejectedMembers }
+    );
+  }
   const midT = members.map((m) => m.midCenturyTempDeltaC).filter((v): v is number => v !== null);
   const midP = members.map((m) => m.midCenturyPrecipDeltaPct).filter((v): v is number => v !== null);
   const lateT = members.map((m) => m.lateCenturyTempDeltaC).filter((v): v is number => v !== null);
@@ -964,6 +1271,7 @@ export async function extractCmip6Ensemble(params: {
     commonVariables: ['tas', 'pr'],
     modelsEvaluated: members.length,
     members,
+    rejectedMembers,
     ensembleSummary: {
       midCenturyTempDeltaMeanC: meanOf(midT, 2),
       midCenturyTempDeltaRangeC: rangeOf(midT, 2),
@@ -974,12 +1282,25 @@ export async function extractCmip6Ensemble(params: {
       lateCenturyPrecipDeltaMeanPct: meanOf(lateP, 1),
       lateCenturyPrecipDeltaRangePct: rangeOf(lateP, 1),
     },
+    dataQuality: {
+      status:
+        rejectedMembers.length === 0
+          ? 'complete'
+          : members.length >= 2
+          ? 'partial'
+          : 'insufficient',
+      validMembers: members.length,
+      rejectedMembers: rejectedMembers.length,
+      issues: rejectedMembers.map((r) => `${r.modelId}: ${r.kind} — ${r.reason}`),
+    },
     disclaimer:
       'Multi-model CMIP6 ensemble range reflects structural GCM uncertainty across accessible models at coarse native grids (~78–185 km).',
     fetchedAt: new Date().toISOString(),
     cached: false,
   };
 
-  ensembleCache.set(cacheKey, { expiresAt: Date.now() + CMIP6_CACHE_TTL_MS, payload });
+  if (payload.dataQuality.status === 'complete') {
+    ensembleCache.set(cacheKey, { expiresAt: Date.now() + CMIP6_CACHE_TTL_MS, payload });
+  }
   return payload;
 }

@@ -1,4 +1,5 @@
 import express from 'express';
+import type { Response as ExpressResponse } from 'express';
 import compression from 'compression';
 import crypto from 'crypto';
 import fs from 'fs';
@@ -48,6 +49,7 @@ import {
 } from './server/destineEdh.ts';
 import { discoverDestineCapabilities } from './server/destineRegistry.ts';
 import {
+  Cmip6DataError,
   extractCmip6Ensemble,
   extractCmip6Projection,
   getCmip6Catalog,
@@ -1144,6 +1146,16 @@ async function startServer() {
     }
   });
 
+  const sendCmip6Error = (res: ExpressResponse, err: unknown): ExpressResponse => {
+    if (err instanceof Cmip6DataError) {
+      const status =
+        err.kind === 'entitlement' ? 403 : err.kind === 'unavailable' ? 503 : err.kind === 'invalid' ? 422 : 502;
+      return res.status(status).json(err.toPayload());
+    }
+    const msg = sanitizeDestineError(err);
+    return res.status(/not configured/i.test(msg) ? 503 : 502).json({ error: msg });
+  };
+
   app.get('/api/destine/cmip6/catalog', ...destineAccess('catalog'), async (_req, res) => {
     try {
       const catalog = await getCmip6Catalog();
@@ -1196,8 +1208,7 @@ async function startServer() {
       });
       return res.json(payload);
     } catch (err) {
-      const msg = sanitizeDestineError(err);
-      return res.status(/not configured/i.test(msg) ? 503 : 502).json({ error: msg });
+      return sendCmip6Error(res, err);
     }
   });
 
@@ -1227,8 +1238,7 @@ async function startServer() {
       });
       return res.json(payload);
     } catch (err) {
-      const msg = sanitizeDestineError(err);
-      return res.status(/not configured/i.test(msg) ? 503 : 502).json({ error: msg });
+      return sendCmip6Error(res, err);
     }
   });
 
