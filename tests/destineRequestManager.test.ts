@@ -20,6 +20,13 @@ function delay(ms: number): Promise<void> {
   });
 }
 
+// The manager unrefs its own deadline, retry and abort timers, which is right for a server
+// but lets Node 22 end this file while a test still awaits one of those timers, and the
+// runner then reports every remaining test as cancelledByParent. One referenced handle for
+// the file's lifetime is enough; it is cleared as soon as the file finishes.
+const keepAlive = setInterval(() => undefined, 60_000);
+test.after(() => clearInterval(keepAlive));
+
 async function waitFor(predicate: () => boolean, label: string): Promise<void> {
   for (let i = 0; i < 500; i += 1) {
     if (predicate()) return;
