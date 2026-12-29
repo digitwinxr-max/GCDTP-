@@ -11,7 +11,10 @@ import {
   destineRequestManager,
   resetDestineRequestManager,
 } from '../server/destineRequestManager.ts';
-import { sendDestineRouteError } from '../server/destineRouteErrors.ts';
+import {
+  sendDestineOrInternalError,
+  sendDestineRouteError,
+} from '../server/destineRouteErrors.ts';
 
 interface FakeResponseState {
   statusCode: number;
@@ -132,7 +135,7 @@ async function withStatusRoute(
 ): Promise<void> {
   const app = express();
   app.get('/api/destine/status', ...destineAccess('status'), (_req, res) => {
-    sendDestineRouteError(res, error);
+    sendDestineOrInternalError(res, error);
   });
   const server = app.listen(0);
   await new Promise<void>((resolve) => server.once('listening', resolve));
@@ -203,5 +206,55 @@ test('/api/destine/status in server.ts uses the shared error mapper', () => {
   assert.ok(routeStart > 0, 'the status route must exist');
   const routeEnd = source.indexOf("app.get('/api/destine/climate'", routeStart);
   const routeBody = source.slice(routeStart, routeEnd > 0 ? routeEnd : routeStart + 2000);
-  assert.match(routeBody, /catch \(err\) \{\s*return sendDestineRouteError\(res, err\);/);
+  assert.match(routeBody, /catch \(err\) \{[\s\S]*?return sendDestineOrInternalError\(res, err\);/);
+});
+
+test('internal errors: a database failure on the status route is 500, not 502', async () => {
+  const dbError = new Error('SQLITE_CORRUPT: database disk image is malformed');
+
+  const direct = makeRes();
+  sendDestineOrInternalError(direct.res, dbError);
+  assert.equal(direct.state.statusCode, 500);
+  assert.equal((direct.state.body as { code: string }).code, 'DESTINE_INTERNAL_ERROR');
+
+  await withStatusRoute(dbError, async (baseUrl) => {
+    const res = await fetch(`${baseUrl}/api/destine/status`);
+    assert.equal(res.status, 500);
+    const body = (await res.json()) as { code: string; error: string };
+    assert.equal(body.code, 'DESTINE_INTERNAL_ERROR');
+    assert.doesNotMatch(body.error, /SQLITE_CORRUPT/, 'internal details stay out of the response');
+  });
+});
+
+test('internal errors: a database message mentioning a DestinE table is still internal', () => {
+  const { res, state } = makeRes();
+  sendDestineOrInternalError(res, new Error('SQLITE_ERROR: no such table: destine_status_cache'));
+  assert.equal(state.statusCode, 500);
+  assert.equal((state.body as { code: string }).code, 'DESTINE_INTERNAL_ERROR');
+});
+
+test('internal errors: DestinE configuration and upstream failures keep the shared mapping', async () => {
+  const unconfigured = makeRes();
+  sendDestineOrInternalError(unconfigured.res, new Error('DESTINE_EDH_API_KEY is not configured on the server.'));
+  assert.equal(unconfigured.state.statusCode, 503);
+
+  const upstream = makeRes();
+  sendDestineOrInternalError(
+    upstream.res,
+    new Error('DestinE ERA5-Land coordinate fetch returned HTTP 500.')
+  );
+  assert.equal(upstream.state.statusCode, 502);
+
+  await withStatusRoute(
+    new DestineRequestError('rate-limit', 'DestinE upstream rate limit (HTTP 429).', {
+      status: 429,
+      host: 'api.earthdatahub.destine.eu',
+      retryAfterSec: 11,
+    }),
+    async (baseUrl) => {
+      const res = await fetch(`${baseUrl}/api/destine/status`);
+      assert.equal(res.status, 429, 'typed DestinE errors are untouched by the internal branch');
+      assert.equal(res.headers.get('retry-after'), '11');
+    }
+  );
 });

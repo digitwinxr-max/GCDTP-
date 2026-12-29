@@ -35,6 +35,25 @@ export function sendDestineRouteError(res: ExpressResponse, err: unknown): Expre
   return res.status(/not configured/i.test(msg) ? 503 : 502).json({ error: msg });
 }
 
+// Anchored on the wording our own DestinE layer uses, so a database message that merely
+// mentions a destine-named table still counts as internal.
+const DESTINE_FAILURE_HINT = /^(DestinE|DESTINE_)/;
+
+/**
+ * For routes that also touch the database, such as `/api/destine/status`. A DestinE failure
+ * keeps the shared contract; anything else is an internal error, so a database fault is not
+ * reported as a bad gateway.
+ */
+export function sendDestineOrInternalError(res: ExpressResponse, err: unknown): ExpressResponse {
+  if (err instanceof DestineRequestError || DESTINE_FAILURE_HINT.test(sanitizeDestineError(err))) {
+    return sendDestineRouteError(res, err);
+  }
+  return res.status(500).json({
+    error: 'Unexpected server error while handling a DestinE request.',
+    code: 'DESTINE_INTERNAL_ERROR',
+  });
+}
+
 /**
  * Prefers the value the upstream sent. Only when it is unknown does the active host
  * cooldown answer "when may the caller try again"; nothing is invented otherwise.

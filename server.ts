@@ -14,7 +14,10 @@ import {
 } from './src/utils/osmContextService.ts';
 import { requireIngestKey, requireOperator, resolveAuthIdentity } from './server/auth.ts';
 import { destineAccess, getDestineAccessSnapshot } from './server/destineAccess.ts';
-import { sendDestineRouteError } from './server/destineRouteErrors.ts';
+import {
+  sendDestineOrInternalError,
+  sendDestineRouteError,
+} from './server/destineRouteErrors.ts';
 import {
   destineRequestManager,
   getDestineManagerMetrics,
@@ -1085,7 +1088,9 @@ async function startServer() {
         connector,
       });
     } catch (err) {
-      return sendDestineRouteError(res, err);
+      // This route also reads the database, so an unexpected failure here is an internal
+      // error rather than a bad gateway.
+      return sendDestineOrInternalError(res, err);
     }
   });
 
