@@ -13,6 +13,7 @@ export type SectionGuideId =
   | 'context'
   | 'legend'
   | 'timeline'
+  | 'sector-intelligence'
   | 'simulation-lab'
   | 'data-integration'
   | 'platform-audit';
@@ -135,6 +136,17 @@ export const SECTION_GUIDES: Record<SectionGuideId, SectionGuide> = {
       'Drag the slider, press Play, or use Left/Right arrow keys to animate risk evolution. Click Exit scenario to return to live observations.',
     outputs:
       'Time-synchronized H3 hexagons, catchment risk shading, and asset scores across past, present, and scenario days.',
+  },
+  'sector-intelligence': {
+    title: 'Sector Intelligence',
+    summary:
+      'Landing workspace for four operational sector modules: Climate & Water, Mining & Infrastructure, Renewable Energy, and Agriculture & Food Security.',
+    connectsTo:
+      'Existing /api/destine/sector/{sector} analysis service (ERA5-Land, CMIP6 and Copernicus GLO-90 DSM), the shared Cesium globe, and the Simulation Lab stress engine.',
+    howToUse:
+      'Pick a sector card to open its workspace. The geographic asset selected in the Command Centre is carried in as context and can be changed inside the workspace; Climate & Water exposes sub-workspaces for climate, CMIP6 projections, hydrology and terrain.',
+    outputs:
+      'Sector KPIs, screening risk indicators, projection summaries, terrain and hydrology context, plus exportable attributed reports.',
   },
   'simulation-lab': {
     title: 'Simulation Lab & DestinE Sector Intelligence',

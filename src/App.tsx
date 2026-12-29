@@ -11,11 +11,20 @@ import {
   Model3DRecord,
   ProviderSummarySnapshot,
   RenderedLayerItem,
+  SectorId,
   SimulationRunRecord,
   TopLevelTab,
   TwinAsset,
   UnifiedAlert,
 } from './types/gcdtp';
+import {
+  DEFAULT_SECTOR_SECTION,
+  TOP_LEVEL_TABS,
+  buildWorkspaceQuery,
+  parseSectorSection,
+  parseWorkspaceUrl,
+  type SectorWorkspaceSection,
+} from './utils/sectorIntelligence';
 
 const SplatViewerLazy = lazy(() => import('./components/SplatViewer'));
 import {
@@ -29,7 +38,13 @@ import { AiAdvisorPanel } from './components/AiAdvisorPanel';
 import { NotificationPopover } from './components/NotificationPopover';
 import { GuidedTourModal } from './components/GuidedTourModal';
 import { SectionInfoButton } from './components/SectionInfoButton';
-import { SimulationLabView, type SimulationWorkspaceMode } from './components/SimulationLabView';
+import {
+  SimulationLabView,
+  type SimulationWorkspaceMode,
+  type StressPresetRequest,
+} from './components/SimulationLabView';
+import { SectorIntelligenceLanding } from './components/SectorIntelligenceLanding';
+import { SectorIntelligenceView } from './components/SectorIntelligenceView';
 import { DataIntegrationView } from './components/DataIntegrationView';
 import { PlatformAuditView } from './components/PlatformAuditView';
 import { SourcesLicencesModal } from './components/SourcesLicencesModal';
@@ -37,13 +52,6 @@ import { ContextPanel } from './components/ContextPanel';
 import { ModelsWorkspace } from './components/ModelsWorkspace';
 import type { ActiveLeftDrawer, StoryStopItem } from './components/IconRail';
 import type { TimelineMode } from './components/TimelineBar';
-
-const TOP_TABS: { id: TopLevelTab; label: string }[] = [
-  { id: 'command-centre', label: 'Command Centre' },
-  { id: 'simulation-lab', label: 'Simulation Lab' },
-  { id: 'data-integration', label: 'Data Integration' },
-  { id: 'platform-audit', label: 'Platform Audit' },
-];
 
 const STORY_TOUR_STOPS: StoryStopItem[] = [
   {
@@ -77,6 +85,8 @@ const DEFAULT_ACTIVE_LAYERS = ['destine-era5-grid'];
 function parseInitialUrlParams(): {
   tab: TopLevelTab;
   assetId: string | null;
+  sector: SectorId | null;
+  section: SectorWorkspaceSection;
   layers: string[];
   demo: DemoModeId;
   date: string | null;
@@ -85,19 +95,16 @@ function parseInitialUrlParams(): {
     return {
       tab: 'command-centre',
       assetId: null,
+      sector: null,
+      section: DEFAULT_SECTOR_SECTION,
       layers: DEFAULT_ACTIVE_LAYERS,
       demo: 'none',
       date: null,
     };
   }
   const q = new URLSearchParams(window.location.search);
-  const rawTab = q.get('tab');
-  const tab: TopLevelTab =
-    rawTab === 'simulation-lab' ||
-    rawTab === 'data-integration' ||
-    rawTab === 'platform-audit'
-      ? rawTab
-      : 'command-centre';
+  const workspaceUrl = parseWorkspaceUrl(window.location.search);
+  const { tab } = workspaceUrl;
   const rawDemo = q.get('demo');
   const demo: DemoModeId =
     rawDemo === 'drought-hex' || rawDemo === 'catchment-flood' || rawDemo === 'heat-anomaly'
@@ -112,7 +119,9 @@ function parseInitialUrlParams(): {
       : rawLayers.split(',').filter(Boolean);
   return {
     tab,
-    assetId: q.get('asset') || null,
+    assetId: workspaceUrl.assetId,
+    sector: workspaceUrl.sector,
+    section: workspaceUrl.section,
     layers,
     demo,
     date: q.get('date') || null,
@@ -146,6 +155,9 @@ export function App() {
   } = useTwinOverview();
 
   const [activeTab, setActiveTab] = useState<TopLevelTab>(initialUrl.tab);
+  const [activeSector, setActiveSector] = useState<SectorId | null>(initialUrl.sector);
+  const [sectorSection, setSectorSection] = useState<SectorWorkspaceSection>(initialUrl.section);
+  const [stressPresetRequest, setStressPresetRequest] = useState<StressPresetRequest | null>(null);
   const [activeLayers, setActiveLayers] = useState<string[]>(initialUrl.layers);
   const [renderedLayers, setRenderedLayers] = useState<RenderedLayerItem[]>([]);
   const [selectedAssetId, setSelectedAssetId] = useState<string | null>(initialUrl.assetId);
@@ -268,16 +280,18 @@ export function App() {
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    const params = new URLSearchParams();
-    if (activeTab !== 'command-centre') params.set('tab', activeTab);
-    if (selectedAssetId) params.set('asset', selectedAssetId);
-    if (activeLayers.length > 0) params.set('layers', activeLayers.join(','));
-    if (demoMode !== 'none') params.set('demo', demoMode);
-    if (selectedDate) params.set('date', selectedDate);
-    const qs = params.toString();
+    const qs = buildWorkspaceQuery({
+      tab: activeTab,
+      assetId: selectedAssetId,
+      sector: activeSector,
+      section: sectorSection,
+      layers: activeLayers,
+      demo: demoMode,
+      date: selectedDate,
+    });
     const nextUrl = qs ? `${window.location.pathname}?${qs}` : window.location.pathname;
     window.history.replaceState(null, '', nextUrl);
-  }, [activeTab, selectedAssetId, activeLayers, demoMode, selectedDate]);
+  }, [activeTab, activeSector, sectorSection, selectedAssetId, activeLayers, demoMode, selectedDate]);
 
   useEffect(() => {
     try {
@@ -418,7 +432,7 @@ export function App() {
   const handleSelectAssetById = (assetId: string) => {
     const found = assetRecords.find((a) => a.asset.id === assetId) ?? null;
     if (found) {
-      if (activeTab === 'simulation-lab') {
+      if (activeTab === 'simulation-lab' || activeTab === 'sector-intelligence') {
         setSelectedAssetId(found.asset.id);
         setAssetFocusNonce((n) => n + 1);
         setSelectedFire(null);
@@ -432,6 +446,55 @@ export function App() {
       handleSelectAsset(found);
     }
   };
+
+  const handleOpenSector = useCallback((sector: SectorId) => {
+    setActiveSector(sector);
+    setSectorSection(DEFAULT_SECTOR_SECTION);
+    setActiveTab('sector-intelligence');
+    setActiveLeftDrawer(null);
+    if (typeof window !== 'undefined' && window.innerWidth < 1440) {
+      setRightDrawerOpen(false);
+    }
+  }, []);
+
+  const handleOpenSectorLanding = useCallback(() => {
+    setActiveSector(null);
+    setSectorSection(DEFAULT_SECTOR_SECTION);
+    setActiveTab('sector-intelligence');
+  }, []);
+
+  const handleSectorSectionChange = useCallback(
+    (next: SectorWorkspaceSection) => {
+      setSectorSection(parseSectorSection(next, activeSector));
+    },
+    [activeSector]
+  );
+
+  const handleSectorAssetChange = useCallback((assetId: string) => {
+    setSelectedAssetId(assetId);
+  }, []);
+
+  const handleReturnToCommandCentre = useCallback(() => {
+    setActiveTab('command-centre');
+    if (selectedAssetId) {
+      setAssetFocusNonce((n) => n + 1);
+    }
+  }, [selectedAssetId]);
+
+  const handleSectorApplyStressPreset = useCallback(
+    async (preset: {
+      name: string;
+      rainMmPerDay: number;
+      tempDeltaC: number;
+      durationDays: number;
+      horizonDays: number;
+    }) => {
+      setStressPresetRequest({ nonce: Date.now(), source: 'Sector Intelligence', preset });
+      setSimWorkspaceMode('stress');
+      setActiveTab('simulation-lab');
+    },
+    []
+  );
 
   const handleSelectTab = (tab: TopLevelTab) => {
     setActiveTab(tab);
@@ -631,7 +694,7 @@ export function App() {
           aria-label="Primary sections"
           className="hidden lg:flex items-center gap-1 bg-slate-900/90 border border-slate-800 rounded-xl p-1"
         >
-          {TOP_TABS.map((tab) => {
+          {TOP_LEVEL_TABS.map((tab) => {
             const active = activeTab === tab.id;
             return (
               <button
@@ -783,7 +846,7 @@ export function App() {
 
       {mobileMenuOpen && (
         <div className="lg:hidden bg-[#020a14] border-b border-slate-800 px-3 py-2.5 flex flex-wrap gap-2 z-30 shrink-0">
-          {TOP_TABS.map((tab) => {
+          {TOP_LEVEL_TABS.map((tab) => {
             const active = activeTab === tab.id;
             return (
               <button
@@ -810,7 +873,9 @@ export function App() {
       <main className="flex-1 min-h-0 relative bg-slate-950">
         <div
           className={
-            activeTab === 'command-centre' || activeTab === 'simulation-lab'
+            activeTab === 'command-centre' ||
+            activeTab === 'simulation-lab' ||
+            activeTab === 'sector-intelligence'
               ? 'flex flex-col lg:flex-row w-full h-full min-h-0'
               : 'hidden'
           }
@@ -825,6 +890,7 @@ export function App() {
             >
               <SimulationLabView
                 docked
+                stressPresetRequest={stressPresetRequest}
                 assets={overview?.assets ?? []}
                 selectedAsset={selectedAsset}
                 activeRun={activeSimRun}
@@ -844,9 +910,50 @@ export function App() {
               />
             </div>
           )}
+          {activeTab === 'sector-intelligence' && (
+            <div className="w-full shrink-0 h-[52%] lg:h-full border-b lg:border-b-0 lg:border-r border-slate-800 min-h-0 overflow-y-auto lg:w-[720px] xl:w-[820px]">
+              <div className="p-3.5 space-y-3">
+                <div className="flex items-center gap-2">
+                  <h1 className="text-base font-display font-bold text-white">
+                    Sector Intelligence
+                  </h1>
+                  <SectionInfoButton guideId="sector-intelligence" align="left" />
+                </div>
+                {activeSector ? (
+                  <SectorIntelligenceView
+                    sector={activeSector}
+                    section={sectorSection}
+                    assets={overview?.assets ?? []}
+                    selectedAssetId={selectedAssetId}
+                    onSectionChange={handleSectorSectionChange}
+                    onAssetChange={handleSectorAssetChange}
+                    onOpenLanding={handleOpenSectorLanding}
+                    onReturnToCommandCentre={handleReturnToCommandCentre}
+                    onFocusAssetOnGlobe={handleSelectAssetById}
+                    onHighlightNativeGridCell={(bounds, label, subtitle) => {
+                      setHighlightedGridBox({ bounds, label, subtitle, nonce: Date.now() });
+                    }}
+                    onApplyStressPreset={handleSectorApplyStressPreset}
+                  />
+                ) : (
+                  <SectorIntelligenceLanding
+                    overview={overview}
+                    assets={overview?.assets ?? []}
+                    selectedAssetId={selectedAssetId}
+                    onOpenSector={handleOpenSector}
+                    onOpenCommandCentre={handleReturnToCommandCentre}
+                  />
+                )}
+              </div>
+            </div>
+          )}
           <div className="flex-1 min-w-0 min-h-0 h-full">
             <CesiumGlobe
-              isVisible={activeTab === 'command-centre' || activeTab === 'simulation-lab'}
+              isVisible={
+                activeTab === 'command-centre' ||
+                activeTab === 'simulation-lab' ||
+                activeTab === 'sector-intelligence'
+              }
               highlightedGridBox={highlightedGridBox}
             assets={assetRecords}
             overview={overview}

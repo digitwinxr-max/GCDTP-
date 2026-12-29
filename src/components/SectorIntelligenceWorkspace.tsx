@@ -35,11 +35,19 @@ import type {
   SectorId,
   TwinAsset,
 } from '../types/gcdtp';
+import {
+  DEFAULT_SECTOR_SECTION,
+  isSectionVisible,
+  type SectorWorkspaceSection,
+} from '../utils/sectorIntelligence';
 
 interface SectorIntelligenceWorkspaceProps {
   sector: SectorId;
+  /** Active sub-workspace for consolidated sectors; 'overview' renders every module. */
+  section?: SectorWorkspaceSection;
   assets: TwinAsset[];
   selectedAssetId?: string | null;
+  onAssetChange?: (assetId: string) => void;
   onFocusAssetOnGlobe: (assetId: string) => void;
   onHighlightNativeGridCell: (
     bounds: [number, number, number, number],
@@ -110,12 +118,18 @@ function toneClass(tone?: 'neutral' | 'good' | 'warn' | 'alert'): string {
 
 export const SectorIntelligenceWorkspace: React.FC<SectorIntelligenceWorkspaceProps> = ({
   sector,
+  section = DEFAULT_SECTOR_SECTION,
   assets,
   selectedAssetId,
+  onAssetChange,
   onFocusAssetOnGlobe,
   onHighlightNativeGridCell,
   onApplyStressPreset,
 }) => {
+  const showSection = useCallback(
+    (candidate: SectorWorkspaceSection) => isSectionVisible(section, candidate),
+    [section]
+  );
   const defaultAssetId = useMemo(() => {
     if (selectedAssetId && assets.some((a) => a.id === selectedAssetId)) {
       return selectedAssetId;
@@ -376,7 +390,10 @@ export const SectorIntelligenceWorkspace: React.FC<SectorIntelligenceWorkspacePr
             <select
               id="sector-asset-select"
               value={assetId}
-              onChange={(e) => setAssetId(e.target.value)}
+              onChange={(e) => {
+                setAssetId(e.target.value);
+                onAssetChange?.(e.target.value);
+              }}
               className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-100 cursor-pointer"
             >
               {assets.map((a) => (
@@ -623,7 +640,7 @@ export const SectorIntelligenceWorkspace: React.FC<SectorIntelligenceWorkspacePr
           )}
 
           {/* Water & Hydrology Context */}
-          {data.sector === 'water' && data.hydroContext && (
+          {showSection('water') && data.sector === 'water' && data.hydroContext && (
             <div className="bg-[#040e1a] border border-slate-800 rounded-xl p-3.5 space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2">
                 <span className="font-display font-semibold text-white">
@@ -737,6 +754,7 @@ export const SectorIntelligenceWorkspace: React.FC<SectorIntelligenceWorkspacePr
           )}
 
           {/* Chart 1: CMIP6 Historical vs SSP Trajectory + Scenario & Ensemble Comparison */}
+          {showSection('projections') && (
           <div className="bg-[#040e1a] border border-slate-800 rounded-xl p-3.5 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2">
               <div>
@@ -908,8 +926,10 @@ export const SectorIntelligenceWorkspace: React.FC<SectorIntelligenceWorkspacePr
               </div>
             )}
           </div>
+          )}
 
           {/* Chart 2: ERA5-Land 12-Month Multi-Variable Reanalysis */}
+          {showSection('climate') && (
           <div className="bg-[#040e1a] border border-slate-800 rounded-xl p-3.5 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2">
               <div>
@@ -1013,8 +1033,10 @@ export const SectorIntelligenceWorkspace: React.FC<SectorIntelligenceWorkspacePr
               </div>
             )}
           </div>
+          )}
 
           {/* Shared Copernicus DEM GLO-90 Terrain Intelligence */}
+          {showSection('terrain') && (
           <div className="bg-[#040e1a] border border-slate-800 rounded-xl p-3.5 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2">
               <div className="flex items-center gap-2">
@@ -1152,6 +1174,7 @@ export const SectorIntelligenceWorkspace: React.FC<SectorIntelligenceWorkspacePr
               </div>
             </div>
           </div>
+          )}
 
           {/* Data Quality & Licence Publication Footer */}
           <div className="bg-[#040e1a] border border-slate-800 rounded-xl p-3.5 space-y-3">

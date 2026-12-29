@@ -21,6 +21,7 @@ export interface UnifiedAlert {
 
 export type TopLevelTab =
   | 'command-centre'
+  | 'sector-intelligence'
   | 'simulation-lab'
   | 'data-integration'
   | 'platform-audit';

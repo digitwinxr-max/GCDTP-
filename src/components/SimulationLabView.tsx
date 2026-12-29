@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Globe, History, Pause, Play, PlayCircle, RotateCcw, Sliders } from 'lucide-react';
 import type {
   AssetRecord,
@@ -27,7 +27,21 @@ interface SimulationLabViewProps {
     subtitle?: string
   ) => void;
   onModeChange?: (mode: SimulationWorkspaceMode) => void;
+  /** Preset handed over from Sector Intelligence; applies and runs once per nonce. */
+  stressPresetRequest?: StressPresetRequest | null;
   docked?: boolean;
+}
+
+export interface StressPresetRequest {
+  nonce: number;
+  source: string;
+  preset: {
+    name: string;
+    rainMmPerDay: number;
+    tempDeltaC: number;
+    durationDays: number;
+    horizonDays: number;
+  };
 }
 
 const PRESETS = [
@@ -67,6 +81,7 @@ export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
   onFocusAssetOnGlobe,
   onHighlightNativeGridCell,
   onModeChange,
+  stressPresetRequest = null,
   docked = false,
 }) => {
   const [workspaceMode, setWorkspaceMode] = useState<SimulationWorkspaceMode>('stress');
@@ -151,6 +166,29 @@ export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
       setRunning(false);
     }
   };
+
+  const appliedPresetNonce = useRef<number | null>(null);
+  useEffect(() => {
+    if (!stressPresetRequest) return;
+    if (appliedPresetNonce.current === stressPresetRequest.nonce) return;
+    appliedPresetNonce.current = stressPresetRequest.nonce;
+    const { preset } = stressPresetRequest;
+    setWorkspaceMode('stress');
+    onModeChange?.('stress');
+    setRainMm(preset.rainMmPerDay);
+    setTempDelta(preset.tempDeltaC);
+    setDurationDays(preset.durationDays);
+    setHorizonDays(preset.horizonDays);
+    setDestineNotice(`Applied ${preset.name} from ${stressPresetRequest.source}.`);
+    void executeSimulation({
+      name: preset.name,
+      rainMm: preset.rainMmPerDay,
+      tempDelta: preset.tempDeltaC,
+      durationDays: preset.durationDays,
+      horizonDays: preset.horizonDays,
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stressPresetRequest]);
 
   const activeHorizon = activeRun?.params.horizonDays ?? horizonDays;
   const clampedDay = Math.min(dayIndex, Math.max(0, activeHorizon - 1));

@@ -22,6 +22,7 @@ const SECTION_ORDER: SectionGuideId[] = [
   'context',
   'legend',
   'timeline',
+  'sector-intelligence',
   'simulation-lab',
   'data-integration',
   'platform-audit',
