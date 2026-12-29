@@ -1,0 +1,653 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import type {
+  NextFunction,
+  Request as ExpressRequest,
+  RequestHandler,
+  Response as ExpressResponse,
+} from 'express';
+
+export type DestineRequestErrorKind =
+  | 'auth'
+  | 'rate-limit'
+  | 'timeout'
+  | 'server'
+  | 'network'
+  | 'deadline'
+  | 'queue-full'
+  | 'aborted';
+
+export class DestineRequestError extends Error {
+  readonly kind: DestineRequestErrorKind;
+  readonly status: number | null;
+  readonly host: string | null;
+  readonly retryAfterSec: number | null;
+
+  constructor(
+    kind: DestineRequestErrorKind,
+    message: string,
+    extra: { status?: number | null; host?: string | null; retryAfterSec?: number | null } = {}
+  ) {
+    super(message);
+    this.name = 'DestineRequestError';
+    this.kind = kind;
+    this.status = extra.status ?? null;
+    this.host = extra.host ?? null;
+    this.retryAfterSec = extra.retryAfterSec ?? null;
+  }
+}
+
+export interface DestineRequestManagerConfig {
+  globalConcurrency: number;
+  perHostConcurrency: number;
+  maxRetries: number;
+  initialRetryDelayMs: number;
+  maxBackoffMs: number;
+  maxQueueSize: number;
+  maxRetryAfterMs: number;
+  retryStatuses: number[];
+}
+
+export interface DestineManagerMetrics {
+  active: number;
+  queued: number;
+  peakActive: number;
+  peakQueued: number;
+  totalAttempts: number;
+  retriedAttempts: number;
+  dedupedRequests: number;
+  rateLimited429: number;
+  retryAfterHonored: number;
+  authFailures: number;
+  timeouts: number;
+  deadlineExceeded: number;
+  queueOverflow: number;
+  networkErrors: number;
+  serverErrors: number;
+  byHost: Record<string, { active: number; queued: number; total: number }>;
+  lastError: string | null;
+}
+
+export interface DestineRequestManagerDeps {
+  now: () => number;
+  sleep: (ms: number) => Promise<void>;
+  random: () => number;
+}
+
+export interface DestineAttemptInfo {
+  attempt: number;
+  status: number | null;
+  error?: DestineRequestErrorKind;
+}
+
+export interface DestineRequestOptions {
+  onAttempt?: (info: DestineAttemptInfo) => void;
+}
+
+const DEFAULT_CONFIG: DestineRequestManagerConfig = {
+  globalConcurrency: 4,
+  perHostConcurrency: 4,
+  maxRetries: 2,
+  initialRetryDelayMs: 500,
+  maxBackoffMs: 10_000,
+  maxQueueSize: 100,
+  maxRetryAfterMs: 10_000,
+  retryStatuses: [408, 429, 500, 502, 503, 504],
+};
+
+const DEFAULT_DEPS: DestineRequestManagerDeps = {
+  now: () => Date.now(),
+  sleep: (ms: number) =>
+    new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, ms);
+      timer.unref?.();
+    }),
+  random: () => Math.random(),
+};
+
+function positiveInt(raw: string | undefined, fallback: number, min: number): number {
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed)) return fallback;
+  return Math.max(min, Math.round(parsed));
+}
+
+export function readDestineRequestManagerConfig(
+  env: NodeJS.ProcessEnv = process.env
+): DestineRequestManagerConfig {
+  return {
+    globalConcurrency: positiveInt(env.DESTINE_MAX_CONCURRENCY, 4, 1),
+    perHostConcurrency: positiveInt(env.DESTINE_MAX_PER_HOST, 4, 1),
+    maxRetries: positiveInt(env.DESTINE_MAX_RETRIES, 2, 0),
+    initialRetryDelayMs: positiveInt(env.DESTINE_RETRY_INITIAL_DELAY_MS, 500, 0),
+    maxBackoffMs: positiveInt(env.DESTINE_RETRY_MAX_BACKOFF_MS, 10_000, 0),
+    maxQueueSize: positiveInt(env.DESTINE_MAX_QUEUE_SIZE, 100, 0),
+    maxRetryAfterMs: positiveInt(env.DESTINE_MAX_RETRY_AFTER_MS, 10_000, 0),
+    retryStatuses: [...DEFAULT_CONFIG.retryStatuses],
+  };
+}
+
+export function parseRetryAfterHeader(value: string | null, nowMs: number): number | null {
+  if (!value) return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  if (/^\d+$/.test(trimmed)) return Number(trimmed) * 1000;
+  const parsedMs = Date.parse(trimmed);
+  if (Number.isNaN(parsedMs)) return null;
+  return Math.max(0, parsedMs - nowMs);
+}
+
+interface BufferedResponse {
+  status: number;
+  statusText: string;
+  headers: Record<string, string>;
+  body: Buffer;
+}
+
+interface Waiter {
+  grant: () => void;
+  fail: (error: Error) => void;
+  timer?: NodeJS.Timeout;
+}
+
+class Semaphore {
+  private active = 0;
+  private readonly waiters: Waiter[] = [];
+  private readonly limit: number;
+  private readonly now: () => number;
+
+  constructor(limit: number, now: () => number) {
+    this.limit = limit;
+    this.now = now;
+  }
+
+  get activeCount(): number {
+    return this.active;
+  }
+
+  get queueLength(): number {
+    return this.waiters.length;
+  }
+
+  acquire(deadlineAt?: number): Promise<void> {
+    if (this.active < this.limit) {
+      this.active += 1;
+      return Promise.resolve();
+    }
+
+    return new Promise<void>((resolve, reject) => {
+      const waiter: Waiter = {
+        grant: () => {
+          if (waiter.timer) clearTimeout(waiter.timer);
+          this.active += 1;
+          resolve();
+        },
+        fail: (error: Error) => {
+          if (waiter.timer) clearTimeout(waiter.timer);
+          reject(error);
+        },
+      };
+
+      if (deadlineAt !== undefined) {
+        const remaining = deadlineAt - this.now();
+        waiter.timer = setTimeout(() => {
+          const index = this.waiters.indexOf(waiter);
+          if (index >= 0) this.waiters.splice(index, 1);
+          waiter.fail(
+            new DestineRequestError('deadline', 'DestinE operation deadline exceeded while queued.')
+          );
+        }, Math.max(0, remaining));
+        waiter.timer.unref?.();
+      }
+
+      this.waiters.push(waiter);
+    });
+  }
+
+  release(): void {
+    this.active = Math.max(0, this.active - 1);
+    const next = this.waiters.shift();
+    // grant() re-increments, so the slot is handed over without inflating the count.
+    if (next) next.grant();
+  }
+}
+
+const HOP_BY_HOP_HEADERS = new Set([
+  'content-encoding',
+  'content-length',
+  'transfer-encoding',
+  'connection',
+  'keep-alive',
+]);
+
+function collectHeaders(headers: Headers): Record<string, string> {
+  const collected: Record<string, string> = {};
+  headers.forEach((value, name) => {
+    const key = name.toLowerCase();
+    if (HOP_BY_HOP_HEADERS.has(key)) return;
+    collected[key] = value;
+  });
+  return collected;
+}
+
+function safeHost(url: string): string {
+  try {
+    return new URL(url).host;
+  } catch {
+    return 'unknown-host';
+  }
+}
+
+function safeTarget(url: string): string {
+  try {
+    const parsed = new URL(url);
+    return `${parsed.host}${parsed.pathname}`;
+  } catch {
+    return 'unknown-target';
+  }
+}
+
+function createMetrics(): DestineManagerMetrics {
+  return {
+    active: 0,
+    queued: 0,
+    peakActive: 0,
+    peakQueued: 0,
+    totalAttempts: 0,
+    retriedAttempts: 0,
+    dedupedRequests: 0,
+    rateLimited429: 0,
+    retryAfterHonored: 0,
+    authFailures: 0,
+    timeouts: 0,
+    deadlineExceeded: 0,
+    queueOverflow: 0,
+    networkErrors: 0,
+    serverErrors: 0,
+    byHost: {},
+    lastError: null,
+  };
+}
+
+export class DestineRequestManager {
+  private config: DestineRequestManagerConfig;
+  private readonly deps: DestineRequestManagerDeps;
+  private global: Semaphore;
+  private readonly hostSemaphores = new Map<string, Semaphore>();
+  private readonly hostTotals = new Map<string, number>();
+  private readonly inflight = new Map<string, Promise<BufferedResponse>>();
+  private metrics = createMetrics();
+  private activeCount = 0;
+
+  constructor(
+    config: Partial<DestineRequestManagerConfig> = {},
+    deps: Partial<DestineRequestManagerDeps> = {}
+  ) {
+    this.config = { ...DEFAULT_CONFIG, ...config };
+    this.deps = { ...DEFAULT_DEPS, ...deps };
+    this.global = new Semaphore(this.config.globalConcurrency, this.deps.now);
+  }
+
+  getConfig(): DestineRequestManagerConfig {
+    return { ...this.config, retryStatuses: [...this.config.retryStatuses] };
+  }
+
+  getMetrics(): DestineManagerMetrics {
+    const byHost: DestineManagerMetrics['byHost'] = {};
+    for (const [host, semaphore] of this.hostSemaphores) {
+      byHost[host] = {
+        active: semaphore.activeCount,
+        queued: semaphore.queueLength,
+        total: this.hostTotals.get(host) ?? 0,
+      };
+    }
+    return {
+      ...this.metrics,
+      active: this.activeCount,
+      queued: this.global.queueLength,
+      byHost,
+    };
+  }
+
+  /** Test/ops hook: clears single-flight state and counters. Must not be called while requests are active. */
+  reset(config: Partial<DestineRequestManagerConfig> = {}): void {
+    this.inflight.clear();
+    this.hostSemaphores.clear();
+    this.hostTotals.clear();
+    this.metrics = createMetrics();
+    this.activeCount = 0;
+    this.config = { ...DEFAULT_CONFIG, ...config };
+    this.global = new Semaphore(this.config.globalConcurrency, this.deps.now);
+  }
+
+  async request(
+    url: string,
+    init: RequestInit,
+    fetchImpl: typeof fetch,
+    timeoutMs: number,
+    options: DestineRequestOptions = {}
+  ): Promise<Response> {
+    const method = (init.method ?? 'GET').toUpperCase();
+    const deadlineAt = getDestineOperationContext()?.deadlineAt;
+    this.assertDeadline(deadlineAt);
+
+    if (method !== 'GET') {
+      return this.toResponse(await this.execute(url, init, fetchImpl, timeoutMs, deadlineAt, options));
+    }
+
+    const key = `GET ${url}`;
+    const existing = this.inflight.get(key);
+    if (existing) {
+      this.metrics.dedupedRequests += 1;
+      return this.toResponse(await existing);
+    }
+
+    const promise = this.execute(url, init, fetchImpl, timeoutMs, deadlineAt, options);
+    this.inflight.set(key, promise);
+    try {
+      return this.toResponse(await promise);
+    } finally {
+      if (this.inflight.get(key) === promise) this.inflight.delete(key);
+    }
+  }
+
+  private async execute(
+    url: string,
+    init: RequestInit,
+    fetchImpl: typeof fetch,
+    timeoutMs: number,
+    deadlineAt: number | undefined,
+    options: DestineRequestOptions
+  ): Promise<BufferedResponse> {
+    const host = safeHost(url);
+    let attempt = 0;
+
+    for (;;) {
+      this.assertDeadline(deadlineAt);
+
+      if (
+        this.global.activeCount >= this.config.globalConcurrency &&
+        this.global.queueLength >= this.config.maxQueueSize
+      ) {
+        this.metrics.queueOverflow += 1;
+        this.metrics.lastError = `queue-full ${safeTarget(url)}`;
+        throw new DestineRequestError(
+          'queue-full',
+          `DestinE request queue is full (limit ${this.config.maxQueueSize}).`,
+          { host }
+        );
+      }
+
+      const hostSemaphore = this.hostSemaphore(host);
+      await this.global.acquire(deadlineAt);
+      try {
+        await hostSemaphore.acquire(deadlineAt);
+      } catch (error) {
+        this.global.release();
+        this.metrics.deadlineExceeded += 1;
+        throw error;
+      }
+
+      let response: BufferedResponse | null = null;
+      let failure: DestineRequestError | null = null;
+
+      try {
+        this.enterActive(host);
+        this.metrics.totalAttempts += 1;
+        response = await this.attempt(url, init, fetchImpl, timeoutMs, deadlineAt);
+      } catch (error) {
+        failure = this.normalizeError(error, host);
+      } finally {
+        this.exitActive(host);
+        hostSemaphore.release();
+        // Slots are released before any backoff sleep so waiting work can proceed.
+        this.global.release();
+      }
+
+      if (response) {
+        options.onAttempt?.({ attempt, status: response.status });
+        if (response.status === 429) this.metrics.rateLimited429 += 1;
+        if (response.status === 401 || response.status === 403 || response.status === 426) {
+          this.metrics.authFailures += 1;
+        }
+
+        if (!this.isRetryableStatus(response.status)) return response;
+
+        if (response.status >= 500) this.metrics.serverErrors += 1;
+        this.metrics.lastError = `HTTP ${response.status} ${safeTarget(url)}`;
+        if (attempt >= this.config.maxRetries) return response;
+
+        const waitMs = this.retryWaitFor(response, attempt);
+        if (waitMs === null) return response;
+        await this.sleepFor(waitMs, deadlineAt, url);
+        attempt += 1;
+        this.metrics.retriedAttempts += 1;
+        continue;
+      }
+
+      const error = failure ?? new DestineRequestError('network', 'DestinE request failed.', { host });
+      options.onAttempt?.({ attempt, status: null, error: error.kind });
+      this.metrics.lastError = `${error.kind} ${safeTarget(url)}`;
+
+      if (error.kind === 'deadline') this.metrics.deadlineExceeded += 1;
+      if (error.kind === 'timeout') this.metrics.timeouts += 1;
+      if (error.kind === 'network') this.metrics.networkErrors += 1;
+
+      if (error.kind === 'deadline' || error.kind === 'aborted' || error.kind === 'queue-full') {
+        throw error;
+      }
+
+      if (attempt >= this.config.maxRetries) throw error;
+      await this.sleepFor(this.backoffMs(attempt), deadlineAt, url);
+      attempt += 1;
+      this.metrics.retriedAttempts += 1;
+    }
+  }
+
+  private async attempt(
+    url: string,
+    init: RequestInit,
+    fetchImpl: typeof fetch,
+    timeoutMs: number,
+    deadlineAt: number | undefined
+  ): Promise<BufferedResponse> {
+    const nowMs = this.deps.now();
+    const timeoutAt = nowMs + timeoutMs;
+    const abortAt = deadlineAt !== undefined ? Math.min(timeoutAt, deadlineAt) : timeoutAt;
+    const deadlineFirst = deadlineAt !== undefined && deadlineAt <= timeoutAt;
+    const budget = abortAt - nowMs;
+
+    if (budget <= 0) {
+      throw new DestineRequestError('deadline', 'DestinE operation deadline exceeded before dispatch.');
+    }
+
+    const controller = new AbortController();
+    const callerSignal = init.signal;
+    let abortReason: 'timeout' | 'deadline' | 'caller' | null = null;
+    let abortTimer: NodeJS.Timeout | undefined;
+    let callerAbortListener: (() => void) | undefined;
+
+    const abortPromise = new Promise<never>((_resolve, reject) => {
+      abortTimer = setTimeout(() => {
+        abortReason = deadlineFirst ? 'deadline' : 'timeout';
+        controller.abort();
+        reject(
+          abortReason === 'deadline'
+            ? new DestineRequestError('deadline', 'DestinE operation deadline exceeded during request.')
+            : new DestineRequestError('timeout', 'DestinE request timed out.')
+        );
+      }, Math.max(0, budget));
+      abortTimer.unref?.();
+
+      if (callerSignal) {
+        callerAbortListener = () => {
+          if (abortReason === null) abortReason = 'caller';
+          controller.abort();
+          reject(new DestineRequestError('aborted', 'DestinE request aborted by caller.'));
+        };
+        if (callerSignal.aborted) callerAbortListener();
+        else callerSignal.addEventListener('abort', callerAbortListener, { once: true });
+      }
+    });
+    // A settled race leaves this promise pending; swallow any late abort rejection.
+    abortPromise.catch(() => undefined);
+
+    const fetchPromise = fetchImpl(url, { ...init, signal: controller.signal });
+    fetchPromise.catch(() => undefined);
+
+    try {
+      const response = await Promise.race([fetchPromise, abortPromise]);
+      const body = Buffer.from(await response.arrayBuffer());
+      return {
+        status: response.status,
+        statusText: response.statusText,
+        headers: collectHeaders(response.headers),
+        body,
+      };
+    } catch (error) {
+      if (abortReason === 'deadline') {
+        throw new DestineRequestError('deadline', 'DestinE operation deadline exceeded during request.');
+      }
+      if (abortReason === 'timeout') {
+        throw new DestineRequestError('timeout', 'DestinE request timed out.');
+      }
+      if (abortReason === 'caller') {
+        throw new DestineRequestError('aborted', 'DestinE request aborted by caller.');
+      }
+      throw error;
+    } finally {
+      if (abortTimer) clearTimeout(abortTimer);
+      if (callerSignal && callerAbortListener) {
+        callerSignal.removeEventListener('abort', callerAbortListener);
+      }
+    }
+  }
+
+  private normalizeError(error: unknown, host: string): DestineRequestError {
+    if (error instanceof DestineRequestError) return error;
+    if (error instanceof Error) {
+      if (error.name === 'AbortError') {
+        return new DestineRequestError('timeout', 'DestinE request aborted.', { host });
+      }
+      return new DestineRequestError('network', `DestinE network failure: ${error.name}`, { host });
+    }
+    return new DestineRequestError('network', 'DestinE network failure.', { host });
+  }
+
+  private isRetryableStatus(status: number): boolean {
+    return this.config.retryStatuses.includes(status);
+  }
+
+  private backoffMs(attempt: number): number {
+    const exponential = this.config.initialRetryDelayMs * 2 ** attempt;
+    const capped = Math.min(this.config.maxBackoffMs, exponential);
+    const jitter = 0.8 + this.deps.random() * 0.4;
+    return Math.max(0, Math.round(capped * jitter));
+  }
+
+  private retryWaitFor(response: BufferedResponse, attempt: number): number | null {
+    const retryAfterMs = parseRetryAfterHeader(response.headers['retry-after'] ?? null, this.deps.now());
+    if (retryAfterMs === null) return this.backoffMs(attempt);
+    if (retryAfterMs > this.config.maxRetryAfterMs) return null;
+    this.metrics.retryAfterHonored += 1;
+    return retryAfterMs;
+  }
+
+  private async sleepFor(waitMs: number, deadlineAt: number | undefined, url: string): Promise<void> {
+    if (deadlineAt !== undefined) {
+      const remaining = deadlineAt - this.deps.now();
+      if (remaining <= 0 || waitMs > remaining) {
+        this.metrics.deadlineExceeded += 1;
+        this.metrics.lastError = `deadline ${safeTarget(url)}`;
+        throw new DestineRequestError(
+          'deadline',
+          'DestinE operation deadline exceeded before retry.',
+          { host: safeHost(url) }
+        );
+      }
+    }
+    if (waitMs > 0) await this.deps.sleep(waitMs);
+  }
+
+  private assertDeadline(deadlineAt: number | undefined): void {
+    if (deadlineAt === undefined) return;
+    if (this.deps.now() >= deadlineAt) {
+      this.metrics.deadlineExceeded += 1;
+      throw new DestineRequestError('deadline', 'DestinE operation deadline exceeded.');
+    }
+  }
+
+  private hostSemaphore(host: string): Semaphore {
+    const existing = this.hostSemaphores.get(host);
+    if (existing) return existing;
+    const created = new Semaphore(this.config.perHostConcurrency, this.deps.now);
+    this.hostSemaphores.set(host, created);
+    return created;
+  }
+
+  private enterActive(host: string): void {
+    this.activeCount += 1;
+    this.metrics.peakActive = Math.max(this.metrics.peakActive, this.activeCount);
+    this.metrics.peakQueued = Math.max(this.metrics.peakQueued, this.global.queueLength);
+    this.hostTotals.set(host, (this.hostTotals.get(host) ?? 0) + 1);
+  }
+
+  private exitActive(_host: string): void {
+    this.activeCount = Math.max(0, this.activeCount - 1);
+  }
+
+  private toResponse(buffered: BufferedResponse): Response {
+    const nullBody = buffered.status === 204 || buffered.status === 205 || buffered.status === 304;
+    const body = nullBody
+      ? null
+      : new Uint8Array(
+          buffered.body.buffer as ArrayBuffer,
+          buffered.body.byteOffset,
+          buffered.body.byteLength
+        );
+    return new Response(body, {
+      status: buffered.status,
+      statusText: buffered.statusText,
+      headers: buffered.headers,
+    });
+  }
+}
+
+export interface DestineOperationContext {
+  operationId: string;
+  deadlineAt: number;
+}
+
+const operationStorage = new AsyncLocalStorage<DestineOperationContext>();
+let operationCounter = 0;
+
+export function getDestineOperationContext(): DestineOperationContext | undefined {
+  return operationStorage.getStore();
+}
+
+export function runWithDestineDeadline<T>(deadlineMs: number, fn: () => T): T {
+  const nowMs = Date.now();
+  operationCounter += 1;
+  const context: DestineOperationContext = {
+    operationId: `op_${nowMs.toString(36)}_${operationCounter.toString(36)}`,
+    deadlineAt: nowMs + Math.max(1, deadlineMs),
+  };
+  return operationStorage.run(context, fn);
+}
+
+/** Installs the per-request operation deadline consumed by the request manager. */
+export function destineDeadline(deadlineMs: number): RequestHandler {
+  return (_req: ExpressRequest, _res: ExpressResponse, next: NextFunction): void => {
+    runWithDestineDeadline(deadlineMs, () => next());
+  };
+}
+
+export const destineRequestManager = new DestineRequestManager(readDestineRequestManagerConfig());
+
+export function getDestineManagerMetrics(): DestineManagerMetrics {
+  return destineRequestManager.getMetrics();
+}
+
+export function resetDestineRequestManager(
+  config: Partial<DestineRequestManagerConfig> = readDestineRequestManagerConfig()
+): void {
+  destineRequestManager.reset(config);
+}

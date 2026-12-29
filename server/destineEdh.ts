@@ -14,6 +14,7 @@ import type {
   Era5MultiVarMonthPoint,
 } from '../src/types/gcdtp.ts';
 import { getDbAdapter } from './db.ts';
+import { destineRequestManager } from './destineRequestManager.ts';
 
 export const DESTINE_STAC_URL = 'https://earthdatahub.destine.eu/api/stac/v1';
 export const DESTINE_API_DOMAIN = 'https://api.earthdatahub.destine.eu';
@@ -246,20 +247,24 @@ export function classifyDestineHttpStatus(httpStatus: number | null): DestineEnt
   return 'unavailable';
 }
 
+/**
+ * Single entry point for every Earth Data Hub upstream call. Concurrency limiting,
+ * single-flight deduplication, bounded retries, Retry-After handling and operation
+ * deadlines all live in the shared request manager.
+ */
 export async function fetchWithTimeout(
   url: string,
   init: RequestInit,
   fetchImpl: typeof fetch,
   timeoutMs = REQUEST_TIMEOUT_MS
 ): Promise<Response> {
-  const controller = new AbortController();
-  const tid = setTimeout(() => controller.abort(), timeoutMs);
   requestMetricsState.totalRequests += 1;
   try {
-    const res = await fetchImpl(url, { ...init, signal: controller.signal });
-    if (res.status === 429) {
-      requestMetricsState.rateLimited429 += 1;
-    }
+    const res = await destineRequestManager.request(url, init, fetchImpl, timeoutMs, {
+      onAttempt: (info) => {
+        if (info.status === 429) requestMetricsState.rateLimited429 += 1;
+      },
+    });
     if (res.status >= 400 && res.status !== 403) {
       requestMetricsState.failedRequests += 1;
       requestMetricsState.lastError = `HTTP ${res.status} from ${new URL(url).hostname}`;
@@ -269,8 +274,6 @@ export async function fetchWithTimeout(
     requestMetricsState.failedRequests += 1;
     requestMetricsState.lastError = sanitizeDestineError(err);
     throw err;
-  } finally {
-    clearTimeout(tid);
   }
 }
 

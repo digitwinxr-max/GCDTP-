@@ -1,5 +1,6 @@
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import { resolveAuthIdentity } from './auth.ts';
+import { destineDeadline } from './destineRequestManager.ts';
 
 export type DestineAccessCategory = 'discovery' | 'extraction';
 
@@ -38,6 +39,21 @@ const BUCKET_POLICIES: Record<DestineBucket, DestineBucketPolicy> = {
   'cmip6-ensemble': { category: 'extraction', max: 10, windowMs: TEN_MINUTES_MS },
   sector: { category: 'extraction', max: 6, windowMs: TEN_MINUTES_MS },
 };
+
+const DISCOVERY_DEADLINE_MS = 30_000;
+const EXTRACTION_DEADLINE_MS = 90_000;
+
+/**
+ * Overall operation deadline for a bucket, consumed by the request manager. It bounds
+ * the whole route (queueing, retries and per-attempt timeouts), not a single call.
+ */
+function readOperationDeadlineMs(category: DestineAccessCategory): number {
+  const envName =
+    category === 'discovery' ? 'DESTINE_DISCOVERY_DEADLINE_MS' : 'DESTINE_EXTRACTION_DEADLINE_MS';
+  const raw = Number(process.env[envName]);
+  const fallback = category === 'discovery' ? DISCOVERY_DEADLINE_MS : EXTRACTION_DEADLINE_MS;
+  return Number.isFinite(raw) && raw > 0 ? Math.round(raw) : fallback;
+}
 
 const MAX_TRACKED_IDENTITIES = 5000;
 const hitsByIdentity = new Map<string, number[]>();
@@ -186,5 +202,10 @@ function enforceRateLimit(bucket: DestineBucket): RequestHandler {
 }
 
 export function destineAccess(bucket: DestineBucket): RequestHandler[] {
-  return [authorize(bucket), enforceRateLimit(bucket)];
+  const { category } = BUCKET_POLICIES[bucket];
+  return [
+    authorize(bucket),
+    enforceRateLimit(bucket),
+    destineDeadline(readOperationDeadlineMs(category)),
+  ];
 }
