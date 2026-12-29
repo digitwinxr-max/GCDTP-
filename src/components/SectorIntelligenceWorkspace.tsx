@@ -37,6 +37,7 @@ import type {
 } from '../types/gcdtp';
 import {
   DEFAULT_SECTOR_SECTION,
+  applyAssetSelection,
   isSectionVisible,
   type SectorWorkspaceSection,
 } from '../utils/sectorIntelligence';
@@ -155,6 +156,16 @@ export const SectorIntelligenceWorkspace: React.FC<SectorIntelligenceWorkspacePr
   useEffect(() => {
     setAssetId(defaultAssetId);
   }, [sector, defaultAssetId]);
+
+  const handleAssetSelection = useCallback(
+    (nextAssetId: string) => {
+      applyAssetSelection(nextAssetId, {
+        updateLocalAsset: setAssetId,
+        notifyParent: onAssetChange,
+      });
+    },
+    [onAssetChange]
+  );
 
   useEffect(() => {
     let active = true;
@@ -390,10 +401,7 @@ export const SectorIntelligenceWorkspace: React.FC<SectorIntelligenceWorkspacePr
             <select
               id="sector-asset-select"
               value={assetId}
-              onChange={(e) => {
-                setAssetId(e.target.value);
-                onAssetChange?.(e.target.value);
-              }}
+              onChange={(e) => handleAssetSelection(e.target.value)}
               className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-100 cursor-pointer"
             >
               {assets.map((a) => (
@@ -717,7 +725,7 @@ export const SectorIntelligenceWorkspace: React.FC<SectorIntelligenceWorkspacePr
                       return (
                         <tr
                           key={row.assetId}
-                          onClick={() => setAssetId(row.assetId)}
+                          onClick={() => handleAssetSelection(row.assetId)}
                           className={`cursor-pointer transition ${
                             activeRow ? 'bg-[#1B7F79]/20 text-white' : 'hover:bg-slate-900/50 text-slate-200'
                           }`}

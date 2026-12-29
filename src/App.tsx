@@ -899,6 +899,7 @@ export function App() {
                 onChangeDayIndex={setSimDayIndex}
                 onFocusAssetOnGlobe={handleSelectAssetById}
                 onModeChange={setSimWorkspaceMode}
+                onAssetChange={handleSectorAssetChange}
                 onHighlightNativeGridCell={(bounds, label, subtitle) => {
                   setHighlightedGridBox({
                     bounds,

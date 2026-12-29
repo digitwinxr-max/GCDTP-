@@ -27,6 +27,8 @@ interface SimulationLabViewProps {
     subtitle?: string
   ) => void;
   onModeChange?: (mode: SimulationWorkspaceMode) => void;
+  /** Keeps the application-level asset context in step with sector-workspace picks. */
+  onAssetChange?: (assetId: string) => void;
   /** Preset handed over from Sector Intelligence; applies and runs once per nonce. */
   stressPresetRequest?: StressPresetRequest | null;
   docked?: boolean;
@@ -81,6 +83,7 @@ export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
   onFocusAssetOnGlobe,
   onHighlightNativeGridCell,
   onModeChange,
+  onAssetChange,
   stressPresetRequest = null,
   docked = false,
 }) => {
@@ -356,6 +359,7 @@ export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
             sector={workspaceMode}
             assets={assets}
             selectedAssetId={selectedAsset?.asset.id ?? null}
+            onAssetChange={onAssetChange}
             onFocusAssetOnGlobe={onFocusAssetOnGlobe}
             onHighlightNativeGridCell={(bounds, label, subtitle) =>
               onHighlightNativeGridCell?.(bounds, label, subtitle)

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import type { ConnectorStatusItem, SectorId } from '../src/types/gcdtp.ts';
 import {
@@ -6,6 +7,7 @@ import {
   DEFAULT_SECTOR_SECTION,
   SECTOR_CARDS,
   TOP_LEVEL_TABS,
+  applyAssetSelection,
   buildWorkspaceQuery,
   isSectionVisible,
   parseSectorSection,
@@ -128,6 +130,33 @@ test('selected asset context survives sector navigation and the return path', ()
   assert.equal(returnState.tab, 'command-centre');
   assert.equal(returnState.assetId, 'MIN-006');
   assert.equal(returnState.sector, null);
+});
+
+test('every asset pick reaches the workspace and the parent context', () => {
+  const calls: string[] = [];
+  applyAssetSelection('MIN-007', {
+    updateLocalAsset: (assetId) => calls.push(`local:${assetId}`),
+    notifyParent: (assetId) => calls.push(`parent:${assetId}`),
+  });
+  assert.deepEqual(calls, ['local:MIN-007', 'parent:MIN-007']);
+
+  const localOnly: string[] = [];
+  applyAssetSelection('URB-005', { updateLocalAsset: (assetId) => localOnly.push(assetId) });
+  assert.deepEqual(localOnly, ['URB-005']);
+});
+
+test('renewable energy site picks sync context, not just the local workspace', async () => {
+  const source = await readFile(
+    new URL('../src/components/SectorIntelligenceWorkspace.tsx', import.meta.url),
+    'utf8'
+  );
+
+  // Both entry points (Regional Context selector, energy multi-site table) share one handler.
+  assert.match(source, /onChange=\{\(e\) => handleAssetSelection\(e\.target\.value\)\}/);
+  assert.match(source, /onClick=\{\(\) => handleAssetSelection\(row\.assetId\)\}/);
+  assert.equal(source.includes('onClick={() => setAssetId('), false);
+  assert.equal(source.includes('setAssetId(e.target.value)'), false);
+  assert.match(source, /notifyParent: onAssetChange/);
 });
 
 test('deep links round-trip every sector and sub-workspace', () => {

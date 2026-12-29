@@ -246,6 +246,26 @@ export function parseWorkspaceUrl(search: string): WorkspaceUrlState {
   };
 }
 
+export interface AssetSelectionHandlers {
+  /** Workspace-local selection that drives the sector analysis request. */
+  updateLocalAsset: (assetId: string) => void;
+  /** Mirrors the selection into the application context (chip, URL, return path). */
+  notifyParent?: (assetId: string) => void;
+}
+
+/**
+ * Every asset pick must reach both the workspace and the parent context. Updating
+ * only the workspace leaves the context chip, deep link and Command Centre return
+ * pinned to the previously selected asset.
+ */
+export function applyAssetSelection(
+  assetId: string,
+  { updateLocalAsset, notifyParent }: AssetSelectionHandlers
+): void {
+  updateLocalAsset(assetId);
+  notifyParent?.(assetId);
+}
+
 export function buildWorkspaceQuery(state: {
   tab: TopLevelTab;
   assetId: string | null;
