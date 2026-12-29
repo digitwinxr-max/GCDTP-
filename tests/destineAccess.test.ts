@@ -67,6 +67,15 @@ function makeRes(): { res: Response; state: FakeResponseState } {
       state.body = payload;
       return res;
     },
+    // destineDeadline wires client-disconnect listeners on the response; the fake only
+    // needs to accept them.
+    once() {
+      return res;
+    },
+    off() {
+      return res;
+    },
+    writableFinished: false,
   };
   return { res: res as unknown as Response, state };
 }

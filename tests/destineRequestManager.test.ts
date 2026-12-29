@@ -846,25 +846,35 @@ test('single-flight: different caller timeouts are never shared', async () => {
   assert.equal(manager.getMetrics().dedupedRequests, 0);
 });
 
-test('single-flight: different operation deadlines are never shared', async () => {
+test('single-flight: different operation deadlines share work and each caller stops at its own deadline', async () => {
   const manager = new DestineRequestManager();
   const gate = createGate();
   let calls = 0;
-  const impl = gatedFetch(gate.promise, 'body', () => {
+  let upstreamSignal: AbortSignal | undefined;
+  const impl = gatedFetch(gate.promise, 'shared-body', (signal) => {
     calls += 1;
+    upstreamSignal = signal;
   });
 
-  const url = 'https://api.example.test/sf/deadline';
-  const near = runWithDestineDeadline(30_000, () => manager.request(url, {}, impl, 5_000));
-  const far = runWithDestineDeadline(60_000, () => manager.request(url, {}, impl, 5_000));
+  const url = 'https://api.example.test/sf/deadline-shared';
+  const near = runWithDestineDeadline(60, () => manager.request(url, {}, impl, 5_000));
+  const far = runWithDestineDeadline(30_000, () => manager.request(url, {}, impl, 5_000));
 
-  await waitFor(() => calls === 2, 'both deadlines dispatched');
-  assert.equal(inflightKeys(manager).length, 2, 'different deadlines must not share an entry');
+  await waitFor(() => calls === 1, 'shared upstream call');
+  assert.equal(manager.getMetrics().dedupedRequests, 1, 'different deadlines must still share one request');
+
+  await assert.rejects(near, (error: unknown) => {
+    assert.ok(error instanceof DestineRequestError);
+    assert.equal(error.kind, 'deadline');
+    return true;
+  });
+  assert.equal(upstreamSignal?.aborted, false, 'one deadline expiring must not cancel the other caller');
 
   gate.open();
-  await Promise.all([near, far]);
-  assert.equal(calls, 2);
-  assert.equal(manager.getMetrics().dedupedRequests, 0);
+  const response = await far;
+  assert.equal(await response.text(), 'shared-body');
+  assert.equal(calls, 1);
+  assert.ok(manager.getMetrics().deadlineExceeded >= 1);
 });
 
 test('single-flight: the first caller aborting leaves shared work running for the second', async () => {

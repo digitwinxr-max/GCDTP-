@@ -355,17 +355,18 @@ function bodyFingerprint(body: RequestInit['body']): string | null {
  * Identity of an in-flight request for single-flight purposes. Returns null when the
  * request must not be shared (non-GET, or a body that cannot be fingerprinted).
  *
- * The caller's timeout and operation deadline are part of the identity: sharing work
- * between callers with different budgets would let one caller's timeout expire for the
- * other. The AbortSignal is deliberately absent - callers keep independent cancellation.
+ * The caller's per-request timeout is part of the identity, because it is a fixed property
+ * of the call site: sharing work with a different transport budget would let one caller's
+ * timeout expire for the other. The operation deadline and the AbortSignal are deliberately
+ * absent - both are enforced per caller while waiting, so callers keep independent budgets
+ * and cancellation without losing the ability to share work across concurrent requests.
  */
 function buildSingleFlightKey(
   method: string,
   url: string,
   init: RequestInit,
   fetchImpl: typeof fetch,
-  timeoutMs: number,
-  deadlineAt: number | undefined
+  timeoutMs: number
 ): string | null {
   if (method !== 'GET') return null;
   const body = bodyFingerprint(init.body);
@@ -386,7 +387,6 @@ function buildSingleFlightKey(
     `body=${body}`,
     ...RESPONSE_AFFECTING_OPTIONS.map((name) => `${name}=${String(init[name] ?? '')}`),
     `timeout=${timeoutMs}`,
-    `deadline=${deadlineAt ?? 0}`,
     `impl=${fetchImplementationId(fetchImpl)}`,
   ].join('\n');
   return sha256Hex(material);
@@ -485,16 +485,23 @@ export class DestineRequestManager {
     options: DestineRequestOptions = {}
   ): Promise<Response> {
     const method = (init.method ?? 'GET').toUpperCase();
-    const deadlineAt = getDestineOperationContext()?.deadlineAt;
+    const context = getDestineOperationContext();
+    const deadlineAt = context?.deadlineAt;
     this.assertDeadline(deadlineAt);
 
-    const key = buildSingleFlightKey(method, url, init, fetchImpl, timeoutMs, deadlineAt);
+    // A request-scoped signal (client disconnect) behaves exactly like a caller signal:
+    // it withdraws this caller only, never work other callers still need.
+    const callerSignal = init.signal ?? context?.signal ?? undefined;
+
+    const key = buildSingleFlightKey(method, url, init, fetchImpl, timeoutMs);
     if (key === null) {
-      return this.toResponse(await this.execute(url, init, fetchImpl, timeoutMs, deadlineAt, options));
+      return this.toResponse(
+        await this.execute(url, { ...init, signal: callerSignal }, fetchImpl, timeoutMs, deadlineAt, options)
+      );
     }
 
     const shared = this.obtainSharedRequest(key, url, init, fetchImpl, timeoutMs, deadlineAt, options);
-    return this.toResponse(await this.awaitSharedRequest(shared, init.signal ?? undefined));
+    return this.toResponse(await this.awaitSharedRequest(shared, callerSignal, deadlineAt));
   }
 
   private obtainSharedRequest(
@@ -536,16 +543,19 @@ export class DestineRequestManager {
    */
   private awaitSharedRequest(
     shared: SharedRequest,
-    callerSignal: AbortSignal | undefined
+    callerSignal: AbortSignal | undefined,
+    deadlineAt: number | undefined
   ): Promise<BufferedResponse> {
     shared.waiters += 1;
 
     return new Promise<BufferedResponse>((resolve, reject) => {
       let settled = false;
+      let timer: NodeJS.Timeout | undefined;
       let onAbort: () => void = () => undefined;
 
       const detach = () => {
         if (callerSignal) callerSignal.removeEventListener('abort', onAbort);
+        if (timer) clearTimeout(timer);
       };
 
       const finish = (settle: () => void) => {
@@ -556,15 +566,29 @@ export class DestineRequestManager {
         settle();
       };
 
-      onAbort = () => {
+      // Withdrawing one caller never cancels work another caller still needs; the upstream
+      // request is aborted only once the last waiter has left.
+      const withdraw = (error: DestineRequestError) => {
         finish(() => {
           if (shared.waiters <= 0) {
             if (this.inflight.get(shared.key) === shared) this.inflight.delete(shared.key);
             shared.controller.abort();
           }
-          reject(new DestineRequestError('aborted', 'DestinE request aborted by caller.'));
+          reject(error);
         });
       };
+
+      const onDeadline = () => {
+        this.metrics.deadlineExceeded += 1;
+        withdraw(
+          new DestineRequestError(
+            'deadline',
+            'DestinE operation deadline exceeded while waiting for shared work.'
+          )
+        );
+      };
+
+      onAbort = () => withdraw(new DestineRequestError('aborted', 'DestinE request aborted by caller.'));
 
       if (callerSignal) {
         callerSignal.addEventListener('abort', onAbort, { once: true });
@@ -572,6 +596,17 @@ export class DestineRequestManager {
           onAbort();
           return;
         }
+      }
+
+      // Each caller stops waiting at its own deadline, so sharing never extends a budget.
+      if (deadlineAt !== undefined) {
+        const remaining = deadlineAt - this.deps.now();
+        if (remaining <= 0) {
+          onDeadline();
+          return;
+        }
+        timer = setTimeout(onDeadline, remaining);
+        timer.unref?.();
       }
 
       shared.promise.then(
@@ -899,6 +934,8 @@ export class DestineRequestManager {
 export interface DestineOperationContext {
   operationId: string;
   deadlineAt: number;
+  /** Aborted when the HTTP client disconnects before the response is written. */
+  signal?: AbortSignal;
 }
 
 const operationStorage = new AsyncLocalStorage<DestineOperationContext>();
@@ -908,20 +945,34 @@ export function getDestineOperationContext(): DestineOperationContext | undefine
   return operationStorage.getStore();
 }
 
-export function runWithDestineDeadline<T>(deadlineMs: number, fn: () => T): T {
+export function runWithDestineDeadline<T>(deadlineMs: number, fn: () => T, signal?: AbortSignal): T {
   const nowMs = Date.now();
   operationCounter += 1;
   const context: DestineOperationContext = {
     operationId: `op_${nowMs.toString(36)}_${operationCounter.toString(36)}`,
     deadlineAt: nowMs + Math.max(1, deadlineMs),
+    signal,
   };
   return operationStorage.run(context, fn);
 }
 
-/** Installs the per-request operation deadline consumed by the request manager. */
+/**
+ * Installs the per-request operation deadline and cancellation signal consumed by the
+ * request manager. The signal aborts only when the client disconnects before the response
+ * has been written; a response that completes normally never cancels upstream work.
+ */
 export function destineDeadline(deadlineMs: number): RequestHandler {
-  return (_req: ExpressRequest, _res: ExpressResponse, next: NextFunction): void => {
-    runWithDestineDeadline(deadlineMs, () => next());
+  return (_req: ExpressRequest, res: ExpressResponse, next: NextFunction): void => {
+    const controller = new AbortController();
+    const onClose = (): void => {
+      if (!res.writableFinished) controller.abort();
+    };
+    const onFinish = (): void => {
+      res.off('close', onClose);
+    };
+    res.once('close', onClose);
+    res.once('finish', onFinish);
+    runWithDestineDeadline(deadlineMs, () => next(), controller.signal);
   };
 }
 
