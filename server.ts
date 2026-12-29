@@ -1198,6 +1198,13 @@ async function startServer() {
           ? req.query.ssp.trim().toLowerCase()
           : 'ssp245';
 
+      const requestedVariables =
+        typeof req.query.variables === 'string'
+          ? req.query.variables
+              .split(',')
+              .map((name) => name.trim())
+              .filter(Boolean)
+          : [];
       const payload = await extractCmip6Projection({
         modelId,
         ssp,
@@ -1205,6 +1212,7 @@ async function startServer() {
         targetName: hasCoords ? `Custom (${latParam.toFixed(2)}°, ${lonParam.toFixed(2)}°)` : asset!.name,
         lat: hasCoords ? latParam : asset!.lat,
         lon: hasCoords ? lonParam : asset!.lon,
+        variables: requestedVariables,
       });
       return res.json(payload);
     } catch (err) {

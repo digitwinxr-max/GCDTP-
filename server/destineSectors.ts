@@ -77,6 +77,8 @@ export async function runSectorIntelligence(params: {
       targetName: asset.name,
       lat: asset.lat,
       lon: asset.lon,
+      // The energy narrative needs rsds deltas, so the sector path opts in explicitly.
+      variables: ['rsds'],
     }),
     includeEnsemble
       ? extractCmip6Ensemble({
@@ -123,7 +125,15 @@ export async function runSectorIntelligence(params: {
         const [cEra5, cTerr, cCmip] = await Promise.all([
           extractDestineEra5MultiVar({ targetId: ca.id, targetName: ca.name, lat: ca.lat, lon: ca.lon }),
           analyzeCopernicusTerrain({ targetId: ca.id, targetName: ca.name, lat: ca.lat, lon: ca.lon }),
-          extractCmip6Projection({ modelId, ssp, targetId: ca.id, targetName: ca.name, lat: ca.lat, lon: ca.lon }),
+          extractCmip6Projection({
+            modelId,
+            ssp,
+            targetId: ca.id,
+            targetName: ca.name,
+            lat: ca.lat,
+            lon: ca.lon,
+            variables: ['rsds'],
+          }),
         ]);
         const cMid = cCmip.futurePeriods[1] ?? cCmip.futurePeriods[0];
         return {
