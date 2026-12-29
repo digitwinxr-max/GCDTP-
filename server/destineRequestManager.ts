@@ -168,23 +168,46 @@ class Semaphore {
     return this.waiters.length;
   }
 
-  acquire(deadlineAt?: number): Promise<void> {
+  acquire(deadlineAt?: number, signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) {
+      return Promise.reject(new DestineRequestError('aborted', 'DestinE request aborted by caller.'));
+    }
     if (this.active < this.limit) {
       this.active += 1;
       return Promise.resolve();
     }
 
     return new Promise<void>((resolve, reject) => {
+      let settled = false;
+      let onAbort: () => void = () => undefined;
+
+      const detach = () => {
+        if (signal) signal.removeEventListener('abort', onAbort);
+        if (waiter.timer) clearTimeout(waiter.timer);
+      };
+
       const waiter: Waiter = {
         grant: () => {
-          if (waiter.timer) clearTimeout(waiter.timer);
+          if (settled) return;
+          settled = true;
+          detach();
           this.active += 1;
           resolve();
         },
         fail: (error: Error) => {
-          if (waiter.timer) clearTimeout(waiter.timer);
+          if (settled) return;
+          settled = true;
+          detach();
           reject(error);
         },
+      };
+
+      // An aborted waiter never held a slot, so removing it from the queue keeps the
+      // active count intact and leaves the slot for the next waiter.
+      onAbort = () => {
+        const index = this.waiters.indexOf(waiter);
+        if (index >= 0) this.waiters.splice(index, 1);
+        waiter.fail(new DestineRequestError('aborted', 'DestinE request aborted by caller.'));
       };
 
       if (deadlineAt !== undefined) {
@@ -197,6 +220,14 @@ class Semaphore {
           );
         }, Math.max(0, remaining));
         waiter.timer.unref?.();
+      }
+
+      if (signal) {
+        signal.addEventListener('abort', onAbort, { once: true });
+        if (signal.aborted) {
+          onAbort();
+          return;
+        }
       }
 
       this.waiters.push(waiter);
@@ -559,10 +590,12 @@ export class DestineRequestManager {
     options: DestineRequestOptions
   ): Promise<BufferedResponse> {
     const host = safeHost(url);
+    const signal = init.signal ?? undefined;
     let attempt = 0;
 
     for (;;) {
       this.assertDeadline(deadlineAt);
+      this.throwIfAborted(signal);
 
       if (
         this.global.activeCount >= this.config.globalConcurrency &&
@@ -578,13 +611,22 @@ export class DestineRequestManager {
       }
 
       const hostSemaphore = this.hostSemaphore(host);
-      await this.global.acquire(deadlineAt);
+      await this.global.acquire(deadlineAt, signal);
       try {
-        await hostSemaphore.acquire(deadlineAt);
+        await hostSemaphore.acquire(deadlineAt, signal);
       } catch (error) {
         this.global.release();
-        this.metrics.deadlineExceeded += 1;
+        if (error instanceof DestineRequestError && error.kind === 'deadline') {
+          this.metrics.deadlineExceeded += 1;
+        }
         throw error;
+      }
+
+      // Cancelled after the slots were granted but before dispatch: return both slots.
+      if (signal?.aborted) {
+        hostSemaphore.release();
+        this.global.release();
+        throw new DestineRequestError('aborted', 'DestinE request aborted by caller.');
       }
 
       let response: BufferedResponse | null = null;
@@ -618,7 +660,7 @@ export class DestineRequestManager {
 
         const waitMs = this.retryWaitFor(response, attempt);
         if (waitMs === null) return response;
-        await this.sleepFor(waitMs, deadlineAt, url);
+        await this.sleepFor(waitMs, deadlineAt, url, signal);
         attempt += 1;
         this.metrics.retriedAttempts += 1;
         continue;
@@ -637,7 +679,7 @@ export class DestineRequestManager {
       }
 
       if (attempt >= this.config.maxRetries) throw error;
-      await this.sleepFor(this.backoffMs(attempt), deadlineAt, url);
+      await this.sleepFor(this.backoffMs(attempt), deadlineAt, url, signal);
       attempt += 1;
       this.metrics.retriedAttempts += 1;
     }
@@ -650,6 +692,9 @@ export class DestineRequestManager {
     timeoutMs: number,
     deadlineAt: number | undefined
   ): Promise<BufferedResponse> {
+    if (init.signal?.aborted) {
+      throw new DestineRequestError('aborted', 'DestinE request aborted by caller.');
+    }
     const nowMs = this.deps.now();
     const timeoutAt = nowMs + timeoutMs;
     const abortAt = deadlineAt !== undefined ? Math.min(timeoutAt, deadlineAt) : timeoutAt;
@@ -752,7 +797,46 @@ export class DestineRequestManager {
     return retryAfterMs;
   }
 
-  private async sleepFor(waitMs: number, deadlineAt: number | undefined, url: string): Promise<void> {
+  private throwIfAborted(signal: AbortSignal | undefined): void {
+    if (signal?.aborted) {
+      throw new DestineRequestError('aborted', 'DestinE request aborted by caller.');
+    }
+  }
+
+  /** Sleeps unless the manager-owned signal aborts first, so retries stop immediately. */
+  private sleepWithAbort(waitMs: number, signal: AbortSignal | undefined): Promise<void> {
+    if (!signal) return this.deps.sleep(waitMs);
+    if (signal.aborted) {
+      return Promise.reject(new DestineRequestError('aborted', 'DestinE request aborted by caller.'));
+    }
+    return new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener('abort', onAbort);
+        reject(new DestineRequestError('aborted', 'DestinE request aborted by caller.'));
+      };
+      const settle = (fn: () => void) => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener('abort', onAbort);
+        fn();
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+      this.deps.sleep(waitMs).then(
+        () => settle(resolve),
+        (error) => settle(() => reject(error))
+      );
+    });
+  }
+
+  private async sleepFor(
+    waitMs: number,
+    deadlineAt: number | undefined,
+    url: string,
+    signal?: AbortSignal
+  ): Promise<void> {
     if (deadlineAt !== undefined) {
       const remaining = deadlineAt - this.deps.now();
       if (remaining <= 0 || waitMs > remaining) {
@@ -765,7 +849,7 @@ export class DestineRequestManager {
         );
       }
     }
-    if (waitMs > 0) await this.deps.sleep(waitMs);
+    if (waitMs > 0) await this.sleepWithAbort(waitMs, signal);
   }
 
   private assertDeadline(deadlineAt: number | undefined): void {

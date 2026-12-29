@@ -1005,6 +1005,153 @@ test('single-flight: equivalent callers with distinct signals still deduplicate'
   assert.equal(calls, 1);
 });
 
+test('cancellation: last waiter aborts while queued on the global semaphore', async () => {
+  const manager = new DestineRequestManager({ globalConcurrency: 1, perHostConcurrency: 4 });
+  const blockerGate = createGate();
+  let calls = 0;
+  const impl: typeof fetch = (input) => {
+    calls += 1;
+    return String(input).includes('/blocker')
+      ? blockerGate.promise.then(() => jsonResponse('blocker'))
+      : Promise.resolve(jsonResponse('victim'));
+  };
+
+  const blocker = manager.request('https://api.example.test/q/blocker', {}, impl, 5_000);
+  await waitFor(() => calls === 1, 'blocker dispatched');
+
+  const caller = new AbortController();
+  const victim = manager.request('https://api.example.test/q/victim', { signal: caller.signal }, impl, 5_000);
+  await waitFor(() => manager.getMetrics().queued === 1, 'victim queued on the global semaphore');
+
+  caller.abort();
+  await assert.rejects(victim, (error: unknown) => {
+    assert.ok(error instanceof DestineRequestError);
+    assert.equal(error.kind, 'aborted');
+    return true;
+  });
+  assert.equal(manager.getMetrics().queued, 0, 'the aborted waiter must leave the queue immediately');
+
+  blockerGate.open();
+  await blocker;
+  assert.equal(calls, 1, 'an abandoned queued request must never reach the network');
+  assert.equal(manager.getMetrics().active, 0, 'slot accounting returns to idle');
+});
+
+test('cancellation: last waiter aborts while queued on the per-host semaphore without leaking a global slot', async () => {
+  const manager = new DestineRequestManager({ globalConcurrency: 2, perHostConcurrency: 1 });
+  const blockerGate = createGate();
+  let calls = 0;
+  const impl: typeof fetch = (input) => {
+    calls += 1;
+    return String(input).includes('/blocker')
+      ? blockerGate.promise.then(() => jsonResponse('blocker'))
+      : Promise.resolve(jsonResponse('other'));
+  };
+
+  const blocker = manager.request('https://api.example.test/h/blocker', {}, impl, 5_000);
+  await waitFor(() => calls === 1, 'blocker dispatched');
+
+  const caller = new AbortController();
+  const victim = manager.request('https://api.example.test/h/victim', { signal: caller.signal }, impl, 5_000);
+  await waitFor(
+    () => manager.getMetrics().byHost['api.example.test']?.queued === 1,
+    'victim queued on the per-host semaphore'
+  );
+
+  caller.abort();
+  await assert.rejects(victim, (error: unknown) => {
+    assert.ok(error instanceof DestineRequestError);
+    assert.equal(error.kind, 'aborted');
+    return true;
+  });
+  assert.equal(manager.getMetrics().byHost['api.example.test']?.queued, 0, 'host queue drains on abort');
+  assert.equal(manager.getMetrics().queued, 0, 'global queue drains on abort');
+
+  // The global concurrency limit is 2 and the blocker still holds one slot. A request to a
+  // different host can only dispatch if the victim's global slot was returned.
+  const other = manager.request('https://api.other.test/h/other', {}, impl, 5_000);
+  await waitFor(() => calls === 2, 'second request dispatched while the blocker still holds its slot');
+  assert.equal(await (await other).text(), 'other');
+
+  blockerGate.open();
+  await blocker;
+});
+
+test('cancellation: last waiter aborts during retry backoff and never retries', async () => {
+  const backoffGate = createGate();
+  let sleeps = 0;
+  const manager = new DestineRequestManager(
+    { maxRetries: 2 },
+    {
+      sleep: async () => {
+        sleeps += 1;
+        await backoffGate.promise;
+      },
+    }
+  );
+
+  let calls = 0;
+  const impl: typeof fetch = async () => {
+    calls += 1;
+    return jsonResponse('unavailable', 503);
+  };
+
+  const caller = new AbortController();
+  const pending = manager.request('https://api.example.test/r/backoff', { signal: caller.signal }, impl, 5_000);
+
+  await waitFor(() => calls === 1 && sleeps === 1, 'first attempt and retry backoff');
+  caller.abort();
+  await assert.rejects(pending, (error: unknown) => {
+    assert.ok(error instanceof DestineRequestError);
+    assert.equal(error.kind, 'aborted');
+    return true;
+  });
+
+  backoffGate.open();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls, 1, 'an aborted request must not start another attempt');
+  assert.equal(sleeps, 1);
+  assert.equal(manager.getMetrics().active, 0);
+});
+
+test('cancellation: one waiter aborting while queued leaves the shared request for the survivor', async () => {
+  const manager = new DestineRequestManager({ globalConcurrency: 1, perHostConcurrency: 4 });
+  const blockerGate = createGate();
+  let calls = 0;
+  const impl: typeof fetch = (input) => {
+    calls += 1;
+    return String(input).includes('/blocker')
+      ? blockerGate.promise.then(() => jsonResponse('blocker'))
+      : Promise.resolve(jsonResponse('shared'));
+  };
+
+  const blocker = manager.request('https://api.example.test/m/blocker', {}, impl, 5_000);
+  await waitFor(() => calls === 1, 'blocker dispatched');
+
+  const leaving = new AbortController();
+  const staying = new AbortController();
+  const url = 'https://api.example.test/m/shared';
+  const first = manager.request(url, { signal: leaving.signal }, impl, 5_000);
+  const second = manager.request(url, { signal: staying.signal }, impl, 5_000);
+
+  await waitFor(() => manager.getMetrics().queued === 1, 'shared request queued on the global semaphore');
+  assert.equal(manager.getMetrics().dedupedRequests, 1, 'both callers share one queued request');
+
+  leaving.abort();
+  await assert.rejects(first, (error: unknown) => {
+    assert.ok(error instanceof DestineRequestError);
+    assert.equal(error.kind, 'aborted');
+    return true;
+  });
+  assert.equal(manager.getMetrics().queued, 1, 'the surviving waiter must stay queued');
+
+  blockerGate.open();
+  await blocker;
+  const response = await second;
+  assert.equal(await response.text(), 'shared');
+  assert.equal(calls, 2, 'blocker plus exactly one shared dispatch');
+});
+
 test('fetchWithTimeout routes every upstream call through the shared manager', async () => {
   resetDestineRequestManager();
   let active = 0;
