@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { createHash } from 'node:crypto';
 import type {
   NextFunction,
   Request as ExpressRequest,
@@ -245,6 +246,113 @@ function safeTarget(url: string): string {
   }
 }
 
+// Headers that only affect transport framing or tracing. They never change the response
+// body, so excluding them keeps equivalent requests deduplicable.
+const TRANSPORT_ONLY_HEADERS = new Set([
+  'accept-encoding',
+  'connection',
+  'content-length',
+  'date',
+  'expect',
+  'host',
+  'keep-alive',
+  'proxy-connection',
+  'te',
+  'trailer',
+  'transfer-encoding',
+  'upgrade',
+  'user-agent',
+  'traceparent',
+  'tracestate',
+  'x-request-id',
+  'x-correlation-id',
+]);
+
+// RequestInit fields that can change what the server returns for the same URL.
+const RESPONSE_AFFECTING_OPTIONS = [
+  'credentials',
+  'mode',
+  'redirect',
+  'cache',
+  'referrer',
+  'referrerPolicy',
+  'integrity',
+] as const;
+
+const fetchImplementationIds = new WeakMap<object, number>();
+let nextFetchImplementationId = 1;
+
+function fetchImplementationId(impl: typeof fetch): number {
+  if (impl === globalThis.fetch) return 0;
+  const known = fetchImplementationIds.get(impl);
+  if (known !== undefined) return known;
+  const id = nextFetchImplementationId;
+  nextFetchImplementationId += 1;
+  fetchImplementationIds.set(impl, id);
+  return id;
+}
+
+function sha256Hex(value: string | Uint8Array): string {
+  return createHash('sha256').update(value).digest('hex');
+}
+
+// Every header value is digested, so credentials never reach a key, log or metric.
+function headerFingerprint(init: RequestInit): string {
+  const entries: string[] = [];
+  new Headers(init.headers as HeadersInit | undefined).forEach((value, name) => {
+    const lower = name.toLowerCase();
+    if (TRANSPORT_ONLY_HEADERS.has(lower)) return;
+    entries.push(`${lower}=${sha256Hex(value)}`);
+  });
+  entries.sort();
+  return entries.join('&');
+}
+
+function bodyFingerprint(body: RequestInit['body']): string | null {
+  if (body === null || body === undefined) return 'none';
+  if (typeof body === 'string') return sha256Hex(body);
+  if (body instanceof URLSearchParams) return sha256Hex(body.toString());
+  if (body instanceof ArrayBuffer) return sha256Hex(new Uint8Array(body));
+  if (ArrayBuffer.isView(body)) {
+    return sha256Hex(new Uint8Array(body.buffer, body.byteOffset, body.byteLength));
+  }
+  // Streams, FormData and similar bodies cannot be fingerprinted safely, so never share them.
+  return null;
+}
+
+/**
+ * Identity of an in-flight request for single-flight purposes. Returns null when the
+ * request must not be shared (non-GET, or a body that cannot be fingerprinted).
+ */
+function buildSingleFlightKey(
+  method: string,
+  url: string,
+  init: RequestInit,
+  fetchImpl: typeof fetch
+): string | null {
+  if (method !== 'GET') return null;
+  const body = bodyFingerprint(init.body);
+  if (body === null) return null;
+
+  let headers: string;
+  try {
+    headers = headerFingerprint(init);
+  } catch {
+    // Headers that cannot be normalised must not fail the request, so skip sharing it.
+    return null;
+  }
+
+  const material = [
+    method,
+    url,
+    headers,
+    `body=${body}`,
+    ...RESPONSE_AFFECTING_OPTIONS.map((name) => `${name}=${String(init[name] ?? '')}`),
+    `impl=${fetchImplementationId(fetchImpl)}`,
+  ].join('\n');
+  return sha256Hex(material);
+}
+
 function createMetrics(): DestineManagerMetrics {
   return {
     active: 0,
@@ -329,11 +437,11 @@ export class DestineRequestManager {
     const deadlineAt = getDestineOperationContext()?.deadlineAt;
     this.assertDeadline(deadlineAt);
 
-    if (method !== 'GET') {
+    const key = buildSingleFlightKey(method, url, init, fetchImpl);
+    if (key === null) {
       return this.toResponse(await this.execute(url, init, fetchImpl, timeoutMs, deadlineAt, options));
     }
 
-    const key = `GET ${url}`;
     const existing = this.inflight.get(key);
     if (existing) {
       this.metrics.dedupedRequests += 1;

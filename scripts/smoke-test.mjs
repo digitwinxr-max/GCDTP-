@@ -6,6 +6,9 @@
  */
 
 const BASE = (process.env.SMOKE_BASE_URL || 'http://127.0.0.1:3000').replace(/\/$/, '');
+// Live upstream conditions that are outside this application's control (quota, outage).
+// They are reported loudly at the end and never counted as passes or as regressions.
+const externalUnavailable = [];
 const OPERATOR_EMAIL = process.env.SMOKE_USER_EMAIL || 'operator@digitwin.local';
 const INGEST_KEY = process.env.INGEST_KEY || '';
 
@@ -47,17 +50,56 @@ async function main() {
   assert(forbiddenPatch.status === 403, `viewer PATCH /api/assets/:id must return 403, got ${forbiddenPatch.status}`);
   console.log('PASS /api/me + viewer 403');
 
-  // 2. Idempotent Ingest (2 runs)
-  const ingestHeaders = INGEST_KEY ? { 'x-ingest-key': INGEST_KEY } : undefined;
-  const ingest1 = await reqJson('/api/ingest', { method: 'POST', headers: ingestHeaders });
-  assert(ingest1.status === 200, `/api/ingest #1 failed (${ingest1.status})`);
-  const ingest2 = await reqJson('/api/ingest', { method: 'POST', headers: ingestHeaders });
-  assert(ingest2.status === 200, `/api/ingest #2 failed (${ingest2.status})`);
+  // 2. Deterministic idempotent ingest (2 runs, synthetic — no live upstream dependency).
+  // Live Open-Meteo availability is checked separately in step 12 so an upstream quota
+  // failure can never be mistaken for an ingest regression.
+  const ingestHeaders = { 'Content-Type': 'application/json' };
+  if (INGEST_KEY) ingestHeaders['x-ingest-key'] = INGEST_KEY;
+  const ingestInit = {
+    method: 'POST',
+    headers: ingestHeaders,
+    body: JSON.stringify({ forceSynthetic: true }),
+  };
+  // A startup/scheduled ingest may already be in flight; the route then returns that
+  // shared run with skipped=true. Wait for our own run so the assertions observe the
+  // synthetic path instead of a concurrent live run.
+  const postSyntheticIngest = async () => {
+    for (let attempt = 0; attempt < 30; attempt += 1) {
+      const res = await reqJson('/api/ingest', ingestInit);
+      if (res.status !== 200 || res.json?.skipped !== true) return res;
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+    throw new Error('ASSERTION FAILED: /api/ingest kept returning another in-flight run');
+  };
+
+  const ingest1 = await postSyntheticIngest();
+  assert(ingest1.status === 200, `/api/ingest #1 failed (${ingest1.status}): ${ingest1.text.slice(0, 200)}`);
+  assert(ingest1.json?.status === 'ok', `ingest #1 status must be ok, got ${ingest1.json?.status}`);
+  assert(
+    ingest1.json?.sources?.['open-meteo-forecast'] === 'synthetic',
+    `ingest #1 must use the synthetic forecast path, got ${ingest1.json?.sources?.['open-meteo-forecast']}`
+  );
+  assert(
+    Number.isFinite(ingest1.json?.rowsUpserted) && ingest1.json.rowsUpserted > 0,
+    `ingest #1 must upsert rows, got ${ingest1.json?.rowsUpserted}`
+  );
+  assert(ingest1.json?.overview?.assets?.length === 10, 'ingest #1 must return the 10-asset overview');
+
+  const ingest2 = await postSyntheticIngest();
+  assert(ingest2.status === 200, `/api/ingest #2 failed (${ingest2.status}): ${ingest2.text.slice(0, 200)}`);
+  assert(ingest2.json?.status === 'ok', `ingest #2 status must be ok, got ${ingest2.json?.status}`);
   assert(
     ingest1.json.rowsUpserted === ingest2.json.rowsUpserted,
     `ingest row count should match on repeat (${ingest1.json.rowsUpserted} vs ${ingest2.json.rowsUpserted})`
   );
-  console.log(`PASS /api/ingest idempotency (${ingest2.json.rowsUpserted} rows)`);
+  const ingestedObs = ingest2.json?.overview?.observationsByAsset?.['URB-003'] || [];
+  assert(
+    ingestedObs.length >= 20,
+    `expected >=20 stored observations for URB-003 after ingest, got ${ingestedObs.length}`
+  );
+  console.log(
+    `PASS /api/ingest idempotency (synthetic, ${ingest2.json.rowsUpserted} rows, ${ingestedObs.length} stored for URB-003)`
+  );
 
   // 3. Overview
   const overview = await reqJson('/api/overview');
@@ -222,18 +264,35 @@ async function main() {
   );
   console.log(`PASS /api/polygons/risk + risk-series (${polyRisk.json.rows.length} hexes, ${polySeries.json.dates.length} dates)`);
 
-  // 12. Open-Meteo 40-member ensemble spread
+  // 12. Open-Meteo 40-member ensemble spread — LIVE upstream dependency.
+  // A quota/outage response from the upstream is reported as an external condition;
+  // any other failure is an application regression and fails the suite.
   const ens = await reqJson('/api/ensemble?assetId=WAT-002');
-  assert(
-    ens.status === 200 && Array.isArray(ens.json?.days) && ens.json.days.length >= 5,
-    `GET /api/ensemble failed (${ens.status})`
-  );
-  console.log(`PASS /api/ensemble (${ens.json.source}, ${ens.json.days.length}d)`);
+  if (ens.status === 200) {
+    assert(
+      Array.isArray(ens.json?.days) && ens.json.days.length >= 5,
+      `GET /api/ensemble returned a malformed payload (${ens.status}): ${ens.text.slice(0, 200)}`
+    );
+    console.log(`PASS /api/ensemble (live upstream ${ens.json.source}, ${ens.json.days.length}d)`);
+  } else if (ens.status === 502 && ens.json?.unavailable === true) {
+    externalUnavailable.push(`/api/ensemble: ${ens.json?.error ?? 'upstream unavailable'}`);
+    console.log(`EXTERNAL /api/ensemble unavailable — ${ens.json?.error ?? 'upstream unavailable'}`);
+  } else {
+    assert(false, `GET /api/ensemble failed (${ens.status}): ${ens.text.slice(0, 200)}`);
+  }
 
   // 13. Persisted alert audit logs
   const logsRes = await reqJson('/api/alerts/logs');
   assert(logsRes.status === 200 && Array.isArray(logsRes.json?.logs), 'GET /api/alerts/logs failed');
   console.log(`PASS /api/alerts/logs (${logsRes.json.logs.length} log entries)`);
+
+  if (externalUnavailable.length > 0) {
+    console.log('');
+    console.log('EXTERNAL UPSTREAM CONDITIONS (live checks not executed — not application failures):');
+    for (const line of externalUnavailable) console.log(`  - ${line}`);
+    console.log('ALL DETERMINISTIC SMOKE TESTS PASSED (see external conditions above).');
+    return;
+  }
 
   console.log('ALL SMOKE TESTS PASSED.');
 }

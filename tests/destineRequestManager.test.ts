@@ -6,6 +6,8 @@ import {
   getDestineManagerMetrics,
   parseRetryAfterHeader,
   readDestineRequestManagerConfig,
+  destineRequestManager,
+  reloadDestineRequestManagerConfig,
   resetDestineRequestManager,
   runWithDestineDeadline,
 } from '../server/destineRequestManager.ts';
@@ -510,6 +512,294 @@ test('Retry-After parsing supports seconds, HTTP-dates and garbage', () => {
   assert.equal(parseRetryAfterHeader('not-a-date', nowMs), null);
   assert.equal(parseRetryAfterHeader(null, nowMs), null);
   assert.equal(parseRetryAfterHeader('', nowMs), null);
+});
+
+function createGate(): { promise: Promise<void>; open: () => void } {
+  let open: () => void = () => undefined;
+  const promise = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  return { promise, open };
+}
+
+function inflightKeys(manager: DestineRequestManager): string[] {
+  const map = (manager as unknown as { inflight: Map<string, unknown> }).inflight;
+  return [...map.keys()];
+}
+
+test('single-flight: equivalent concurrent GETs share one upstream call', async () => {
+  const manager = new DestineRequestManager();
+  const gate = createGate();
+  let calls = 0;
+
+  const impl: typeof fetch = async () => {
+    calls += 1;
+    await gate.promise;
+    return jsonResponse('shared-body');
+  };
+
+  const init = { headers: { Authorization: 'Bearer same-token', Accept: 'application/json' } };
+  const first = manager.request('https://api.example.test/sf/equivalent', init, impl, 5_000);
+  const second = manager.request('https://api.example.test/sf/equivalent', init, impl, 5_000);
+
+  await waitFor(() => calls === 1, 'single upstream call');
+  assert.equal(inflightKeys(manager).length, 1, 'one in-flight entry for an equivalent request');
+
+  gate.open();
+  const [a, b] = await Promise.all([first, second]);
+
+  assert.equal(calls, 1, 'equivalent GETs must share one upstream call');
+  assert.equal(await a.text(), 'shared-body');
+  assert.equal(await b.text(), 'shared-body');
+  assert.equal(manager.getMetrics().dedupedRequests, 1);
+  assert.deepEqual(inflightKeys(manager), []);
+});
+
+test('single-flight: different Authorization values never share a response', async () => {
+  const manager = new DestineRequestManager();
+  const gate = createGate();
+  let calls = 0;
+
+  const impl: typeof fetch = async () => {
+    calls += 1;
+    await gate.promise;
+    return jsonResponse('body');
+  };
+
+  const url = 'https://api.example.test/sf/auth';
+  const first = manager.request(url, { headers: { Authorization: 'Bearer alpha' } }, impl, 5_000);
+  const second = manager.request(url, { headers: { Authorization: 'Bearer beta' } }, impl, 5_000);
+
+  await waitFor(() => calls === 2, 'two upstream calls');
+  assert.equal(inflightKeys(manager).length, 2, 'credentials must produce distinct in-flight keys');
+
+  gate.open();
+  await Promise.all([first, second]);
+
+  assert.equal(calls, 2, 'requests with different credentials must not deduplicate');
+  assert.equal(manager.getMetrics().dedupedRequests, 0);
+});
+
+test('single-flight: different Accept headers never share a response', async () => {
+  const manager = new DestineRequestManager();
+  const gate = createGate();
+  let calls = 0;
+
+  const impl: typeof fetch = async () => {
+    calls += 1;
+    await gate.promise;
+    return jsonResponse('body');
+  };
+
+  const url = 'https://api.example.test/sf/accept';
+  const first = manager.request(url, { headers: { Accept: 'application/json' } }, impl, 5_000);
+  const second = manager.request(url, { headers: { Accept: 'application/xml' } }, impl, 5_000);
+
+  await waitFor(() => calls === 2, 'two upstream calls');
+  gate.open();
+  await Promise.all([first, second]);
+
+  assert.equal(calls, 2, 'requests with different Accept headers must not deduplicate');
+  assert.equal(manager.getMetrics().dedupedRequests, 0);
+});
+
+test('single-flight: response-affecting request options prevent deduplication', async () => {
+  const manager = new DestineRequestManager();
+  const gate = createGate();
+  let calls = 0;
+
+  const impl: typeof fetch = async () => {
+    calls += 1;
+    await gate.promise;
+    return jsonResponse('body');
+  };
+
+  const url = 'https://api.example.test/sf/options';
+  const first = manager.request(url, { redirect: 'follow' }, impl, 5_000);
+  const second = manager.request(url, { redirect: 'manual' }, impl, 5_000);
+
+  await waitFor(() => calls === 2, 'two upstream calls');
+  gate.open();
+  await Promise.all([first, second]);
+
+  assert.equal(calls, 2, 'different redirect modes must not deduplicate');
+
+  // Equivalent options still deduplicate.
+  const gate2 = createGate();
+  let equivalentCalls = 0;
+  const equivalentImpl: typeof fetch = async () => {
+    equivalentCalls += 1;
+    await gate2.promise;
+    return jsonResponse('body');
+  };
+  const third = manager.request('https://api.example.test/sf/options-2', { redirect: 'follow' }, equivalentImpl, 5_000);
+  const fourth = manager.request('https://api.example.test/sf/options-2', { redirect: 'follow' }, equivalentImpl, 5_000);
+  await waitFor(() => equivalentCalls === 1, 'equivalent options share one call');
+  gate2.open();
+  await Promise.all([third, fourth]);
+  assert.equal(equivalentCalls, 1);
+});
+
+test('single-flight: different fetch implementations never share a response', async () => {
+  const manager = new DestineRequestManager();
+  const gate = createGate();
+  let callsA = 0;
+  let callsB = 0;
+
+  const implA: typeof fetch = async () => {
+    callsA += 1;
+    await gate.promise;
+    return jsonResponse('from-a');
+  };
+  const implB: typeof fetch = async () => {
+    callsB += 1;
+    await gate.promise;
+    return jsonResponse('from-b');
+  };
+
+  const url = 'https://api.example.test/sf/impl';
+  const first = manager.request(url, {}, implA, 5_000);
+  const second = manager.request(url, {}, implB, 5_000);
+
+  await waitFor(() => callsA === 1 && callsB === 1, 'both implementations invoked');
+  gate.open();
+  const [a, b] = await Promise.all([first, second]);
+
+  assert.equal(callsA, 1);
+  assert.equal(callsB, 1);
+  assert.equal(await a.text(), 'from-a');
+  assert.equal(await b.text(), 'from-b');
+  assert.equal(manager.getMetrics().dedupedRequests, 0);
+});
+
+test('single-flight: header casing and representation do not defeat deduplication', async () => {
+  const manager = new DestineRequestManager();
+  const gate = createGate();
+  let calls = 0;
+
+  const impl: typeof fetch = async () => {
+    calls += 1;
+    await gate.promise;
+    return jsonResponse('body');
+  };
+
+  const asHeaders = new Headers();
+  asHeaders.set('AUTHORIZATION', 'Bearer same');
+  asHeaders.set('ACCEPT', 'application/json');
+
+  const url = 'https://api.example.test/sf/casing';
+  const first = manager.request(url, { headers: { Authorization: 'Bearer same', Accept: 'application/json' } }, impl, 5_000);
+  const second = manager.request(url, { headers: { authorization: 'Bearer same', accept: 'application/json' } }, impl, 5_000);
+  const third = manager.request(url, { headers: asHeaders }, impl, 5_000);
+
+  await waitFor(() => calls === 1, 'single upstream call for equivalent headers');
+  gate.open();
+  await Promise.all([first, second, third]);
+
+  assert.equal(calls, 1, 'equivalent headers must deduplicate regardless of casing or representation');
+  assert.equal(manager.getMetrics().dedupedRequests, 2);
+});
+
+test('single-flight keys and diagnostics never contain raw credentials', async () => {
+  const manager = new DestineRequestManager({ maxRetries: 0 });
+  const headerSecret = 'edh_key_singleflight_header_secret_0123456789';
+  const querySecret = 'singleflight_query_secret_9876543210';
+  const gate = createGate();
+
+  const impl: typeof fetch = async () => {
+    await gate.promise;
+    return jsonResponse('denied', 401);
+  };
+
+  const url = `https://api.example.test/sf/secrets?api_key=${querySecret}`;
+  const pending = manager.request(url, { headers: { Authorization: `Bearer ${headerSecret}` } }, impl, 5_000);
+
+  await waitFor(() => inflightKeys(manager).length === 1, 'in-flight registration');
+  const [key] = inflightKeys(manager);
+
+  assert.match(key, /^[a-f0-9]{64}$/, 'the key must be an opaque digest');
+  for (const needle of [headerSecret, querySecret, 'Bearer', 'example.test', 'api_key']) {
+    assert.equal(key.includes(needle), false, `in-flight key must not contain "${needle}"`);
+  }
+
+  gate.open();
+  const response = await pending;
+  assert.equal(response.status, 401);
+
+  const metrics = manager.getMetrics();
+  const serializedMetrics = JSON.stringify(metrics);
+  for (const needle of [headerSecret, querySecret, 'Bearer']) {
+    assert.equal(serializedMetrics.includes(needle), false, `metrics must not contain "${needle}"`);
+  }
+  assert.equal(metrics.authFailures, 1);
+
+  // Error paths must stay clean too.
+  const failing: typeof fetch = async () => {
+    throw new TypeError('socket hang up');
+  };
+  await assert.rejects(
+    manager.request(url, { headers: { Authorization: `Bearer ${headerSecret}` } }, failing, 5_000),
+    (error: unknown) => {
+      assert.ok(error instanceof DestineRequestError);
+      for (const needle of [headerSecret, querySecret, 'Bearer']) {
+        assert.equal(error.message.includes(needle), false, `error message must not contain "${needle}"`);
+      }
+      assert.equal(String(error).includes(headerSecret), false);
+      return true;
+    }
+  );
+
+  const afterError = JSON.stringify(manager.getMetrics());
+  assert.equal(afterError.includes(headerSecret), false);
+  assert.equal(afterError.includes(querySecret), false);
+});
+
+test('boot-time configuration reload applies environment overrides safely', async () => {
+  const savedConcurrency = process.env.DESTINE_MAX_CONCURRENCY;
+  const savedQueue = process.env.DESTINE_MAX_QUEUE_SIZE;
+
+  try {
+    process.env.DESTINE_MAX_CONCURRENCY = '2';
+    process.env.DESTINE_MAX_QUEUE_SIZE = '7';
+    reloadDestineRequestManagerConfig();
+
+    const config = destineRequestManager.getConfig();
+    assert.equal(config.globalConcurrency, 2, 'reload must apply the environment override');
+    assert.equal(config.maxQueueSize, 7);
+    assert.equal(config.maxRetries, 2, 'reload must not change the retry policy');
+    assert.equal(config.initialRetryDelayMs, 500);
+
+    const gate = createGate();
+    let active = 0;
+    let peak = 0;
+    const impl: typeof fetch = async () => {
+      active += 1;
+      peak = Math.max(peak, active);
+      await gate.promise;
+      active -= 1;
+      return jsonResponse('ok');
+    };
+
+    const pending = Array.from({ length: 6 }, (_, index) =>
+      destineRequestManager.request(`https://api.example.test/reload/${index}`, {}, impl, 5_000)
+    );
+
+    await waitFor(() => destineRequestManager.getMetrics().active === 2, 'reloaded limit reached');
+    assert.equal(destineRequestManager.getMetrics().queued, 4);
+
+    gate.open();
+    await Promise.all(pending);
+
+    assert.equal(peak, 2, 'the reloaded concurrency limit must be enforced');
+    assert.equal(destineRequestManager.getMetrics().active, 0);
+    assert.equal(destineRequestManager.getMetrics().queued, 0);
+  } finally {
+    if (savedConcurrency === undefined) delete process.env.DESTINE_MAX_CONCURRENCY;
+    else process.env.DESTINE_MAX_CONCURRENCY = savedConcurrency;
+    if (savedQueue === undefined) delete process.env.DESTINE_MAX_QUEUE_SIZE;
+    else process.env.DESTINE_MAX_QUEUE_SIZE = savedQueue;
+    resetDestineRequestManager();
+  }
 });
 
 test('fetchWithTimeout routes every upstream call through the shared manager', async () => {
