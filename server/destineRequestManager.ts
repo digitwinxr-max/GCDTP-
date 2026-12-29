@@ -7,6 +7,9 @@ import type {
   Response as ExpressResponse,
 } from 'express';
 
+/** Interactive work (map, dashboards) is scheduled ahead of background extractions. */
+export type DestinePriority = 'interactive' | 'background';
+
 export type DestineRequestErrorKind =
   | 'auth'
   | 'rate-limit'
@@ -51,6 +54,10 @@ export interface DestineRequestManagerConfig {
 export interface DestineManagerMetrics {
   active: number;
   queued: number;
+  queuedInteractive: number;
+  queuedBackground: number;
+  activeInteractive: number;
+  activeBackground: number;
   peakActive: number;
   peakQueued: number;
   totalAttempts: number;
@@ -64,7 +71,10 @@ export interface DestineManagerMetrics {
   queueOverflow: number;
   networkErrors: number;
   serverErrors: number;
-  byHost: Record<string, { active: number; queued: number; total: number }>;
+  byHost: Record<
+    string,
+    { active: number; queued: number; queuedInteractive: number; queuedBackground: number; total: number }
+  >;
   lastError: string | null;
 }
 
@@ -82,6 +92,7 @@ export interface DestineAttemptInfo {
 
 export interface DestineRequestOptions {
   onAttempt?: (info: DestineAttemptInfo) => void;
+  priority?: DestinePriority;
 }
 
 const DEFAULT_CONFIG: DestineRequestManagerConfig = {
@@ -147,17 +158,23 @@ interface Waiter {
   grant: () => void;
   fail: (error: Error) => void;
   timer?: NodeJS.Timeout;
+  priority: DestinePriority;
+  enqueuedAt: number;
 }
+
+const DEFAULT_BACKGROUND_STARVATION_MS = 5_000;
 
 class Semaphore {
   private active = 0;
   private readonly waiters: Waiter[] = [];
   private readonly limit: number;
   private readonly now: () => number;
+  private readonly starvationMs: number;
 
-  constructor(limit: number, now: () => number) {
+  constructor(limit: number, now: () => number, starvationMs: number = DEFAULT_BACKGROUND_STARVATION_MS) {
     this.limit = limit;
     this.now = now;
+    this.starvationMs = starvationMs;
   }
 
   get activeCount(): number {
@@ -168,7 +185,21 @@ class Semaphore {
     return this.waiters.length;
   }
 
-  acquire(deadlineAt?: number, signal?: AbortSignal): Promise<void> {
+  queueLengths(): { interactive: number; background: number } {
+    let interactive = 0;
+    let background = 0;
+    for (const waiter of this.waiters) {
+      if (waiter.priority === 'interactive') interactive += 1;
+      else background += 1;
+    }
+    return { interactive, background };
+  }
+
+  acquire(
+    deadlineAt?: number,
+    signal?: AbortSignal,
+    priority: DestinePriority = 'interactive'
+  ): Promise<void> {
     if (signal?.aborted) {
       return Promise.reject(new DestineRequestError('aborted', 'DestinE request aborted by caller.'));
     }
@@ -187,6 +218,8 @@ class Semaphore {
       };
 
       const waiter: Waiter = {
+        priority,
+        enqueuedAt: this.now(),
         grant: () => {
           if (settled) return;
           settled = true;
@@ -236,9 +269,26 @@ class Semaphore {
 
   release(): void {
     this.active = Math.max(0, this.active - 1);
-    const next = this.waiters.shift();
+    const next = this.takeNext();
     // grant() re-increments, so the slot is handed over without inflating the count.
     if (next) next.grant();
+  }
+
+  /**
+   * Interactive waiters are served first, but a background waiter that has waited longer
+   * than the starvation window takes the slot, so bulk extraction cannot be locked out by
+   * continuous interactive traffic.
+   */
+  private takeNext(): Waiter | undefined {
+    if (this.waiters.length === 0) return undefined;
+    const nowMs = this.now();
+    const starved = this.waiters.findIndex(
+      (waiter) => waiter.priority === 'background' && nowMs - waiter.enqueuedAt >= this.starvationMs
+    );
+    if (starved >= 0) return this.waiters.splice(starved, 1)[0];
+    const interactive = this.waiters.findIndex((waiter) => waiter.priority === 'interactive');
+    if (interactive >= 0) return this.waiters.splice(interactive, 1)[0];
+    return this.waiters.shift();
   }
 }
 
@@ -398,6 +448,10 @@ function createMetrics(): DestineManagerMetrics {
     queued: 0,
     peakActive: 0,
     peakQueued: 0,
+    queuedInteractive: 0,
+    queuedBackground: 0,
+    activeInteractive: 0,
+    activeBackground: 0,
     totalAttempts: 0,
     retriedAttempts: 0,
     dedupedRequests: 0,
@@ -435,6 +489,8 @@ export class DestineRequestManager {
   private readonly inflight = new Map<string, SharedRequest>();
   private metrics = createMetrics();
   private activeCount = 0;
+  private activeInteractive = 0;
+  private activeBackground = 0;
 
   constructor(
     config: Partial<DestineRequestManagerConfig> = {},
@@ -452,16 +508,24 @@ export class DestineRequestManager {
   getMetrics(): DestineManagerMetrics {
     const byHost: DestineManagerMetrics['byHost'] = {};
     for (const [host, semaphore] of this.hostSemaphores) {
+      const queuedByPriority = semaphore.queueLengths();
       byHost[host] = {
         active: semaphore.activeCount,
         queued: semaphore.queueLength,
+        queuedInteractive: queuedByPriority.interactive,
+        queuedBackground: queuedByPriority.background,
         total: this.hostTotals.get(host) ?? 0,
       };
     }
+    const globalQueues = this.global.queueLengths();
     return {
       ...this.metrics,
       active: this.activeCount,
       queued: this.global.queueLength,
+      queuedInteractive: globalQueues.interactive,
+      queuedBackground: globalQueues.background,
+      activeInteractive: this.activeInteractive,
+      activeBackground: this.activeBackground,
       byHost,
     };
   }
@@ -473,6 +537,8 @@ export class DestineRequestManager {
     this.hostTotals.clear();
     this.metrics = createMetrics();
     this.activeCount = 0;
+    this.activeInteractive = 0;
+    this.activeBackground = 0;
     this.config = { ...DEFAULT_CONFIG, ...config };
     this.global = new Semaphore(this.config.globalConcurrency, this.deps.now);
   }
@@ -493,14 +559,24 @@ export class DestineRequestManager {
     // it withdraws this caller only, never work other callers still need.
     const callerSignal = init.signal ?? context?.signal ?? undefined;
 
+    const priority: DestinePriority = options.priority ?? context?.priority ?? 'interactive';
+
     const key = buildSingleFlightKey(method, url, init, fetchImpl, timeoutMs);
     if (key === null) {
       return this.toResponse(
-        await this.execute(url, { ...init, signal: callerSignal }, fetchImpl, timeoutMs, deadlineAt, options)
+        await this.execute(
+          url,
+          { ...init, signal: callerSignal },
+          fetchImpl,
+          timeoutMs,
+          deadlineAt,
+          options,
+          priority
+        )
       );
     }
 
-    const shared = this.obtainSharedRequest(key, url, init, fetchImpl, timeoutMs, deadlineAt, options);
+    const shared = this.obtainSharedRequest(key, url, init, fetchImpl, timeoutMs, deadlineAt, options, priority);
     return this.toResponse(await this.awaitSharedRequest(shared, callerSignal, deadlineAt));
   }
 
@@ -511,7 +587,8 @@ export class DestineRequestManager {
     fetchImpl: typeof fetch,
     timeoutMs: number,
     deadlineAt: number | undefined,
-    options: DestineRequestOptions
+    options: DestineRequestOptions,
+    priority: DestinePriority
   ): SharedRequest {
     const existing = this.inflight.get(key);
     if (existing) {
@@ -524,7 +601,16 @@ export class DestineRequestManager {
       key,
       controller,
       waiters: 0,
-      promise: this.execute(url, { ...init, signal: controller.signal }, fetchImpl, timeoutMs, deadlineAt, options),
+      // The shared request keeps the scheduling class of the caller that created it.
+      promise: this.execute(
+        url,
+        { ...init, signal: controller.signal },
+        fetchImpl,
+        timeoutMs,
+        deadlineAt,
+        options,
+        priority
+      ),
     };
     this.inflight.set(key, shared);
     // The upstream request may outlive every waiter; its rejection is handled here too.
@@ -622,7 +708,8 @@ export class DestineRequestManager {
     fetchImpl: typeof fetch,
     timeoutMs: number,
     deadlineAt: number | undefined,
-    options: DestineRequestOptions
+    options: DestineRequestOptions,
+    priority: DestinePriority
   ): Promise<BufferedResponse> {
     const host = safeHost(url);
     const signal = init.signal ?? undefined;
@@ -646,9 +733,9 @@ export class DestineRequestManager {
       }
 
       const hostSemaphore = this.hostSemaphore(host);
-      await this.global.acquire(deadlineAt, signal);
+      await this.global.acquire(deadlineAt, signal, priority);
       try {
-        await hostSemaphore.acquire(deadlineAt, signal);
+        await hostSemaphore.acquire(deadlineAt, signal, priority);
       } catch (error) {
         this.global.release();
         if (error instanceof DestineRequestError && error.kind === 'deadline') {
@@ -668,13 +755,13 @@ export class DestineRequestManager {
       let failure: DestineRequestError | null = null;
 
       try {
-        this.enterActive(host);
+        this.enterActive(host, priority);
         this.metrics.totalAttempts += 1;
         response = await this.attempt(url, init, fetchImpl, timeoutMs, deadlineAt);
       } catch (error) {
         failure = this.normalizeError(error, host);
       } finally {
-        this.exitActive(host);
+        this.exitActive(host, priority);
         hostSemaphore.release();
         // Slots are released before any backoff sleep so waiting work can proceed.
         this.global.release();
@@ -903,15 +990,22 @@ export class DestineRequestManager {
     return created;
   }
 
-  private enterActive(host: string): void {
+  private enterActive(host: string, priority: DestinePriority): void {
     this.activeCount += 1;
+    if (priority === 'background') this.activeBackground += 1;
+    else this.activeInteractive += 1;
     this.metrics.peakActive = Math.max(this.metrics.peakActive, this.activeCount);
     this.metrics.peakQueued = Math.max(this.metrics.peakQueued, this.global.queueLength);
     this.hostTotals.set(host, (this.hostTotals.get(host) ?? 0) + 1);
   }
 
-  private exitActive(_host: string): void {
+  private exitActive(_host: string, priority: DestinePriority): void {
     this.activeCount = Math.max(0, this.activeCount - 1);
+    if (priority === 'background') {
+      this.activeBackground = Math.max(0, this.activeBackground - 1);
+    } else {
+      this.activeInteractive = Math.max(0, this.activeInteractive - 1);
+    }
   }
 
   private toResponse(buffered: BufferedResponse): Response {
@@ -936,6 +1030,8 @@ export interface DestineOperationContext {
   deadlineAt: number;
   /** Aborted when the HTTP client disconnects before the response is written. */
   signal?: AbortSignal;
+  /** Scheduling class for upstream work started by this operation. */
+  priority: DestinePriority;
 }
 
 const operationStorage = new AsyncLocalStorage<DestineOperationContext>();
@@ -945,13 +1041,19 @@ export function getDestineOperationContext(): DestineOperationContext | undefine
   return operationStorage.getStore();
 }
 
-export function runWithDestineDeadline<T>(deadlineMs: number, fn: () => T, signal?: AbortSignal): T {
+export function runWithDestineDeadline<T>(
+  deadlineMs: number,
+  fn: () => T,
+  signal?: AbortSignal,
+  priority: DestinePriority = 'interactive'
+): T {
   const nowMs = Date.now();
   operationCounter += 1;
   const context: DestineOperationContext = {
     operationId: `op_${nowMs.toString(36)}_${operationCounter.toString(36)}`,
     deadlineAt: nowMs + Math.max(1, deadlineMs),
     signal,
+    priority,
   };
   return operationStorage.run(context, fn);
 }
@@ -961,7 +1063,11 @@ export function runWithDestineDeadline<T>(deadlineMs: number, fn: () => T, signa
  * request manager. The signal aborts only when the client disconnects before the response
  * has been written; a response that completes normally never cancels upstream work.
  */
-export function destineDeadline(deadlineMs: number): RequestHandler {
+export function destineDeadline(
+  deadlineMs: number,
+  options: { priority?: DestinePriority } = {}
+): RequestHandler {
+  const priority = options.priority ?? 'interactive';
   return (_req: ExpressRequest, res: ExpressResponse, next: NextFunction): void => {
     const controller = new AbortController();
     const onClose = (): void => {
@@ -972,7 +1078,7 @@ export function destineDeadline(deadlineMs: number): RequestHandler {
     };
     res.once('close', onClose);
     res.once('finish', onFinish);
-    runWithDestineDeadline(deadlineMs, () => next(), controller.signal);
+    runWithDestineDeadline(deadlineMs, () => next(), controller.signal, priority);
   };
 }
 

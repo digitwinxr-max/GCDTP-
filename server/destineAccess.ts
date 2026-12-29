@@ -201,11 +201,19 @@ function enforceRateLimit(bucket: DestineBucket): RequestHandler {
   };
 }
 
+/**
+ * Bulk extractions run at background priority so they cannot starve the fast interactive
+ * endpoints (status, catalog, climate, grid) when the shared upstream quota is busy.
+ */
+const BACKGROUND_BUCKETS: readonly DestineBucket[] = ['cmip6-extract', 'cmip6-ensemble', 'sector'];
+
 export function destineAccess(bucket: DestineBucket): RequestHandler[] {
   const { category } = BUCKET_POLICIES[bucket];
   return [
     authorize(bucket),
     enforceRateLimit(bucket),
-    destineDeadline(readOperationDeadlineMs(category)),
+    destineDeadline(readOperationDeadlineMs(category), {
+      priority: BACKGROUND_BUCKETS.includes(bucket) ? 'background' : 'interactive',
+    }),
   ];
 }
