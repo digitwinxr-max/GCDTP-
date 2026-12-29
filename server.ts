@@ -1,5 +1,4 @@
 import express from 'express';
-import type { Response as ExpressResponse } from 'express';
 import compression from 'compression';
 import crypto from 'crypto';
 import fs from 'fs';
@@ -15,8 +14,8 @@ import {
 } from './src/utils/osmContextService.ts';
 import { requireIngestKey, requireOperator, resolveAuthIdentity } from './server/auth.ts';
 import { destineAccess, getDestineAccessSnapshot } from './server/destineAccess.ts';
+import { sendDestineRouteError } from './server/destineRouteErrors.ts';
 import {
-  DestineRequestError,
   destineRequestManager,
   getDestineManagerMetrics,
   reloadDestineRequestManagerConfig,
@@ -51,7 +50,6 @@ import {
   extractDestineEra5Climate,
   extractDestineEra5Grid,
   getDestineRequestMetrics,
-  sanitizeDestineError,
 } from './server/destineEdh.ts';
 import { discoverDestineCapabilities } from './server/destineRegistry.ts';
 import {
@@ -1087,35 +1085,9 @@ async function startServer() {
         connector,
       });
     } catch (err) {
-      res.status(500).json({ error: sanitizeDestineError(err) });
+      return sendDestineRouteError(res, err);
     }
   });
-
-  const sendDestineRouteError = (res: ExpressResponse, err: unknown): ExpressResponse => {
-    if (err instanceof DestineRequestError) {
-      if (err.kind === 'rate-limit') {
-        const retryAfterSec = err.retryAfterSec ?? 60;
-        res.setHeader('Retry-After', String(retryAfterSec));
-        return res.status(429).json({
-          error: sanitizeDestineError(err),
-          code: 'DESTINE_UPSTREAM_RATE_LIMITED',
-          retryAfterSec,
-        });
-      }
-      if (err.kind === 'deadline' || err.kind === 'timeout') {
-        return res.status(504).json({ error: sanitizeDestineError(err), code: 'DESTINE_TIMEOUT' });
-      }
-      if (err.kind === 'aborted') {
-        return res.status(499).json({ error: 'DestinE request cancelled by the client.', code: 'DESTINE_ABORTED' });
-      }
-      if (err.kind === 'queue-full') {
-        res.setHeader('Retry-After', '5');
-        return res.status(503).json({ error: sanitizeDestineError(err), code: 'DESTINE_QUEUE_FULL' });
-      }
-    }
-    const msg = sanitizeDestineError(err);
-    return res.status(/not configured/i.test(msg) ? 503 : 502).json({ error: msg });
-  };
 
   app.get('/api/destine/climate', ...destineAccess('climate'), async (req, res) => {
     try {

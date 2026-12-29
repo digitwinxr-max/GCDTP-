@@ -583,7 +583,7 @@ export class DestineRequestManager {
       );
     }
 
-    const shared = this.obtainSharedRequest(key, url, init, fetchImpl, timeoutMs, deadlineAt, options, priority);
+    const shared = this.obtainSharedRequest(key, url, init, fetchImpl, timeoutMs, options, priority);
     return this.toResponse(await this.awaitSharedRequest(shared, callerSignal, deadlineAt));
   }
 
@@ -593,7 +593,6 @@ export class DestineRequestManager {
     init: RequestInit,
     fetchImpl: typeof fetch,
     timeoutMs: number,
-    deadlineAt: number | undefined,
     options: DestineRequestOptions,
     priority: DestinePriority
   ): SharedRequest {
@@ -608,13 +607,15 @@ export class DestineRequestManager {
       key,
       controller,
       waiters: 0,
-      // The shared request keeps the scheduling class of the caller that created it.
+      // The shared request keeps the scheduling class of the caller that created it, but
+      // not that caller's deadline: a deadline belongs to one caller, and the waiter layer
+      // ends each caller at its own. Shared work stops when the last waiter leaves.
       promise: this.execute(
         url,
         { ...init, signal: controller.signal },
         fetchImpl,
         timeoutMs,
-        deadlineAt,
+        undefined,
         options,
         priority
       ),
@@ -792,19 +793,31 @@ export class DestineRequestManager {
 
         if (response.status >= 500) this.metrics.serverErrors += 1;
         this.metrics.lastError = `HTTP ${response.status} ${safeTarget(url)}`;
-        if (attempt >= this.config.maxRetries) return response;
 
-        const waitMs = this.retryWaitFor(response, attempt);
-        if (waitMs === null) {
-          // Retry-After is longer than we are willing to wait: stop retrying, but still
-          // hold other waiters off the host so they do not walk into the same limit.
-          this.extendHostCooldown(host, this.config.maxRetryAfterMs);
-          return response;
-        }
+        const retryAfterMs = parseRetryAfterHeader(
+          response.headers['retry-after'] ?? null,
+          this.deps.now()
+        );
+        const beyondCeiling =
+          retryAfterMs !== null && retryAfterMs > this.config.maxRetryAfterMs;
+
+        // Every rate limit pauses the host, including the ones we will not retry: the
+        // cooldown belongs to the host, not to this request's remaining retry budget.
         if (response.status === 429 || response.status === 503) {
-          this.extendHostCooldown(host, waitMs);
+          this.extendHostCooldown(
+            host,
+            beyondCeiling
+              ? this.config.maxRetryAfterMs
+              : retryAfterMs ?? this.backoffMs(attempt)
+          );
         }
+
+        if (beyondCeiling || attempt >= this.config.maxRetries) return response;
+
+        const waitMs = retryAfterMs ?? this.backoffMs(attempt);
+        if (retryAfterMs !== null) this.metrics.retryAfterHonored += 1;
         await this.sleepFor(waitMs, deadlineAt, url, signal);
+        // This request already slept the window, so it must not sleep it again.
         cooldownAcknowledgedUntil = this.hostCooldownUntil.get(host) ?? 0;
         attempt += 1;
         this.metrics.retriedAttempts += 1;
@@ -960,14 +973,6 @@ export class DestineRequestManager {
     this.metrics.cooldownWaits += 1;
     this.metrics.cooldownMs += remaining;
     await this.sleepFor(remaining, deadlineAt, `cooldown:${host}`, signal);
-  }
-
-  private retryWaitFor(response: BufferedResponse, attempt: number): number | null {
-    const retryAfterMs = parseRetryAfterHeader(response.headers['retry-after'] ?? null, this.deps.now());
-    if (retryAfterMs === null) return this.backoffMs(attempt);
-    if (retryAfterMs > this.config.maxRetryAfterMs) return null;
-    this.metrics.retryAfterHonored += 1;
-    return retryAfterMs;
   }
 
   private throwIfAborted(signal: AbortSignal | undefined): void {
