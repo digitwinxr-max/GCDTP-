@@ -221,71 +221,9 @@ interface Cmip6StoreMeta {
 
 const CMIP6_CACHE_TTL_MS = 60 * 60 * 1000;
 const CMIP6_STORE_FAILURE_TTL_MS = 10 * 60 * 1000;
-const CMIP6_CHUNK_CACHE_TTL_MS = 15 * 60 * 1000;
-const CMIP6_CHUNK_CACHE_MAX_ENTRIES = 256;
-
-export interface Cmip6Metrics {
-  projectionRuns: number;
-  ensembleRuns: number;
-  chunkFetches: number;
-  chunkCacheHits: number;
-  chunkCacheMisses: number;
-  lastProjectionMs: number | null;
-  lastEnsembleMs: number | null;
-}
-
-function createCmip6Metrics(): Cmip6Metrics {
-  return {
-    projectionRuns: 0,
-    ensembleRuns: 0,
-    chunkFetches: 0,
-    chunkCacheHits: 0,
-    chunkCacheMisses: 0,
-    lastProjectionMs: null,
-    lastEnsembleMs: null,
-  };
-}
-
-let cmip6Metrics = createCmip6Metrics();
-
-export function getCmip6Metrics(): Cmip6Metrics {
-  return { ...cmip6Metrics };
-}
-
-export function resetCmip6Metrics(): void {
-  cmip6Metrics = createCmip6Metrics();
-}
-
-/** Runs `fn` over `items` with at most `limit` concurrent calls. Exported for tests. */
-export async function mapWithConcurrency<T, R>(
-  items: T[],
-  limit: number,
-  fn: (item: T) => Promise<R>
-): Promise<R[]> {
-  const results = new Array<R>(items.length);
-  const width = Math.max(1, Math.min(limit, items.length));
-  let cursor = 0;
-  const workers = Array.from({ length: width }, async () => {
-    for (;;) {
-      const index = cursor;
-      cursor += 1;
-      if (index >= items.length) return;
-      results[index] = await fn(items[index]);
-    }
-  });
-  await Promise.all(workers);
-  return results;
-}
-
-function readCmip6EnsembleConcurrency(): number {
-  const raw = Number(process.env.DESTINE_CMIP6_ENSEMBLE_CONCURRENCY);
-  return Number.isFinite(raw) && raw > 0 ? Math.round(raw) : 2;
-}
 const storeMetaCache = new Map<string, Cmip6StoreMeta>();
 // Negative cache: a locked or missing dataset is not re-probed on every request.
 const storeFailureCache = new Map<string, { until: number; kind: Cmip6ErrorKind; message: string }>();
-// Successful chunk reads only; a transient failure must not be cached.
-const chunkResultCache = new Map<string, { expiresAt: number; result: Cmip6ChunkReadResult }>();
 const extractionCache = new Map<string, { expiresAt: number; payload: Cmip6ExtractionPayload }>();
 const ensembleCache = new Map<string, { expiresAt: number; payload: Cmip6EnsemblePayload }>();
 let catalogCache: { expiresAt: number; payload: Cmip6CatalogPayload } | null = null;
@@ -293,7 +231,6 @@ let catalogCache: { expiresAt: number; payload: Cmip6CatalogPayload } | null = n
 export function clearCmip6Caches(): void {
   storeMetaCache.clear();
   storeFailureCache.clear();
-  chunkResultCache.clear();
   extractionCache.clear();
   ensembleCache.clear();
   catalogCache = null;
@@ -517,25 +454,6 @@ async function readCmip6AnnualByTimeChunks(params: {
 }): Promise<Cmip6ChunkReadResult> {
   const { meta, varName, expIdx, yi, xi, chunkIndicesT, authHeader, fetchImpl } = params;
   const requestedChunks = chunkIndicesT.length;
-
-  const cacheKey = `${meta.zarrBaseUrl}|${varName}|${expIdx ?? 'h'}|${yi}|${xi}|${chunkIndicesT.join(',')}`;
-  const memo = chunkResultCache.get(cacheKey);
-  if (memo && Date.now() < memo.expiresAt) {
-    cmip6Metrics.chunkCacheHits += 1;
-    return memo.result;
-  }
-  cmip6Metrics.chunkCacheMisses += 1;
-
-  const remember = (result: Cmip6ChunkReadResult): Cmip6ChunkReadResult => {
-    if (result.failures.length === 0 && result.unitMismatch === null && result.byYear.size > 0) {
-      if (chunkResultCache.size >= CMIP6_CHUNK_CACHE_MAX_ENTRIES) {
-        const oldest = chunkResultCache.keys().next().value;
-        if (oldest !== undefined) chunkResultCache.delete(oldest);
-      }
-      chunkResultCache.set(cacheKey, { expiresAt: Date.now() + CMIP6_CHUNK_CACHE_TTL_MS, result });
-    }
-    return result;
-  };
   const emptyResult = (failure: string): Cmip6ChunkReadResult => ({
     byYear: new Map(),
     requestedChunks,
@@ -587,7 +505,6 @@ async function readCmip6AnnualByTimeChunks(params: {
         : `${meta.zarrBaseUrl}/${varName}/c/${cT}/${cY}/${cX}`;
       let buf: Buffer;
       try {
-        cmip6Metrics.chunkFetches += 1;
         const res = await fetchWithTimeout(url, { headers: { Authorization: authHeader } }, fetchImpl, 20000);
         if (!res.ok) {
           failures.push({ chunkIndex: cT, reason: 'http', status: res.status });
@@ -644,7 +561,7 @@ async function readCmip6AnnualByTimeChunks(params: {
   );
 
   failures.sort((a, b) => a.chunkIndex - b.chunkIndex);
-  return remember({ byYear, requestedChunks, loadedChunks, failures, rejectedSamples, unitMismatch: null });
+  return { byYear, requestedChunks, loadedChunks, failures, rejectedSamples, unitMismatch: null };
 }
 
 function selectRepresentativeChunksForYears(
@@ -750,10 +667,6 @@ export async function getCmip6Catalog(opts?: {
   return payload;
 }
 
-/**
- * `variables` opts into optional variables beyond the core pair (tas, pr). Optional
- * variables are never fetched speculatively: each one costs extra upstream chunk reads.
- */
 export async function extractCmip6Projection(params: {
   modelId?: string;
   ssp?: string;
@@ -761,12 +674,9 @@ export async function extractCmip6Projection(params: {
   targetName: string;
   lat: number;
   lon: number;
-  variables?: string[];
   apiKey?: string;
   fetchImpl?: typeof fetch;
 }): Promise<Cmip6ExtractionPayload> {
-  const startedAt = Date.now();
-  cmip6Metrics.projectionRuns += 1;
   const apiKey = getDestineApiKey(params.apiKey);
   if (!apiKey) {
     throw new Error('DESTINE_EDH_API_KEY is not configured on the server.');
@@ -792,12 +702,7 @@ export async function extractCmip6Projection(params: {
   const expIdx = Math.max(0, availableSsps.indexOf(activeSsp));
 
   const cell = findNearestGridCell(scenMeta.lats, scenMeta.lons, params.lat, params.lon);
-  const variablesKey = (params.variables ?? [])
-    .map((name) => name.trim())
-    .filter(Boolean)
-    .sort()
-    .join('+');
-  const cacheKey = `${spec.modelId}:${activeSsp}:${cell.gridLat},${cell.gridLon}:${variablesKey}`;
+  const cacheKey = `${spec.modelId}:${activeSsp}:${cell.gridLat},${cell.gridLon}`;
   const cached = extractionCache.get(cacheKey);
   if (cached && Date.now() < cached.expiresAt) {
     return {
@@ -826,21 +731,21 @@ export async function extractCmip6Projection(params: {
     [2025, 2035, 2050, 2070, 2090]
   );
 
-  const coreVars = CMIP6_CORE_VARIABLES;
-  const publishedIn = (name: string): boolean =>
-    Boolean(histMeta.varShapes[name] && scenMeta.varShapes[name]);
-
-  const requestedOptional = (params.variables ?? [])
-    .map((name) => name.trim())
-    .filter(
-      (name) => name.length > 0 && !coreVars.includes(name) && CMIP6_VARIABLE_SPECS[name] !== undefined
-    );
-  const optionalAvailable = requestedOptional.filter(publishedIn);
-  const candidateVars: string[] = [...coreVars.filter(publishedIn), ...optionalAvailable];
-  const missingVariables = [...coreVars, ...requestedOptional].filter(
-    (name) => !candidateVars.includes(name)
+  const coreVars = ['tas', 'pr'] as const;
+  const optVars = ['tasmax', 'rsds', 'hurs'] as const;
+  const candidateVars = [...coreVars, ...optVars].filter(
+    (v) => histMeta.varShapes[v] && scenMeta.varShapes[v]
   );
-  const windVar = candidateVars.find((name) => name === 'sfcWind' || name === 'sfcWindmax') ?? null;
+  const missingVariables = [...coreVars, ...optVars].filter(
+    (v) => !(histMeta.varShapes[v] && scenMeta.varShapes[v])
+  );
+  const windVar =
+    histMeta.varShapes.sfcWind && scenMeta.varShapes.sfcWind
+      ? 'sfcWind'
+      : histMeta.varShapes.sfcWindmax && scenMeta.varShapes.sfcWindmax
+      ? 'sfcWindmax'
+      : null;
+  if (windVar) candidateVars.push(windVar as (typeof coreVars)[number]);
 
   const [histResults, scenResults] = await Promise.all([
     Promise.all(
@@ -1171,7 +1076,6 @@ export async function extractCmip6Projection(params: {
     extractionCache.set(cacheKey, { expiresAt: Date.now() + CMIP6_CACHE_TTL_MS, payload });
   }
   recordDestineRequestSuccess(spec.scenarioItemId);
-  cmip6Metrics.lastProjectionMs = Date.now() - startedAt;
   return payload;
 }
 
@@ -1184,8 +1088,6 @@ export async function extractCmip6Ensemble(params: {
   apiKey?: string;
   fetchImpl?: typeof fetch;
 }): Promise<Cmip6EnsemblePayload> {
-  const startedAt = Date.now();
-  cmip6Metrics.ensembleRuns += 1;
   const apiKey = getDestineApiKey(params.apiKey);
   if (!apiKey) {
     throw new Error('DESTINE_EDH_API_KEY is not configured on the server.');
@@ -1209,10 +1111,8 @@ export async function extractCmip6Ensemble(params: {
   type MemberOutcome =
     | { ok: true; member: Cmip6EnsembleModelMember }
     | { ok: false; rejection: Cmip6EnsembleRejection };
-  const membersRaw = await mapWithConcurrency(
-    eligible,
-    readCmip6EnsembleConcurrency(),
-    async (spec): Promise<MemberOutcome | null> => {
+  const membersRaw = await Promise.all(
+    eligible.map(async (spec): Promise<MemberOutcome | null> => {
       try {
         const [histMeta, scenMeta] = await Promise.all([
           ensureCmip6StoreMeta(spec.historicalItemId, authHeader, fetchImpl),
@@ -1333,7 +1233,7 @@ export async function extractCmip6Ensemble(params: {
           },
         };
       }
-    }
+    })
   );
 
   const outcomes = membersRaw.filter((outcome): outcome is MemberOutcome => outcome !== null);
@@ -1402,6 +1302,5 @@ export async function extractCmip6Ensemble(params: {
   if (payload.dataQuality.status === 'complete') {
     ensembleCache.set(cacheKey, { expiresAt: Date.now() + CMIP6_CACHE_TTL_MS, payload });
   }
-  cmip6Metrics.lastEnsembleMs = Date.now() - startedAt;
   return payload;
 }
