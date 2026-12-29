@@ -592,28 +592,6 @@ export interface Cmip6AnnualPoint {
   precipAnomalyVsHistPct: number | null;
 }
 
-export type Cmip6DataQualityStatus = 'complete' | 'partial' | 'insufficient';
-
-export interface Cmip6VariableQuality {
-  variable: string;
-  units: string;
-  requestedChunks: number;
-  loadedChunks: number;
-  failedChunks: number;
-  yearsRetrieved: number;
-  rejectedSamples: number;
-  complete: boolean;
-  failureReasons: string[];
-}
-
-export interface Cmip6DataQuality {
-  status: Cmip6DataQualityStatus;
-  coreVariables: string[];
-  coreVariablesComplete: boolean;
-  variables: Cmip6VariableQuality[];
-  issues: string[];
-}
-
 export interface Cmip6ExtractionPayload {
   modelId: string;
   ssp: string;
@@ -648,7 +626,6 @@ export interface Cmip6ExtractionPayload {
     biasAdjustmentNotice: string;
     uncertaintyNotice: string;
   };
-  dataQuality: Cmip6DataQuality;
   fetchedAt: string;
   cached: boolean;
 }
@@ -665,12 +642,6 @@ export interface Cmip6EnsembleModelMember {
   lateCenturyPrecipDeltaPct: number | null;
 }
 
-export interface Cmip6EnsembleRejection {
-  modelId: string;
-  kind: 'entitlement' | 'unavailable' | 'invalid' | 'incomplete';
-  reason: string;
-}
-
 export interface Cmip6EnsemblePayload {
   ssp: string;
   targetId: string;
@@ -680,7 +651,6 @@ export interface Cmip6EnsemblePayload {
   commonVariables: string[];
   modelsEvaluated: number;
   members: Cmip6EnsembleModelMember[];
-  rejectedMembers: Cmip6EnsembleRejection[];
   ensembleSummary: {
     midCenturyTempDeltaMeanC: number | null;
     midCenturyTempDeltaRangeC: [number, number] | null;
@@ -690,12 +660,6 @@ export interface Cmip6EnsemblePayload {
     lateCenturyTempDeltaRangeC: [number, number] | null;
     lateCenturyPrecipDeltaMeanPct: number | null;
     lateCenturyPrecipDeltaRangePct: [number, number] | null;
-  };
-  dataQuality: {
-    status: Cmip6DataQualityStatus;
-    validMembers: number;
-    rejectedMembers: number;
-    issues: string[];
   };
   disclaimer: string;
   fetchedAt: string;
