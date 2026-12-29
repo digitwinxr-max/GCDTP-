@@ -247,7 +247,8 @@ function safeTarget(url: string): string {
 }
 
 // Headers that only affect transport framing or tracing. They never change the response
-// body, so excluding them keeps equivalent requests deduplicable.
+// body, so excluding them keeps equivalent requests deduplicable. user-agent is NOT in
+// this set: upstreams may serve different representations per client.
 const TRANSPORT_ONLY_HEADERS = new Set([
   'accept-encoding',
   'connection',
@@ -261,7 +262,6 @@ const TRANSPORT_ONLY_HEADERS = new Set([
   'trailer',
   'transfer-encoding',
   'upgrade',
-  'user-agent',
   'traceparent',
   'tracestate',
   'x-request-id',
@@ -323,12 +323,18 @@ function bodyFingerprint(body: RequestInit['body']): string | null {
 /**
  * Identity of an in-flight request for single-flight purposes. Returns null when the
  * request must not be shared (non-GET, or a body that cannot be fingerprinted).
+ *
+ * The caller's timeout and operation deadline are part of the identity: sharing work
+ * between callers with different budgets would let one caller's timeout expire for the
+ * other. The AbortSignal is deliberately absent - callers keep independent cancellation.
  */
 function buildSingleFlightKey(
   method: string,
   url: string,
   init: RequestInit,
-  fetchImpl: typeof fetch
+  fetchImpl: typeof fetch,
+  timeoutMs: number,
+  deadlineAt: number | undefined
 ): string | null {
   if (method !== 'GET') return null;
   const body = bodyFingerprint(init.body);
@@ -348,6 +354,8 @@ function buildSingleFlightKey(
     headers,
     `body=${body}`,
     ...RESPONSE_AFFECTING_OPTIONS.map((name) => `${name}=${String(init[name] ?? '')}`),
+    `timeout=${timeoutMs}`,
+    `deadline=${deadlineAt ?? 0}`,
     `impl=${fetchImplementationId(fetchImpl)}`,
   ].join('\n');
   return sha256Hex(material);
@@ -375,13 +383,25 @@ function createMetrics(): DestineManagerMetrics {
   };
 }
 
+/**
+ * One upstream request shared by every caller with the same fingerprint. The controller
+ * belongs to the manager, never to a caller, so a single caller's AbortSignal cannot
+ * cancel work another caller still needs.
+ */
+interface SharedRequest {
+  key: string;
+  controller: AbortController;
+  waiters: number;
+  promise: Promise<BufferedResponse>;
+}
+
 export class DestineRequestManager {
   private config: DestineRequestManagerConfig;
   private readonly deps: DestineRequestManagerDeps;
   private global: Semaphore;
   private readonly hostSemaphores = new Map<string, Semaphore>();
   private readonly hostTotals = new Map<string, number>();
-  private readonly inflight = new Map<string, Promise<BufferedResponse>>();
+  private readonly inflight = new Map<string, SharedRequest>();
   private metrics = createMetrics();
   private activeCount = 0;
 
@@ -437,24 +457,97 @@ export class DestineRequestManager {
     const deadlineAt = getDestineOperationContext()?.deadlineAt;
     this.assertDeadline(deadlineAt);
 
-    const key = buildSingleFlightKey(method, url, init, fetchImpl);
+    const key = buildSingleFlightKey(method, url, init, fetchImpl, timeoutMs, deadlineAt);
     if (key === null) {
       return this.toResponse(await this.execute(url, init, fetchImpl, timeoutMs, deadlineAt, options));
     }
 
+    const shared = this.obtainSharedRequest(key, url, init, fetchImpl, timeoutMs, deadlineAt, options);
+    return this.toResponse(await this.awaitSharedRequest(shared, init.signal ?? undefined));
+  }
+
+  private obtainSharedRequest(
+    key: string,
+    url: string,
+    init: RequestInit,
+    fetchImpl: typeof fetch,
+    timeoutMs: number,
+    deadlineAt: number | undefined,
+    options: DestineRequestOptions
+  ): SharedRequest {
     const existing = this.inflight.get(key);
     if (existing) {
       this.metrics.dedupedRequests += 1;
-      return this.toResponse(await existing);
+      return existing;
     }
 
-    const promise = this.execute(url, init, fetchImpl, timeoutMs, deadlineAt, options);
-    this.inflight.set(key, promise);
-    try {
-      return this.toResponse(await promise);
-    } finally {
-      if (this.inflight.get(key) === promise) this.inflight.delete(key);
-    }
+    const controller = new AbortController();
+    const shared: SharedRequest = {
+      key,
+      controller,
+      waiters: 0,
+      promise: this.execute(url, { ...init, signal: controller.signal }, fetchImpl, timeoutMs, deadlineAt, options),
+    };
+    this.inflight.set(key, shared);
+    // The upstream request may outlive every waiter; its rejection is handled here too.
+    shared.promise
+      .finally(() => {
+        if (this.inflight.get(key) === shared) this.inflight.delete(key);
+      })
+      .catch(() => undefined);
+    return shared;
+  }
+
+  /**
+   * Waits for shared work while honouring this caller's own AbortSignal. Aborting detaches
+   * only this caller; the upstream request is aborted once the last waiter has left, which
+   * preserves single-caller cancellation without letting one caller cancel another.
+   */
+  private awaitSharedRequest(
+    shared: SharedRequest,
+    callerSignal: AbortSignal | undefined
+  ): Promise<BufferedResponse> {
+    shared.waiters += 1;
+
+    return new Promise<BufferedResponse>((resolve, reject) => {
+      let settled = false;
+      let onAbort: () => void = () => undefined;
+
+      const detach = () => {
+        if (callerSignal) callerSignal.removeEventListener('abort', onAbort);
+      };
+
+      const finish = (settle: () => void) => {
+        if (settled) return;
+        settled = true;
+        detach();
+        shared.waiters -= 1;
+        settle();
+      };
+
+      onAbort = () => {
+        finish(() => {
+          if (shared.waiters <= 0) {
+            if (this.inflight.get(shared.key) === shared) this.inflight.delete(shared.key);
+            shared.controller.abort();
+          }
+          reject(new DestineRequestError('aborted', 'DestinE request aborted by caller.'));
+        });
+      };
+
+      if (callerSignal) {
+        callerSignal.addEventListener('abort', onAbort, { once: true });
+        if (callerSignal.aborted) {
+          onAbort();
+          return;
+        }
+      }
+
+      shared.promise.then(
+        (value) => finish(() => resolve(value)),
+        (error) => finish(() => reject(error))
+      );
+    });
   }
 
   private async execute(

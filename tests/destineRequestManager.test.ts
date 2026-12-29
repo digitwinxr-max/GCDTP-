@@ -802,6 +802,209 @@ test('boot-time configuration reload applies environment overrides safely', asyn
   }
 });
 
+// Models a real fetch: the promise settles only when the gate opens, and rejects as soon
+// as the signal handed to the transport is aborted.
+function gatedFetch(
+  gate: Promise<void>,
+  body: string,
+  onCall?: (signal: AbortSignal | undefined) => void
+): typeof fetch {
+  return (_input, init) =>
+    new Promise<Response>((resolve, reject) => {
+      const signal = init?.signal ?? undefined;
+      onCall?.(signal);
+      if (signal) {
+        const abortError = () => Object.assign(new Error('aborted'), { name: 'AbortError' });
+        if (signal.aborted) {
+          reject(abortError());
+          return;
+        }
+        signal.addEventListener('abort', () => reject(abortError()), { once: true });
+      }
+      gate.then(() => resolve(jsonResponse(body)));
+    });
+}
+
+test('single-flight: different caller timeouts are never shared', async () => {
+  const manager = new DestineRequestManager();
+  const gate = createGate();
+  let calls = 0;
+  const impl = gatedFetch(gate.promise, 'body', () => {
+    calls += 1;
+  });
+
+  const url = 'https://api.example.test/sf/timeout';
+  const short = manager.request(url, {}, impl, 5_000);
+  const long = manager.request(url, {}, impl, 9_000);
+
+  await waitFor(() => calls === 2, 'both timeouts dispatched');
+  assert.equal(inflightKeys(manager).length, 2, 'different budgets must not share an entry');
+
+  gate.open();
+  await Promise.all([short, long]);
+  assert.equal(calls, 2);
+  assert.equal(manager.getMetrics().dedupedRequests, 0);
+});
+
+test('single-flight: different operation deadlines are never shared', async () => {
+  const manager = new DestineRequestManager();
+  const gate = createGate();
+  let calls = 0;
+  const impl = gatedFetch(gate.promise, 'body', () => {
+    calls += 1;
+  });
+
+  const url = 'https://api.example.test/sf/deadline';
+  const near = runWithDestineDeadline(30_000, () => manager.request(url, {}, impl, 5_000));
+  const far = runWithDestineDeadline(60_000, () => manager.request(url, {}, impl, 5_000));
+
+  await waitFor(() => calls === 2, 'both deadlines dispatched');
+  assert.equal(inflightKeys(manager).length, 2, 'different deadlines must not share an entry');
+
+  gate.open();
+  await Promise.all([near, far]);
+  assert.equal(calls, 2);
+  assert.equal(manager.getMetrics().dedupedRequests, 0);
+});
+
+test('single-flight: the first caller aborting leaves shared work running for the second', async () => {
+  const manager = new DestineRequestManager();
+  const gate = createGate();
+  let calls = 0;
+  let upstreamSignal: AbortSignal | undefined;
+  const impl = gatedFetch(gate.promise, 'shared-body', (signal) => {
+    calls += 1;
+    upstreamSignal = signal;
+  });
+
+  const firstCaller = new AbortController();
+  const secondCaller = new AbortController();
+  const url = 'https://api.example.test/sf/abort-first';
+
+  const first = manager.request(url, { signal: firstCaller.signal }, impl, 5_000);
+  const second = manager.request(url, { signal: secondCaller.signal }, impl, 5_000);
+
+  await waitFor(() => calls === 1, 'shared upstream call');
+  assert.equal(manager.getMetrics().dedupedRequests, 1, 'signals must not prevent deduplication');
+
+  firstCaller.abort();
+  await assert.rejects(first, (error: unknown) => {
+    assert.ok(error instanceof DestineRequestError);
+    assert.equal(error.kind, 'aborted');
+    return true;
+  });
+
+  assert.equal(upstreamSignal?.aborted, false, 'one caller aborting must not abort shared work');
+
+  gate.open();
+  const secondResponse = await second;
+  assert.equal(secondResponse.status, 200);
+  assert.equal(await secondResponse.text(), 'shared-body');
+  assert.equal(calls, 1);
+});
+
+test('single-flight: the second caller aborting does not cancel the first', async () => {
+  const manager = new DestineRequestManager();
+  const gate = createGate();
+  let calls = 0;
+  let upstreamSignal: AbortSignal | undefined;
+  const impl = gatedFetch(gate.promise, 'shared-body', (signal) => {
+    calls += 1;
+    upstreamSignal = signal;
+  });
+
+  const firstCaller = new AbortController();
+  const secondCaller = new AbortController();
+  const url = 'https://api.example.test/sf/abort-second';
+
+  const first = manager.request(url, { signal: firstCaller.signal }, impl, 5_000);
+  const second = manager.request(url, { signal: secondCaller.signal }, impl, 5_000);
+
+  await waitFor(() => calls === 1, 'shared upstream call');
+  secondCaller.abort();
+
+  await assert.rejects(second, (error: unknown) => {
+    assert.ok(error instanceof DestineRequestError);
+    assert.equal(error.kind, 'aborted');
+    return true;
+  });
+  assert.equal(upstreamSignal?.aborted, false, 'the surviving caller must keep its work');
+
+  gate.open();
+  const firstResponse = await first;
+  assert.equal(await firstResponse.text(), 'shared-body');
+  assert.equal(calls, 1);
+});
+
+test('single-flight: the upstream request is aborted once the last waiter leaves', async () => {
+  const manager = new DestineRequestManager();
+  const gate = createGate();
+  let calls = 0;
+  let upstreamSignal: AbortSignal | undefined;
+  const impl = gatedFetch(gate.promise, 'body', (signal) => {
+    calls += 1;
+    upstreamSignal = signal;
+  });
+
+  const caller = new AbortController();
+  const pending = manager.request('https://api.example.test/sf/abort-last', { signal: caller.signal }, impl, 5_000);
+
+  await waitFor(() => calls === 1, 'upstream dispatched');
+  caller.abort();
+
+  await assert.rejects(pending, (error: unknown) => {
+    assert.ok(error instanceof DestineRequestError);
+    assert.equal(error.kind, 'aborted');
+    return true;
+  });
+  await waitFor(() => upstreamSignal?.aborted === true, 'upstream abort after last waiter left');
+  assert.deepEqual(inflightKeys(manager), [], 'the abandoned entry must not be reused');
+});
+
+test('single-flight: different user-agent headers are never shared', async () => {
+  const manager = new DestineRequestManager();
+  const gate = createGate();
+  let calls = 0;
+  const impl = gatedFetch(gate.promise, 'body', () => {
+    calls += 1;
+  });
+
+  const url = 'https://api.example.test/sf/user-agent';
+  const first = manager.request(url, { headers: { 'User-Agent': 'gcdtp-client/1.0' } }, impl, 5_000);
+  const second = manager.request(url, { headers: { 'User-Agent': 'gcdtp-client/2.0' } }, impl, 5_000);
+
+  await waitFor(() => calls === 2, 'both user agents dispatched');
+  gate.open();
+  await Promise.all([first, second]);
+  assert.equal(calls, 2, 'user-agent can change the representation and must isolate callers');
+});
+
+test('single-flight: equivalent callers with distinct signals still deduplicate', async () => {
+  const manager = new DestineRequestManager();
+  const gate = createGate();
+  let calls = 0;
+  const impl = gatedFetch(gate.promise, 'shared-body', () => {
+    calls += 1;
+  });
+
+  const firstCaller = new AbortController();
+  const secondCaller = new AbortController();
+  const url = 'https://api.example.test/sf/equivalent-signals';
+  const init = { headers: { 'User-Agent': 'gcdtp-client/1.0', Accept: 'application/json' } };
+
+  const first = manager.request(url, { ...init, signal: firstCaller.signal }, impl, 5_000);
+  const second = manager.request(url, { ...init, signal: secondCaller.signal }, impl, 5_000);
+
+  await waitFor(() => calls === 1, 'single shared upstream call');
+  assert.equal(manager.getMetrics().dedupedRequests, 1);
+
+  gate.open();
+  const [a, b] = await Promise.all([first, second]);
+  assert.equal(await a.text(), 'shared-body');
+  assert.equal(await b.text(), 'shared-body');
+  assert.equal(calls, 1);
+});
+
 test('fetchWithTimeout routes every upstream call through the shared manager', async () => {
   resetDestineRequestManager();
   let active = 0;
