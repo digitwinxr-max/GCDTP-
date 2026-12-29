@@ -13,6 +13,7 @@ import {
   queryOverpassWithFailover,
 } from './src/utils/osmContextService.ts';
 import { requireIngestKey, requireOperator, resolveAuthIdentity } from './server/auth.ts';
+import { destineAccess } from './server/destineAccess.ts';
 import {
   activateAllSources,
   queryAssetEoScenes,
@@ -1045,7 +1046,7 @@ async function startServer() {
     }
   });
 
-  app.get('/api/destine/status', async (req, res) => {
+  app.get('/api/destine/status', ...destineAccess('status'), async (req, res) => {
     try {
       const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
       const db = getDbAdapter();
@@ -1062,7 +1063,7 @@ async function startServer() {
     }
   });
 
-  app.get('/api/destine/climate', async (req, res) => {
+  app.get('/api/destine/climate', ...destineAccess('climate'), async (req, res) => {
     try {
       const latParam = typeof req.query.lat === 'string' ? Number(req.query.lat) : NaN;
       const lonParam = typeof req.query.lon === 'string' ? Number(req.query.lon) : NaN;
@@ -1117,7 +1118,7 @@ async function startServer() {
     }
   });
 
-  app.get('/api/destine/grid', async (req, res) => {
+  app.get('/api/destine/grid', ...destineAccess('grid'), async (req, res) => {
     try {
       const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
       const grid = await extractDestineEra5Grid({ forceRefresh });
@@ -1129,7 +1130,7 @@ async function startServer() {
     }
   });
 
-  app.get('/api/destine/capabilities', async (req, res) => {
+  app.get('/api/destine/capabilities', ...destineAccess('capabilities'), async (req, res) => {
     try {
       const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
       const payload = await discoverDestineCapabilities({ forceRefresh });
@@ -1139,7 +1140,7 @@ async function startServer() {
     }
   });
 
-  app.get('/api/destine/cmip6/catalog', async (_req, res) => {
+  app.get('/api/destine/cmip6/catalog', ...destineAccess('catalog'), async (_req, res) => {
     try {
       const catalog = await getCmip6Catalog();
       return res.json(catalog);
@@ -1148,7 +1149,7 @@ async function startServer() {
     }
   });
 
-  app.get('/api/destine/cmip6/extract', async (req, res) => {
+  app.get('/api/destine/cmip6/extract', ...destineAccess('cmip6-extract'), async (req, res) => {
     try {
       const db = getDbAdapter();
       await db.init();
@@ -1196,7 +1197,7 @@ async function startServer() {
     }
   });
 
-  app.get('/api/destine/cmip6/ensemble', async (req, res) => {
+  app.get('/api/destine/cmip6/ensemble', ...destineAccess('cmip6-ensemble'), async (req, res) => {
     try {
       const db = getDbAdapter();
       await db.init();
@@ -1227,7 +1228,7 @@ async function startServer() {
     }
   });
 
-  app.get('/api/destine/terrain', async (req, res) => {
+  app.get('/api/destine/terrain', ...destineAccess('terrain'), async (req, res) => {
     try {
       const db = getDbAdapter();
       await db.init();
@@ -1263,7 +1264,7 @@ async function startServer() {
     }
   });
 
-  app.get('/api/destine/sector/:sector', async (req, res) => {
+  app.get('/api/destine/sector/:sector', ...destineAccess('sector'), async (req, res) => {
     try {
       const rawSector = String(req.params.sector || '').toLowerCase();
       if (!['mining', 'agriculture', 'energy', 'water'].includes(rawSector)) {
