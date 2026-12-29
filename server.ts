@@ -14,6 +14,7 @@ import {
 } from './src/utils/osmContextService.ts';
 import { requireIngestKey, requireOperator, resolveAuthIdentity } from './server/auth.ts';
 import { destineAccess } from './server/destineAccess.ts';
+import { reloadDestineRequestManagerConfig } from './server/destineRequestManager.ts';
 import {
   activateAllSources,
   queryAssetEoScenes,
@@ -76,6 +77,9 @@ const envLocalPath = path.resolve(process.cwd(), '.env.local');
 if (fs.existsSync(envLocalPath)) {
   dotenv.config({ path: envLocalPath, override: true });
 }
+// The request manager module is evaluated before this point, so its environment-derived
+// configuration is re-read here; defaults and retry policy are unchanged.
+reloadDestineRequestManagerConfig();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);

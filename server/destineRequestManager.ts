@@ -651,3 +651,14 @@ export function resetDestineRequestManager(
 ): void {
   destineRequestManager.reset(config);
 }
+
+/**
+ * This module is evaluated before server.ts loads .env/.env.local, so the singleton is
+ * constructed with defaults. Startup must call this once configuration is available.
+ * Safe only while idle (no in-flight requests), which is the case during boot.
+ */
+export function reloadDestineRequestManagerConfig(
+  config: Partial<DestineRequestManagerConfig> = readDestineRequestManagerConfig()
+): void {
+  destineRequestManager.reset(config);
+}
