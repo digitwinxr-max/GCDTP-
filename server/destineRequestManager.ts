@@ -65,6 +65,8 @@ export interface DestineManagerMetrics {
   dedupedRequests: number;
   rateLimited429: number;
   retryAfterHonored: number;
+  cooldownWaits: number;
+  cooldownMs: number;
   authFailures: number;
   timeouts: number;
   deadlineExceeded: number;
@@ -457,6 +459,8 @@ function createMetrics(): DestineManagerMetrics {
     dedupedRequests: 0,
     rateLimited429: 0,
     retryAfterHonored: 0,
+    cooldownWaits: 0,
+    cooldownMs: 0,
     authFailures: 0,
     timeouts: 0,
     deadlineExceeded: 0,
@@ -487,6 +491,8 @@ export class DestineRequestManager {
   private readonly hostSemaphores = new Map<string, Semaphore>();
   private readonly hostTotals = new Map<string, number>();
   private readonly inflight = new Map<string, SharedRequest>();
+  /** Host-level pause after an upstream rate limit, so every waiter backs off together. */
+  private readonly hostCooldownUntil = new Map<string, number>();
   private metrics = createMetrics();
   private activeCount = 0;
   private activeInteractive = 0;
@@ -533,6 +539,7 @@ export class DestineRequestManager {
   /** Test/ops hook: clears single-flight state and counters. Must not be called while requests are active. */
   reset(config: Partial<DestineRequestManagerConfig> = {}): void {
     this.inflight.clear();
+    this.hostCooldownUntil.clear();
     this.hostSemaphores.clear();
     this.hostTotals.clear();
     this.metrics = createMetrics();
@@ -714,10 +721,17 @@ export class DestineRequestManager {
     const host = safeHost(url);
     const signal = init.signal ?? undefined;
     let attempt = 0;
+    // A request that already slept through a cooldown must not sleep the same window twice.
+    let cooldownAcknowledgedUntil = 0;
 
     for (;;) {
       this.assertDeadline(deadlineAt);
       this.throwIfAborted(signal);
+      const cooldownUntil = this.hostCooldownUntil.get(host) ?? 0;
+      if (cooldownUntil > cooldownAcknowledgedUntil) {
+        await this.waitForHostCooldown(host, deadlineAt, signal);
+        cooldownAcknowledgedUntil = cooldownUntil;
+      }
 
       if (
         this.global.activeCount >= this.config.globalConcurrency &&
@@ -781,8 +795,17 @@ export class DestineRequestManager {
         if (attempt >= this.config.maxRetries) return response;
 
         const waitMs = this.retryWaitFor(response, attempt);
-        if (waitMs === null) return response;
+        if (waitMs === null) {
+          // Retry-After is longer than we are willing to wait: stop retrying, but still
+          // hold other waiters off the host so they do not walk into the same limit.
+          this.extendHostCooldown(host, this.config.maxRetryAfterMs);
+          return response;
+        }
+        if (response.status === 429 || response.status === 503) {
+          this.extendHostCooldown(host, waitMs);
+        }
         await this.sleepFor(waitMs, deadlineAt, url, signal);
+        cooldownAcknowledgedUntil = this.hostCooldownUntil.get(host) ?? 0;
         attempt += 1;
         this.metrics.retriedAttempts += 1;
         continue;
@@ -909,6 +932,34 @@ export class DestineRequestManager {
     const capped = Math.min(this.config.maxBackoffMs, exponential);
     const jitter = 0.8 + this.deps.random() * 0.4;
     return Math.max(0, Math.round(capped * jitter));
+  }
+
+  private extendHostCooldown(host: string, waitMs: number): void {
+    const until = this.deps.now() + Math.max(0, waitMs);
+    const current = this.hostCooldownUntil.get(host) ?? 0;
+    if (until > current) this.hostCooldownUntil.set(host, until);
+  }
+
+  /** True while the host is paused after a rate limit. Exposed for diagnostics. */
+  hostCooldownRemainingMs(host: string): number {
+    const until = this.hostCooldownUntil.get(host) ?? 0;
+    return Math.max(0, until - this.deps.now());
+  }
+
+  /**
+   * Every waiter for a cooled-down host sleeps the same window instead of each one
+   * discovering the limit on its own, which turns a 429 burst into a single pause.
+   */
+  private async waitForHostCooldown(
+    host: string,
+    deadlineAt: number | undefined,
+    signal: AbortSignal | undefined
+  ): Promise<void> {
+    const remaining = this.hostCooldownRemainingMs(host);
+    if (remaining <= 0) return;
+    this.metrics.cooldownWaits += 1;
+    this.metrics.cooldownMs += remaining;
+    await this.sleepFor(remaining, deadlineAt, `cooldown:${host}`, signal);
   }
 
   private retryWaitFor(response: BufferedResponse, attempt: number): number | null {

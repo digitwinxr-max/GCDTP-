@@ -62,6 +62,28 @@ export function resetDestineAccessState(): void {
   hitsByIdentity.clear();
 }
 
+/** Read-only view of what the DestinE policy currently enforces, for diagnostics. */
+export function getDestineAccessSnapshot(): {
+  policyEnabled: boolean;
+  trackedIdentities: number;
+  buckets: Record<string, { category: string; max: number; windowSec: number }>;
+} {
+  const buckets: Record<string, { category: string; max: number; windowSec: number }> = {};
+  for (const bucket of Object.keys(BUCKET_POLICIES) as DestineBucket[]) {
+    const policy = getDestineBucketPolicy(bucket);
+    buckets[bucket] = {
+      category: policy.category,
+      max: policy.max,
+      windowSec: Math.round(policy.windowMs / 1000),
+    };
+  }
+  return {
+    policyEnabled: !isPolicyDisabled(),
+    trackedIdentities: hitsByIdentity.size,
+    buckets,
+  };
+}
+
 export function getDestineBucketPolicy(bucket: DestineBucket): DestineBucketPolicy {
   const base = BUCKET_POLICIES[bucket];
   return { ...base, max: scaledMax(base.max) };

@@ -1,4 +1,5 @@
 import express from 'express';
+import type { Response as ExpressResponse } from 'express';
 import compression from 'compression';
 import crypto from 'crypto';
 import fs from 'fs';
@@ -13,8 +14,13 @@ import {
   queryOverpassWithFailover,
 } from './src/utils/osmContextService.ts';
 import { requireIngestKey, requireOperator, resolveAuthIdentity } from './server/auth.ts';
-import { destineAccess } from './server/destineAccess.ts';
-import { reloadDestineRequestManagerConfig } from './server/destineRequestManager.ts';
+import { destineAccess, getDestineAccessSnapshot } from './server/destineAccess.ts';
+import {
+  DestineRequestError,
+  destineRequestManager,
+  getDestineManagerMetrics,
+  reloadDestineRequestManagerConfig,
+} from './server/destineRequestManager.ts';
 import {
   activateAllSources,
   queryAssetEoScenes,
@@ -44,6 +50,7 @@ import {
   checkDestineStatus,
   extractDestineEra5Climate,
   extractDestineEra5Grid,
+  getDestineRequestMetrics,
   sanitizeDestineError,
 } from './server/destineEdh.ts';
 import { discoverDestineCapabilities } from './server/destineRegistry.ts';
@@ -1050,6 +1057,23 @@ async function startServer() {
     }
   });
 
+  // Operational view of the DestinE scheduler: queue depth by class, rate limits and
+  // cooldowns. Read-only and cheap, so it can be polled while an extraction runs.
+  app.get('/api/destine/diagnostics', requireOperator, async (_req, res) => {
+    const metrics = getDestineManagerMetrics();
+    const hosts = Object.keys(metrics.byHost);
+    res.json({
+      checkedAt: new Date().toISOString(),
+      config: destineRequestManager.getConfig(),
+      manager: metrics,
+      cooldowns: Object.fromEntries(
+        hosts.map((host) => [host, destineRequestManager.hostCooldownRemainingMs(host)])
+      ),
+      access: getDestineAccessSnapshot(),
+      requestMetrics: getDestineRequestMetrics(),
+    });
+  });
+
   app.get('/api/destine/status', ...destineAccess('status'), async (req, res) => {
     try {
       const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
@@ -1066,6 +1090,32 @@ async function startServer() {
       res.status(500).json({ error: sanitizeDestineError(err) });
     }
   });
+
+  const sendDestineRouteError = (res: ExpressResponse, err: unknown): ExpressResponse => {
+    if (err instanceof DestineRequestError) {
+      if (err.kind === 'rate-limit') {
+        const retryAfterSec = err.retryAfterSec ?? 60;
+        res.setHeader('Retry-After', String(retryAfterSec));
+        return res.status(429).json({
+          error: sanitizeDestineError(err),
+          code: 'DESTINE_UPSTREAM_RATE_LIMITED',
+          retryAfterSec,
+        });
+      }
+      if (err.kind === 'deadline' || err.kind === 'timeout') {
+        return res.status(504).json({ error: sanitizeDestineError(err), code: 'DESTINE_TIMEOUT' });
+      }
+      if (err.kind === 'aborted') {
+        return res.status(499).json({ error: 'DestinE request cancelled by the client.', code: 'DESTINE_ABORTED' });
+      }
+      if (err.kind === 'queue-full') {
+        res.setHeader('Retry-After', '5');
+        return res.status(503).json({ error: sanitizeDestineError(err), code: 'DESTINE_QUEUE_FULL' });
+      }
+    }
+    const msg = sanitizeDestineError(err);
+    return res.status(/not configured/i.test(msg) ? 503 : 502).json({ error: msg });
+  };
 
   app.get('/api/destine/climate', ...destineAccess('climate'), async (req, res) => {
     try {
@@ -1116,9 +1166,7 @@ async function startServer() {
       });
       return res.json(climate);
     } catch (err) {
-      const msg = sanitizeDestineError(err);
-      const status = /not configured/i.test(msg) ? 503 : 502;
-      return res.status(status).json({ error: msg });
+      return sendDestineRouteError(res, err);
     }
   });
 
@@ -1128,9 +1176,7 @@ async function startServer() {
       const grid = await extractDestineEra5Grid({ forceRefresh });
       return res.json(grid);
     } catch (err) {
-      const msg = sanitizeDestineError(err);
-      const status = /not configured/i.test(msg) ? 503 : 502;
-      return res.status(status).json({ error: msg });
+      return sendDestineRouteError(res, err);
     }
   });
 
@@ -1140,7 +1186,7 @@ async function startServer() {
       const payload = await discoverDestineCapabilities({ forceRefresh });
       return res.json(payload);
     } catch (err) {
-      return res.status(502).json({ error: sanitizeDestineError(err) });
+      return sendDestineRouteError(res, err);
     }
   });
 
@@ -1149,7 +1195,7 @@ async function startServer() {
       const catalog = await getCmip6Catalog();
       return res.json(catalog);
     } catch (err) {
-      return res.status(502).json({ error: sanitizeDestineError(err) });
+      return sendDestineRouteError(res, err);
     }
   });
 
@@ -1196,8 +1242,7 @@ async function startServer() {
       });
       return res.json(payload);
     } catch (err) {
-      const msg = sanitizeDestineError(err);
-      return res.status(/not configured/i.test(msg) ? 503 : 502).json({ error: msg });
+      return sendDestineRouteError(res, err);
     }
   });
 
@@ -1227,8 +1272,7 @@ async function startServer() {
       });
       return res.json(payload);
     } catch (err) {
-      const msg = sanitizeDestineError(err);
-      return res.status(/not configured/i.test(msg) ? 503 : 502).json({ error: msg });
+      return sendDestineRouteError(res, err);
     }
   });
 
@@ -1263,8 +1307,7 @@ async function startServer() {
       });
       return res.json(payload);
     } catch (err) {
-      const msg = sanitizeDestineError(err);
-      return res.status(/not configured/i.test(msg) ? 503 : 502).json({ error: msg });
+      return sendDestineRouteError(res, err);
     }
   });
 
@@ -1298,8 +1341,7 @@ async function startServer() {
       });
       return res.json(payload);
     } catch (err) {
-      const msg = sanitizeDestineError(err);
-      return res.status(/not configured/i.test(msg) ? 503 : 502).json({ error: msg });
+      return sendDestineRouteError(res, err);
     }
   });
 

@@ -14,7 +14,7 @@ import type {
   Era5MultiVarMonthPoint,
 } from '../src/types/gcdtp.ts';
 import { getDbAdapter } from './db.ts';
-import { destineRequestManager } from './destineRequestManager.ts';
+import { DestineRequestError, destineRequestManager } from './destineRequestManager.ts';
 
 export const DESTINE_STAC_URL = 'https://earthdatahub.destine.eu/api/stac/v1';
 export const DESTINE_API_DOMAIN = 'https://api.earthdatahub.destine.eu';
@@ -268,6 +268,17 @@ export async function fetchWithTimeout(
     if (res.status >= 400 && res.status !== 403) {
       requestMetricsState.failedRequests += 1;
       requestMetricsState.lastError = `HTTP ${res.status} from ${new URL(url).hostname}`;
+    }
+    // A rate limit is not a generic upstream failure: callers must be able to answer the
+    // browser with 429 and the same Retry-After the Earth Data Hub asked for.
+    if (res.status === 429) {
+      const host = new URL(url).hostname;
+      const retryAfterSec = Number(res.headers.get('retry-after'));
+      throw new DestineRequestError('rate-limit', `DestinE upstream rate limit (HTTP 429) at ${host}.`, {
+        status: 429,
+        host,
+        retryAfterSec: Number.isFinite(retryAfterSec) && retryAfterSec > 0 ? retryAfterSec : null,
+      });
     }
     return res;
   } catch (err) {
