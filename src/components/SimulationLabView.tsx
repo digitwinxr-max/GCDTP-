@@ -1465,7 +1465,7 @@ export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
                     onChange={(e) => setTargetScope(e.target.value as 'portfolio' | 'asset')}
                     className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-100 cursor-pointer"
                   >
-                    <option value="portfolio">Whole Botswana Portfolio (10 assets)</option>
+                    <option value="portfolio">Whole Botswana &amp; SADC Portfolio (16 assets)</option>
                     <option value="asset">Single Infrastructure Asset</option>
                   </select>
                 </div>

@@ -94,6 +94,12 @@ const NEEDED_BOUNDARY_BY_ASSET: Record<string, string> = {
     'Botswana Dept. of Environmental Affairs / Okavango Delta Ramsar core boundary GeoJSON',
   'ECO-009': 'Chobe District Council / Dept. of Water Affairs riparian floodplain boundary GeoJSON',
   'TRN-010': 'Kazungula Bridge Authority / Ministry of Transport bridge reserve parcel GeoJSON',
+  'AGR-001': 'Ministry of Agricultural Development / Pandamatenga Commercial Farming Zone parcel GeoJSON',
+  'AGR-002': 'Tuli Block / Kwanantle Farms irrigated block boundary GeoJSON (approximate point registered)',
+  'ENG-002': 'Scatec ASA / BPC Mmadinare Solar Complex site boundary GeoJSON',
+  'ENG-003': 'Sinotswana Green Energy / BPC Jwaneng Solar Power Station site boundary GeoJSON',
+  'REG-NAM-001': 'NamWater / Hardap Irrigation Scheme boundary GeoJSON (regional SADC benchmark)',
+  'REG-ZAF-001': 'De Aar Wind Energy Facility site boundary GeoJSON (regional SADC benchmark)',
 };
 
 export async function computeAssetLinks(assetsInput?: TwinAsset[]): Promise<AssetLinkRecord[]> {
@@ -105,7 +111,7 @@ export async function computeAssetLinks(assetsInput?: TwinAsset[]): Promise<Asse
   const footprintByAsset = new Map(footprints.map((f) => [f.assetId, f]));
 
   const geo = getLineageGeoCache();
-  const hydroEligible = new Set(['WAT-002', 'WAT-004', 'ECO-008', 'ECO-009', 'TRN-010']);
+  const hydroEligible = new Set(['WAT-002', 'WAT-004', 'ECO-008', 'ECO-009', 'TRN-010', 'AGR-001', 'AGR-002', 'REG-NAM-001']);
   const nowIso = new Date().toISOString();
 
   const computed: AssetLinkRecord[] = assets.map((asset) => {

@@ -83,6 +83,25 @@ export interface ProviderSummarySnapshot {
 }
 
 export type RiskLevel = 'low' | 'moderate' | 'high' | 'critical';
+export type GlobeScope = 'botswana' | 'sadc';
+export type AssetTier = 'primary' | 'secondary';
+export type RegionScope = 'botswana' | 'sadc';
+export type SectorPresetId =
+  | 'mining-infrastructure'
+  | 'climate-water'
+  | 'agriculture-food-security'
+  | 'renewable-energy';
+
+export interface AssetCoverageEligibility {
+  botswanaClimateGrid: boolean;
+  chirpsBotswanaMask: boolean;
+  botswanaPolygonRisk: boolean;
+  gaboroneWaterbodyWfs: boolean;
+  globalReanalysisPoint: boolean;
+  globalCmip6Point: boolean;
+  globalTerrainDem: boolean;
+  globalWeatherForecast: boolean;
+}
 
 export interface TwinAsset {
   id: string;
@@ -102,6 +121,14 @@ export interface TwinAsset {
   sensitivityIsPlaceholder: boolean;
   notes: string;
   updatedAt: string;
+  country?: string;
+  regionScope?: RegionScope;
+  assetTier?: AssetTier;
+  sectorTags?: SectorId[];
+  operationalStatus?: string;
+  capacityLabel?: string;
+  coordinateSource?: string;
+  coverageEligibility?: AssetCoverageEligibility;
 }
 
 export interface AssetObservation {

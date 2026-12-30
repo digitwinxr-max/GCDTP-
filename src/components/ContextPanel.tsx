@@ -33,6 +33,11 @@ import {
   formatSatelliteName,
   normalizeFireConfidence,
 } from '../globe/fires';
+import {
+  getAssetCoverageLimitations,
+  getAssetTier,
+  isRegionalAsset,
+} from '../data/assetMetadata';
 import { ChirpsPrecipitationCard } from './ChirpsPrecipitationCard';
 import { DestineClimateChartCard } from './DestineClimateChartCard';
 import { RightTelemetryPanel } from './RightTelemetryPanel';
@@ -327,17 +332,60 @@ export const ContextPanel: React.FC<ContextPanelProps> = ({
               <>
                 <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-3.5 space-y-3">
                   <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <div className="text-xs text-sky-300 font-semibold">Selected asset</div>
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                        <span className="text-sky-300 font-semibold">Selected asset</span>
+                        <span
+                          className={`px-1.5 py-0.5 rounded border text-[10px] font-medium ${
+                            isRegionalAsset(selectedAsset.asset)
+                              ? 'border-sky-500/40 bg-sky-950/60 text-sky-200'
+                              : getAssetTier(selectedAsset.asset) === 'secondary'
+                              ? 'border-slate-700 bg-slate-900 text-slate-300'
+                              : 'border-teal-500/40 bg-teal-950/50 text-teal-200'
+                          }`}
+                        >
+                          {isRegionalAsset(selectedAsset.asset)
+                            ? `Regional · ${selectedAsset.asset.country ?? 'SADC'}`
+                            : getAssetTier(selectedAsset.asset) === 'secondary'
+                            ? 'Secondary reference'
+                            : 'Priority'}
+                        </span>
+                      </div>
                       <h3 className="font-display font-semibold text-base text-white mt-0.5">
                         {selectedAsset.asset.name}
                       </h3>
                       <p className="text-xs text-slate-300 mt-0.5">
-                        {selectedAsset.asset.location} ({selectedAsset.asset.lat.toFixed(3)}°,{' '}
-                        {selectedAsset.asset.lon.toFixed(3)}°)
+                        {selectedAsset.asset.location} ({selectedAsset.asset.lat.toFixed(4)}°,{' '}
+                        {selectedAsset.asset.lon.toFixed(4)}°)
                       </p>
+                      {(selectedAsset.asset.operationalStatus || selectedAsset.asset.capacityLabel) && (
+                        <p className="text-[11px] text-teal-200/90 mt-1 font-mono">
+                          {[selectedAsset.asset.operationalStatus, selectedAsset.asset.capacityLabel]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </p>
+                      )}
+                      {selectedAsset.asset.coordinateSource && (
+                        <p className="text-[11px] text-slate-400 mt-0.5">
+                          Coords: {selectedAsset.asset.coordinateSource}
+                        </p>
+                      )}
                     </div>
                   </div>
+                  {(() => {
+                    const limitations = getAssetCoverageLimitations(selectedAsset.asset);
+                    if (limitations.length === 0) return null;
+                    return (
+                      <div className="p-2.5 rounded-lg bg-amber-950/35 border border-amber-500/35 text-[11px] text-amber-200 space-y-1">
+                        <div className="font-semibold">Regional data-coverage limitations</div>
+                        <ul className="list-disc pl-4 space-y-0.5">
+                          {limitations.map((item) => (
+                            <li key={item}>{item}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    );
+                  })()}
 
                   {selectedAsset.score ? (
                     <div className="grid grid-cols-4 gap-2 border-y border-slate-800 py-3 font-mono text-center tabular-nums">

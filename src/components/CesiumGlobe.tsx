@@ -10,7 +10,13 @@ import {
 import { useGaboroneNotwaneHydro } from '../hooks/useGaboroneNotwaneHydro';
 import { usePlanetaryComputerSentinel2 } from '../hooks/usePlanetaryComputerSentinel2';
 import { usePolygonRiskSeries } from '../hooks/usePolygonRiskSeries';
-import { getPolygonRgbaBytes, type PolygonColorMetric } from '../utils/colorRamps';
+import {
+  DEFAULT_CLIMATE_OVERLAY_OPACITY,
+  getPolygonRgbaBytes,
+  type PolygonColorMetric,
+} from '../utils/colorRamps';
+import { getAssetTier, isRegionalAsset } from '../data/assetMetadata';
+import { resolveSectorPresetPlan } from '../data/sectorPresets';
 import {
   extractRecordMetricValue,
   getFeaturePolygonId,
@@ -31,6 +37,7 @@ import {
   flyCesiumToDam,
   flyCesiumToFire,
   flyCesiumToModel,
+  flyCesiumToSadc,
   flyCesiumToWofsAoi,
   getCesiumBasemapOptions,
   getCesiumIonToken,
@@ -67,14 +74,18 @@ import type {
   FireHotspotFilterState,
   FireHotspotRecord,
   FirmsIngestSummary,
+  GlobeScope,
   InspectedPolygonInfo,
   Model3DRecord,
   OverviewPayload,
   ProviderSummarySnapshot,
   RenderedLayerItem,
+  SectorId,
+  SectorPresetId,
   SimulationRunRecord,
 } from '../types/gcdtp';
 import { ActiveLayerLegend } from './ActiveLayerLegend';
+import type { ClimateExplorerDrawerProps } from './ClimateExplorerDrawer';
 import { LeftWorkspaceDock, type ActiveLeftDrawer, type StoryStopItem } from './IconRail';
 import type { LayerManagerDrawerProps } from './LayerManagerDrawer';
 import { HoverAssetCard, MapToolbar, SplitCompareOverlay } from './MapToolbar';
@@ -186,6 +197,20 @@ export interface CesiumGlobeProps {
     nonce: number;
   } | null;
   externalLayerRequest?: ExternalLayerRequest | null;
+  globeScope?: GlobeScope;
+  onChangeGlobeScope?: (scope: GlobeScope) => void;
+  showSadcBoundary?: boolean;
+  onToggleSadcBoundary?: () => void;
+  activePresetId?: SectorPresetId | null;
+  onApplySectorPreset?: (presetId: SectorPresetId) => void;
+  onSelectClimateVariable?: (opts: {
+    layerId?: string;
+    destineMetric?: DestineGridMetric;
+    enableChirps?: boolean;
+    clearAllClimate?: boolean;
+  }) => void;
+  onOpenSectorIntelligence?: (sector: SectorId) => void;
+  onOpenSimulationLab?: () => void;
 }
 
 export interface ExternalLayerRequest {
@@ -259,6 +284,15 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
     flyToModelRequest,
     highlightedGridBox = null,
     externalLayerRequest = null,
+    globeScope: globeScopeProp,
+    onChangeGlobeScope,
+    showSadcBoundary: showSadcBoundaryProp,
+    onToggleSadcBoundary,
+    activePresetId: activePresetIdProp = null,
+    onApplySectorPreset,
+    onSelectClimateVariable,
+    onOpenSectorIntelligence,
+    onOpenSimulationLab,
   } = props;
 
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -271,6 +305,7 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
   const chirpsLayerRef = useRef<any>(null);
   const firmsWmsLayerRef = useRef<any>(null);
   const adm0DsRef = useRef<any>(null);
+  const sadcDsRef = useRef<any>(null);
   const polyDsRef = useRef<any>(null);
   const destineDsRef = useRef<any>(null);
   const assetsDsRef = useRef<any>(null);
@@ -281,6 +316,8 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
   const measureDsRef = useRef<any>(null);
   const gridHighlightDsRef = useRef<any>(null);
   const osmBuildingsRef = useRef<any>(null);
+  const destineGridLoadedRef = useRef<boolean>(false);
+  const prevScopeRef = useRef<GlobeScope | null>(null);
   const lastFlyNonceRef = useRef<number>(0);
   const lastModelNonceRef = useRef<number>(0);
   const lastFireNonceRef = useRef<number>(0);
@@ -304,7 +341,16 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
   const [enableAtmosphere, setEnableAtmosphere] = useState(true);
   const [solarHourCat, setSolarHourCat] = useState(11);
   const [verticalExaggeration, setVerticalExaggeration] = useState(1);
-  const [overlayOpacity, setOverlayOpacity] = useState(0.72);
+  const [overlayOpacity, setOverlayOpacity] = useState(DEFAULT_CLIMATE_OVERLAY_OPACITY);
+  const [localGlobeScope, setLocalGlobeScope] = useState<GlobeScope>('botswana');
+  const [localShowSadcBoundary, setLocalShowSadcBoundary] = useState<boolean>(true);
+  const [localPresetId, setLocalPresetId] = useState<SectorPresetId | null>(null);
+  const globeScope = globeScopeProp ?? localGlobeScope;
+  const setGlobeScope = onChangeGlobeScope ?? setLocalGlobeScope;
+  const showSadcBoundary = showSadcBoundaryProp ?? localShowSadcBoundary;
+  const toggleSadcBoundary =
+    onToggleSadcBoundary ?? (() => setLocalShowSadcBoundary((v) => !v));
+  const activePresetId = activePresetIdProp ?? localPresetId;
   const [showWeatherNodes, setShowWeatherNodes] = useState(true);
   const [showFires, setShowFires] = useState(true);
   const [fireFilters, setFireFilters] = useState<FireHotspotFilterState>({
@@ -461,58 +507,79 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
         viewer.scene.globe.depthTestAgainstTerrain = false;
         basemapLayerRef.current = viewer.imageryLayers.get(0);
 
-        // Dedicated data sources for clean toggling
+        // Dedicated data sources added sequentially to guarantee visual stacking order:
+        // analytical overlays sit BELOW boundaries (SADC & Botswana ADM0) and asset markers.
         const makeDs = async (name: string) => {
           const ds = new Cesium.CustomDataSource(name);
           await viewer.dataSources.add(ds);
           return ds;
         };
-        const [
-          adm0Ds,
-          polyDs,
-          destineDs,
-          hydroDs,
-          osmDs,
-          firesDs,
-          assetsDs,
-          modelsDs,
-          measureDs,
-          gridHighlightDs,
-        ] = await Promise.all([
-          makeDs('gcdtp-adm0'),
-          makeDs('gcdtp-polygons'),
-          makeDs('gcdtp-destine'),
-          makeDs('gcdtp-hydro'),
-          makeDs('gcdtp-osm'),
-          makeDs('gcdtp-fires'),
-          makeDs('gcdtp-assets'),
-          makeDs('gcdtp-models'),
-          makeDs('gcdtp-measure'),
-          makeDs('gcdtp-grid-highlight'),
-        ]);
+        const polyDs = await makeDs('gcdtp-polygons');
+        const destineDs = await makeDs('gcdtp-destine');
+        const hydroDs = await makeDs('gcdtp-hydro');
+        const sadcDs = await makeDs('gcdtp-sadc');
+        const adm0Ds = await makeDs('gcdtp-adm0');
+        const osmDs = await makeDs('gcdtp-osm');
+        const firesDs = await makeDs('gcdtp-fires');
+        const assetsDs = await makeDs('gcdtp-assets');
+        const modelsDs = await makeDs('gcdtp-models');
+        const measureDs = await makeDs('gcdtp-measure');
+        const gridHighlightDs = await makeDs('gcdtp-grid-highlight');
 
         if (cancelled || !isCesiumViewerAlive(viewer)) {
           if (isCesiumViewerAlive(viewer)) viewer.destroy();
           return;
         }
 
-        adm0DsRef.current = adm0Ds;
         polyDsRef.current = polyDs;
         destineDsRef.current = destineDs;
         hydroDsRef.current = hydroDs;
+        sadcDsRef.current = sadcDs;
+        adm0DsRef.current = adm0Ds;
         osmDsRef.current = osmDs;
         firesDsRef.current = firesDs;
         assetsDsRef.current = assetsDs;
         modelsDsRef.current = modelsDs;
         measureDsRef.current = measureDs;
         gridHighlightDsRef.current = gridHighlightDs;
+        sadcDs.show = showSadcBoundary;
         viewerRef.current = viewer;
 
-        // Initial Botswana framing
-        flyCesiumToBotswana(Cesium, viewer, 0);
+        // Initial framing (respects initial scope prop if set to SADC)
+        prevScopeRef.current = globeScope;
+        if (globeScope === 'sadc') {
+          flyCesiumToSadc(Cesium, viewer, 0);
+        } else {
+          flyCesiumToBotswana(Cesium, viewer, 0);
+        }
         setAltitudeKm(readCesiumAltitudeKm(Cesium, viewer));
 
-        // Mount Botswana/SADC ADM0 outlines
+        // Mount verified 16-member-state SADC outer perimeter (no fill, thin dashed outline)
+        fetch('/geo/sadc-perimeter.geojson')
+          .then((res) => (res.ok ? res.json() : null))
+          .then((geo: any) => {
+            if (cancelled || !isCesiumViewerAlive(viewer) || !sadcDsRef.current || !geo?.features) return;
+            const dashMaterial = new Cesium.PolylineDashMaterialProperty({
+              color: Cesium.Color.fromCssColorString('#cbd5e1').withAlpha(0.72),
+              dashLength: 12,
+              gapColor: Cesium.Color.TRANSPARENT,
+            });
+            for (const f of geo.features) {
+              for (const ring of extractOuterRings(f.geometry)) {
+                sadcDsRef.current.entities.add({
+                  polyline: {
+                    positions: ring.map(([lon, lat]) => Cesium.Cartesian3.fromDegrees(lon, lat)),
+                    width: 1.6,
+                    material: dashMaterial,
+                    clampToGround: true,
+                  },
+                });
+              }
+            }
+          })
+          .catch(() => {});
+
+        // Mount Botswana ADM0 solid border (visually dominant above overlays) & subtle neighbors
         fetch('/geo/botswana-adm0.geojson')
           .then((res) => (res.ok ? res.json() : null))
           .then((geo: any) => {
@@ -524,10 +591,10 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
                 adm0DsRef.current.entities.add({
                   polyline: {
                     positions: ring.map(([lon, lat]) => Cesium.Cartesian3.fromDegrees(lon, lat)),
-                    width: isBotswana ? 2.4 : 1.0,
+                    width: isBotswana ? 2.6 : 0.9,
                     material: isBotswana
                       ? Cesium.Color.fromCssColorString('#2dd4bf').withAlpha(0.95)
-                      : Cesium.Color.fromCssColorString('#64748b').withAlpha(0.55),
+                      : Cesium.Color.fromCssColorString('#64748b').withAlpha(0.42),
                     clampToGround: true,
                   },
                 });
@@ -859,7 +926,28 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
     solarHourCat,
   ]);
 
-  // Sync critical infrastructure assets
+  // Toggle independent SADC 16-member-state perimeter outline
+  useEffect(() => {
+    if (sadcDsRef.current) {
+      sadcDsRef.current.show = showSadcBoundary;
+    }
+  }, [viewerReady, showSadcBoundary]);
+
+  // Smooth camera framing when switching between Botswana and SADC scope
+  useEffect(() => {
+    const Cesium = cesiumRef.current;
+    const viewer = viewerRef.current;
+    if (!viewerReady || !Cesium || !isCesiumViewerAlive(viewer)) return;
+    if (prevScopeRef.current === globeScope) return;
+    prevScopeRef.current = globeScope;
+    if (globeScope === 'sadc') {
+      flyCesiumToSadc(Cesium, viewer, 1.3);
+    } else {
+      flyCesiumToBotswana(Cesium, viewer, 1.2);
+    }
+  }, [viewerReady, globeScope]);
+
+  // Sync critical infrastructure assets (differentiates primary, regional SADC, and secondary sites)
   useEffect(() => {
     const Cesium = cesiumRef.current;
     const ds = assetsDsRef.current;
@@ -870,33 +958,55 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
       const { asset, score } = record;
       if (!Number.isFinite(asset.lon) || !Number.isFinite(asset.lat)) continue;
       const isSelected = selectedAsset?.asset.id === asset.id;
+      const regional = isRegionalAsset(asset);
+      const tier = getAssetTier(asset);
+      const isSecondary = tier === 'secondary';
       const riskVal = simScores?.[asset.id] ?? score?.compositeRisk ?? 0;
-      const color = Cesium.Color.fromCssColorString(riskHexColor(score?.riskLevel));
+      const baseColor = Cesium.Color.fromCssColorString(riskHexColor(score?.riskLevel));
+      const fillColor = isSecondary && !isSelected ? baseColor.withAlpha(0.75) : baseColor;
+      const outlineColor = isSelected
+        ? Cesium.Color.WHITE
+        : regional
+        ? Cesium.Color.fromCssColorString('#38bdf8')
+        : Cesium.Color.fromCssColorString('#020617');
+      const labelText = regional
+        ? `${asset.name} · ${asset.country ?? 'SADC'}`
+        : `${asset.name} (${riskVal})`;
       ds.entities.add({
         position: Cesium.Cartesian3.fromDegrees(asset.lon, asset.lat),
         point: {
-          pixelSize: isSelected ? 13 : 9,
-          color,
-          outlineColor: isSelected ? Cesium.Color.WHITE : Cesium.Color.fromCssColorString('#020617'),
-          outlineWidth: isSelected ? 3 : 2,
+          pixelSize: isSelected ? 13 : isSecondary ? 7 : regional ? 10 : 9.5,
+          color: fillColor,
+          outlineColor,
+          outlineWidth: isSelected ? 3 : regional ? 2.6 : 1.8,
           heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
           disableDepthTestDistance: Number.POSITIVE_INFINITY,
         },
         label: {
-          text: `${asset.name} (${riskVal})`,
-          font: isSelected ? 'bold 11px "DM Sans", sans-serif' : '10px "DM Sans", sans-serif',
-          fillColor: isSelected ? Cesium.Color.fromCssColorString('#38bdf8') : Cesium.Color.fromCssColorString('#f1f5f9'),
+          text: labelText,
+          font: isSelected
+            ? 'bold 11px "DM Sans", sans-serif'
+            : isSecondary
+            ? '9.5px "DM Sans", sans-serif'
+            : '10px "DM Sans", sans-serif',
+          fillColor: isSelected
+            ? Cesium.Color.fromCssColorString('#38bdf8')
+            : regional
+            ? Cesium.Color.fromCssColorString('#bae6fd')
+            : isSecondary
+            ? Cesium.Color.fromCssColorString('#cbd5e1')
+            : Cesium.Color.fromCssColorString('#f1f5f9'),
           outlineColor: Cesium.Color.fromCssColorString('#020617'),
           outlineWidth: 3,
           style: Cesium.LabelStyle.FILL_AND_OUTLINE,
           showBackground: true,
-          backgroundColor: Cesium.Color.fromCssColorString('#020617').withAlpha(0.8),
-          pixelOffset: new Cesium.Cartesian2(0, -18),
+          backgroundColor: Cesium.Color.fromCssColorString('#020617').withAlpha(isSecondary ? 0.65 : 0.8),
+          pixelOffset: new Cesium.Cartesian2(0, isSecondary ? -14 : -18),
           heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
           disableDepthTestDistance: Number.POSITIVE_INFINITY,
           distanceDisplayCondition: new Cesium.DistanceDisplayCondition(
             0,
-            isSelected ? 20_000_000 : 4_500_000
+            isSelected || regional ? 20_000_000 : isSecondary ? 1_800_000 : 4_800_000
           ),
         },
         properties: {
@@ -1029,9 +1139,23 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
           if (!polygonId) continue;
           const rec = records.get(polygonId);
           if (task.heatOnly && (!rec || rec.anomalyC === null || rec.anomalyC <= 5.0)) continue;
-          const val = rec ? extractRecordMetricValue(rec, task.metric) ?? 0 : 25;
+
+          // Missing / nodata cells remain strictly transparent (never draw fake fallback fills).
+          const isStaticFootprint = task.layerKey === 'asset-footprints';
+          const val = isStaticFootprint
+            ? 25
+            : rec
+            ? extractRecordMetricValue(rec, task.metric)
+            : null;
+          if (!isStaticFootprint && (val === null || val === undefined || !Number.isFinite(val))) {
+            continue;
+          }
+          const safeVal = val as number;
+          const bytes = isStaticFootprint
+            ? ([20, 184, 166, Math.round(Math.max(0.08, Math.min(0.65, overlayOpacity)) * 255)] as [number, number, number, number])
+            : getPolygonRgbaBytes(task.metric, safeVal, Math.min(1, Math.max(0, overlayOpacity)));
+          if (bytes[3] === 0 && !extrudePolygons) continue;
           loaded++;
-          const bytes = getPolygonRgbaBytes(task.metric, val, Math.min(0.78, overlayOpacity * 0.72));
           const fill = Cesium.Color.fromBytes(bytes[0], bytes[1], bytes[2], bytes[3]);
           const heightM =
             extrudePolygons && rec
@@ -1039,7 +1163,7 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
                 ? Math.max(2500, Math.min(48000, Math.max(0, rec.anomalyC ?? 0) * 5200))
                 : task.metric === 'inflow'
                 ? Math.max(2000, Math.min(42000, Math.log10(1 + Math.max(0, rec.inflowM3s ?? 0)) * 16000))
-                : Math.max(1500, Math.min(45000, Math.max(0, val) * 420))
+                : Math.max(1500, Math.min(45000, Math.max(0, safeVal) * 420))
               : undefined;
           const name = String(
             f.properties?.shapeName || f.properties?.NAME || f.properties?.name || polygonId
@@ -1052,7 +1176,9 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
                 hierarchy: Cesium.Cartesian3.fromDegreesArray(ring.flat()),
                 material: fill,
                 outline: true,
-                outlineColor: Cesium.Color.fromCssColorString('#0f172a').withAlpha(0.5),
+                outlineColor: isStaticFootprint
+                  ? Cesium.Color.fromCssColorString('#2dd4bf').withAlpha(0.7)
+                  : Cesium.Color.fromCssColorString('#0f172a').withAlpha(0.28),
                 ...(heightM ? { extrudedHeight: heightM, height: 0 } : { clampToGround: true }),
               },
               properties: { polygonId, layerKey: task.layerKey },
@@ -1089,10 +1215,10 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
     polygonSeries.availableDates.length,
   ]);
 
-  // Stream DestinE ERA5-Land Botswana spatial heatmap grid when active
+  // Stream Climate Reanalysis Botswana spatial heatmap grid when active
   useEffect(() => {
     if (!showDestineGrid) return;
-    if (destineGrid && destineRefreshNonce === 0) return;
+    if (destineGridLoadedRef.current && destineRefreshNonce === 0) return;
     let cancelled = false;
     setDestineGridLoading(true);
     setDestineGridError(null);
@@ -1105,6 +1231,7 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
           throw new Error(json?.error || `Climate grid returned HTTP ${res.status}.`);
         }
         if (!cancelled) {
+          destineGridLoadedRef.current = true;
           setDestineGrid(json);
         }
       })
@@ -1119,15 +1246,16 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
     return () => {
       cancelled = true;
     };
-  }, [showDestineGrid, destineRefreshNonce, destineGrid]);
+  }, [showDestineGrid, destineRefreshNonce]);
 
-  // Render DestinE ERA5-Land Botswana heatmap polygons on the Cesium globe
+  // Render Climate Reanalysis Botswana heatmap polygons (transparent nodata, zero forced floor)
   useEffect(() => {
     const Cesium = cesiumRef.current;
     const ds = destineDsRef.current;
     if (!viewerReady || !Cesium || !ds) return;
     ds.entities.removeAll();
     if (!showDestineGrid || !destineGrid?.cells?.length) return;
+    if (overlayOpacity <= 0 && !extrudePolygons) return;
 
     const rampMetric: PolygonColorMetric =
       destineMetric === 'precipAnomaly'
@@ -1143,11 +1271,14 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
           : destineMetric === 'tempC'
           ? cell.tempC
           : cell.tempAnomalyC;
+      // Nodata / missing values stay strictly transparent — never paint opaque grey cells.
+      if (val === null || val === undefined || !Number.isFinite(val)) continue;
       const bytes = getPolygonRgbaBytes(
         rampMetric,
         val,
-        Math.min(0.76, Math.max(0.28, overlayOpacity * 0.72))
+        Math.min(1, Math.max(0, overlayOpacity))
       );
+      if (bytes[3] <= 0 && !extrudePolygons) continue;
       const fill = Cesium.Color.fromBytes(bytes[0], bytes[1], bytes[2], bytes[3]);
       const heightM = extrudePolygons
         ? destineMetric === 'precipAnomaly'
@@ -1170,8 +1301,8 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
             cell.north,
           ]),
           material: fill,
-          outline: true,
-          outlineColor: Cesium.Color.fromCssColorString('#38bdf8').withAlpha(0.28),
+          outline: extrudePolygons,
+          outlineColor: Cesium.Color.fromCssColorString('#38bdf8').withAlpha(extrudePolygons ? 0.25 : 0.1),
           ...(heightM ? { extrudedHeight: heightM, height: 0 } : { clampToGround: true }),
         },
         properties: {
@@ -1611,7 +1742,11 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
     if (externalFlyRequest.nonce === lastFlyNonceRef.current) return;
     lastFlyNonceRef.current = externalFlyRequest.nonce;
     const target = externalFlyRequest.target.toLowerCase();
-    if (target === 'botswana' || target === 'regional') {
+    if (target === 'sadc') {
+      setGlobeScope('sadc');
+      flyCesiumToSadc(Cesium, viewer);
+    } else if (target === 'botswana' || target === 'regional') {
+      setGlobeScope('botswana');
       flyCesiumToBotswana(Cesium, viewer);
     } else if (target === 'gaborone-dam') {
       flyCesiumToDam(Cesium, viewer);
@@ -1714,7 +1849,11 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
     const req = externalLayerRequest;
     if (req.flyTo) {
       const target = req.flyTo.toLowerCase();
-      if (target === 'botswana' || target === 'regional') {
+      if (target === 'sadc') {
+        setGlobeScope('sadc');
+        flyCesiumToSadc(Cesium, viewer);
+      } else if (target === 'botswana' || target === 'regional') {
+        setGlobeScope('botswana');
         flyCesiumToBotswana(Cesium, viewer);
       } else if (target === 'gaborone-dam') {
         flyCesiumToDam(Cesium, viewer);
@@ -2015,6 +2154,86 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
     onRefreshDestineGrid: () => setDestineRefreshNonce((n) => n + 1),
   };
 
+  const handleClimateVariableSelect = useCallback(
+    (opts: {
+      layerId?: string;
+      destineMetric?: DestineGridMetric;
+      enableChirps?: boolean;
+      clearAllClimate?: boolean;
+    }) => {
+      if (opts.clearAllClimate) {
+        hydro.setShowChirpsRainfall(false);
+        onSelectClimateVariable?.({ clearAllClimate: true });
+        return;
+      }
+      if (opts.destineMetric) {
+        setDestineMetric(opts.destineMetric);
+      }
+      if (opts.enableChirps) {
+        hydro.setShowChirpsRainfall(true);
+        if (!hydro.hydroStatus && !hydro.hydroLoading) {
+          void hydro.fetchHydroStatus(hydro.wofsAoiId);
+        }
+      } else if (opts.layerId) {
+        hydro.setShowChirpsRainfall(false);
+      }
+      onSelectClimateVariable?.(opts);
+    },
+    [hydro, onSelectClimateVariable]
+  );
+
+  const handlePresetApply = useCallback(
+    (presetId: SectorPresetId) => {
+      const plan = resolveSectorPresetPlan(presetId, globeScope, selectedAsset?.asset);
+      setLocalPresetId(presetId);
+      if (plan.destineMetric) setDestineMetric(plan.destineMetric);
+      setOverlayOpacity(plan.opacity);
+      setShowFires(plan.enableFires);
+      hydro.setShowHistoricalWaterExtent(plan.enableWaterExtent);
+      hydro.setShowNotwaneRiverAndCatchment(plan.enableNotwaneCatchment);
+      hydro.setShowChirpsRainfall(plan.enableChirpsRainfall);
+      if ((plan.enableWaterExtent || plan.enableChirpsRainfall) && !hydro.hydroStatus && !hydro.hydroLoading) {
+        void hydro.fetchHydroStatus(hydro.wofsAoiId);
+      }
+      if (plan.enableS2Ndvi) {
+        s2.setS2Mode('ndvi');
+        s2.setShowRealS2(true);
+      }
+      onApplySectorPreset?.(presetId);
+    },
+    [globeScope, selectedAsset?.asset, hydro, s2, onApplySectorPreset]
+  );
+
+  const climateDrawerProps: ClimateExplorerDrawerProps = {
+    onClose: onCloseLeftDrawer,
+    globeScope,
+    onChangeGlobeScope: setGlobeScope,
+    showSadcBoundary,
+    onToggleSadcBoundary: toggleSadcBoundary,
+    activeLayers,
+    onSelectClimateVariable: handleClimateVariableSelect,
+    destineMetric,
+    onChangeDestineMetric: setDestineMetric,
+    destineGrid,
+    destineGridLoading,
+    destineGridError,
+    onRefreshDestineGrid: () => setDestineRefreshNonce((n) => n + 1),
+    showChirpsRainfall: hydro.showChirpsRainfall,
+    hydroStatus: hydro.hydroStatus,
+    hydroLoading: hydro.hydroLoading,
+    onRefreshHydro: () => void hydro.fetchHydroStatus(hydro.wofsAoiId),
+    overlayOpacity,
+    onChangeOpacity: setOverlayOpacity,
+    selectedAsset: selectedAsset?.asset ?? null,
+    selectedDate: activeDate,
+    availableDates: polygonSeries.availableDates,
+    onChangeSelectedDate,
+    activePresetId,
+    onApplySectorPreset: handlePresetApply,
+    onOpenSectorIntelligence: (sec) => onOpenSectorIntelligence?.(sec),
+    onOpenSimulationLab: () => onOpenSimulationLab?.(),
+  };
+
   const handleSelectGeocodeResult = useCallback((item: GeocoderResultItem) => {
     const Cesium = cesiumRef.current;
     const viewer = viewerRef.current;
@@ -2071,6 +2290,7 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
         catchmentSummary={catchmentSummary}
         heatAdvisory={heatAdvisory}
         layerDrawerProps={layerDrawerProps}
+        climateDrawerProps={climateDrawerProps}
         modelsDrawerContent={modelsDrawerContent}
         advisorDrawerContent={advisorDrawerContent}
         storyStops={storyStops}
@@ -2095,12 +2315,58 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
             </div>
           )}
 
-          {/* Top-left contextual chips */}
+          {/* Top-left scope switcher & contextual chips */}
           <div
             className={`absolute left-3 z-20 flex flex-col items-start gap-2 max-w-[min(360px,calc(100%-96px))] pointer-events-none ${
               splitCompare ? 'top-[72px]' : 'top-3'
             }`}
           >
+            <div
+              role="group"
+              aria-label="Geographic scope"
+              className="pointer-events-auto inline-flex items-center gap-1 p-1 rounded-lg bg-slate-950/90 backdrop-blur-md border border-slate-800 shadow-xl text-xs"
+            >
+              <button
+                id="scope-btn-botswana"
+                type="button"
+                onClick={() => setGlobeScope('botswana')}
+                aria-pressed={globeScope === 'botswana'}
+                className={`px-2.5 py-1 rounded-md font-medium cursor-pointer transition whitespace-nowrap ${
+                  globeScope === 'botswana'
+                    ? 'bg-[#1B7F79] text-white'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                Botswana
+              </button>
+              <button
+                id="scope-btn-sadc"
+                type="button"
+                onClick={() => setGlobeScope('sadc')}
+                aria-pressed={globeScope === 'sadc'}
+                className={`px-2.5 py-1 rounded-md font-medium cursor-pointer transition whitespace-nowrap ${
+                  globeScope === 'sadc'
+                    ? 'bg-[#1B7F79] text-white'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                SADC (16)
+              </button>
+              <button
+                id="toggle-sadc-border-btn"
+                type="button"
+                onClick={toggleSadcBoundary}
+                aria-pressed={showSadcBoundary}
+                title="Toggle 16-member-state SADC outer perimeter outline"
+                className={`px-2 py-1 rounded-md font-mono text-[11px] cursor-pointer transition border ${
+                  showSadcBoundary
+                    ? 'border-slate-500/60 bg-slate-800/80 text-slate-100'
+                    : 'border-transparent text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                Border
+              </button>
+            </div>
             {measureActive && (
               <div className="pointer-events-auto bg-slate-950/94 border border-[#D9A441]/60 rounded-xl px-3 py-2 shadow-2xl text-xs text-slate-100 flex flex-wrap items-center gap-2">
                 <Ruler className="w-4 h-4 text-[#D9A441] shrink-0" />

@@ -161,7 +161,7 @@ export const DB_POLYGON_LAYERS = [
   { id: 'h3-drought', name: 'H3 Drought Hex Grid', badge: 'DB · H3' },
   { id: 'catchments-flood', name: 'Catchments Flash-Flood & Inflow', badge: 'HydroBASINS L7' },
   { id: 'rivers-hydrorivers', name: 'HydroRIVERS Stream Network', badge: '3,000 reaches' },
-  { id: 'h3-heat-anomaly', name: 'ERA5 Heat Anomaly (°C)', badge: 'Diverging 3D' },
+  { id: 'h3-heat-anomaly', name: 'Heat Anomaly (°C)', badge: 'Diverging 3D' },
   { id: 'adm1-choropleth', name: 'ADM1 District Choropleth', badge: '10 Districts' },
   { id: 'asset-footprints', name: 'Asset Polygon Footprints', badge: 'OSM / Reservoir' },
 ];
@@ -853,8 +853,8 @@ export const LayerManagerDrawer: React.FC<LayerManagerDrawerProps> = ({
                   </div>
                   <input
                     type="range"
-                    min="0.10"
-                    max="0.95"
+                    min="0"
+                    max="1"
                     step="0.05"
                     value={overlayOpacity}
                     onChange={(e) => onChangeOpacity(parseFloat(e.target.value))}

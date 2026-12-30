@@ -480,8 +480,8 @@ export const ActiveLayerLegend: React.FC<ActiveLayerLegendProps> = ({
             </div>
             <input
               type="range"
-              min="0.10"
-              max="0.95"
+              min="0"
+              max="1"
               step="0.05"
               value={overlayOpacity}
               onChange={(e) => onChangeOpacity(parseFloat(e.target.value))}

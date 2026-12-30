@@ -4,14 +4,23 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-test('SQLite persistence: 10 seeded assets, idempotent observations, sensitivity edit, and simulation persistence', async () => {
+test('SQLite persistence: 16 seeded assets, idempotent observations, sensitivity edit, and simulation persistence', async () => {
   const tmpDb = path.join(os.tmpdir(), `gcdtp-db-test-${Date.now()}.db`);
   process.env.GCDTP_DB_PATH = tmpDb;
 
   const dbMod = await import('../server/db');
   const assets = dbMod.listAssets();
-  assert.equal(assets.length, 10, 'Expected exactly 10 seeded Botswana/SADC assets');
-  assert.ok(assets.every((a) => a.coordApprox === true), 'All seeded coordinates flagged approx');
+  assert.equal(assets.length, 16, 'Expected exactly 16 seeded Botswana/SADC assets');
+  assert.ok(assets.every((a) => typeof a.coordApprox === 'boolean'), 'All assets expose boolean coordApprox');
+  const verifiedExactIds = new Set(['ENG-002', 'ENG-003', 'REG-NAM-001', 'REG-ZAF-001']);
+  assert.ok(
+    assets.filter((a) => verifiedExactIds.has(a.id)).every((a) => a.coordApprox === false),
+    'Verified facility/scheme points must not be flagged approx'
+  );
+  assert.ok(
+    assets.filter((a) => !verifiedExactIds.has(a.id)).every((a) => a.coordApprox === true),
+    'Zone/centroid assets remain flagged approx'
+  );
 
   const now = new Date().toISOString();
   const sampleRows = [
@@ -198,7 +207,7 @@ test('Sprint 5: data_sources registry and spatial asset_links computation with h
   });
 
   const links = await lineageMod.computeAssetLinks();
-  assert.equal(links.length, 10);
+  assert.equal(links.length, 16);
 
   const wat2 = links.find((l) => l.assetId === 'WAT-002');
   const wat4 = links.find((l) => l.assetId === 'WAT-004');
@@ -370,8 +379,8 @@ test('Open-Meteo unavailable feed recovery & EO source full-asset coverage', asy
   const sources = await adapter.listDataSources();
   const s2 = sources.find((s) => s.key === 'pc-sentinel2');
   const wofs = sources.find((s) => s.key === 'dea-wofs');
-  assert.equal(s2?.feedsAssets.length, 10, 'pc-sentinel2 should cover all 10 assets');
-  assert.equal(wofs?.feedsAssets.length, 10, 'dea-wofs should cover all 10 assets');
+  assert.equal(s2?.feedsAssets.length, 16, 'pc-sentinel2 should cover all 16 assets');
+  assert.equal(wofs?.feedsAssets.length, 16, 'dea-wofs should cover all 16 assets');
 
   // Even if a recent ingest run marked polygon-risk live, unavailable Open-Meteo Flood must trigger auto-ingest
   const nowIso = new Date().toISOString();

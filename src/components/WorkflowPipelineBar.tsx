@@ -85,7 +85,7 @@ export const WorkflowPipelineBar: React.FC<WorkflowPipelineBarProps> = ({
       <div className="hidden md:flex items-center gap-2 font-mono text-[11px] text-slate-300 shrink-0">
         <span className="text-slate-400 font-sans">Context:</span>
         <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-800 text-teal-200">
-          {selectedAsset ? `${selectedAsset.id} · ${selectedAsset.name}` : 'Botswana Portfolio (10 assets)'}
+          {selectedAsset ? `${selectedAsset.id} · ${selectedAsset.name}` : 'Botswana & SADC Portfolio (16 assets)'}
         </span>
         {activeSector && (
           <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-800 text-sky-200 capitalize">

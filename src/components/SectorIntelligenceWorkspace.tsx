@@ -38,6 +38,11 @@ import type {
 import type { ExternalLayerRequest } from './CesiumGlobe';
 import { ChirpsPrecipitationCard } from './ChirpsPrecipitationCard';
 import {
+  getAssetCoverageLimitations,
+  getAssetTier,
+  isRegionalAsset,
+} from '../data/assetMetadata';
+import {
   DEFAULT_SECTOR_SECTION,
   applyAssetSelection,
   isSectionVisible,
@@ -69,8 +74,8 @@ interface SectorIntelligenceWorkspaceProps {
 
 const DEFAULT_ASSET_BY_SECTOR: Record<SectorId, string> = {
   mining: 'MIN-006',
-  agriculture: 'WAT-004',
-  energy: 'ENG-001',
+  agriculture: 'AGR-001',
+  energy: 'ENG-002',
   water: 'WAT-002',
 };
 
@@ -169,6 +174,30 @@ export const SectorIntelligenceWorkspace: React.FC<SectorIntelligenceWorkspacePr
       });
     },
     [onAssetChange]
+  );
+
+  const selectedTwinAsset = useMemo(
+    () => assets.find((a) => a.id === assetId) ?? null,
+    [assets, assetId]
+  );
+  const groupedAssets = useMemo(() => {
+    const botswanaPrimary: TwinAsset[] = [];
+    const regionalSadc: TwinAsset[] = [];
+    const secondary: TwinAsset[] = [];
+    for (const a of assets) {
+      if (isRegionalAsset(a)) {
+        regionalSadc.push(a);
+      } else if (getAssetTier(a) === 'secondary') {
+        secondary.push(a);
+      } else {
+        botswanaPrimary.push(a);
+      }
+    }
+    return { botswanaPrimary, regionalSadc, secondary };
+  }, [assets]);
+  const regionalLimitations = useMemo(
+    () => getAssetCoverageLimitations(selectedTwinAsset),
+    [selectedTwinAsset]
   );
 
   useEffect(() => {
@@ -408,11 +437,33 @@ export const SectorIntelligenceWorkspace: React.FC<SectorIntelligenceWorkspacePr
               onChange={(e) => handleAssetSelection(e.target.value)}
               className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-100 cursor-pointer"
             >
-              {assets.map((a) => (
-                <option key={a.id} value={a.id}>
-                  {a.id} — {a.name}
-                </option>
-              ))}
+              {groupedAssets.botswanaPrimary.length > 0 && (
+                <optgroup label="Botswana priority assets">
+                  {groupedAssets.botswanaPrimary.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.id} — {a.name}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+              {groupedAssets.regionalSadc.length > 0 && (
+                <optgroup label="SADC regional assets">
+                  {groupedAssets.regionalSadc.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.id} — {a.name} ({a.country ?? 'SADC'})
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+              {groupedAssets.secondary.length > 0 && (
+                <optgroup label="Secondary reference assets">
+                  {groupedAssets.secondary.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.id} — {a.name}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
             </select>
           </div>
 
@@ -619,6 +670,18 @@ export const SectorIntelligenceWorkspace: React.FC<SectorIntelligenceWorkspacePr
               </span>
             </div>
             <p className="text-slate-300">{data.targetAsset.regionalContextNote}</p>
+            {regionalLimitations.length > 0 && (
+              <div className="p-2.5 rounded-lg bg-amber-950/35 border border-amber-500/35 text-amber-200 space-y-1">
+                <div className="font-semibold">
+                  Regional data-coverage limitations ({selectedTwinAsset?.country ?? 'SADC'})
+                </div>
+                <ul className="list-disc pl-4 space-y-0.5 text-[11px]">
+                  {regionalLimitations.map((item) => (
+                    <li key={item}>{item}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
             <p className="text-amber-200/90">{data.scopeNotice}</p>
             <div className="pt-1 border-t border-slate-800/80 text-slate-400">
               {data.methodologyNote}

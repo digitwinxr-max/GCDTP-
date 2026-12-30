@@ -386,6 +386,20 @@ export function flyCesiumToBotswana(Cesium: any, viewer: any, duration = 1.2): v
   });
 }
 
+/** Frames the 16 official SADC member states including Comoros, Madagascar, Mauritius, and Seychelles. */
+export function flyCesiumToSadc(Cesium: any, viewer: any, duration = 1.4): void {
+  if (!isCesiumViewerAlive(viewer)) return;
+  viewer.camera.flyTo({
+    destination: Cesium.Cartesian3.fromDegrees(31.5, -16.5, 8_400_000),
+    orientation: {
+      heading: 0,
+      pitch: Cesium.Math.toRadians(-90),
+      roll: 0,
+    },
+    duration,
+  });
+}
+
 export function flyCesiumToBbox(
   Cesium: any,
   viewer: any,

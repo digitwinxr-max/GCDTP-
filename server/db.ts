@@ -35,6 +35,7 @@ import type {
   TwinAsset,
   UnifiedAlert,
 } from '../src/types/gcdtp.ts';
+import { enrichTwinAsset } from '../src/data/assetMetadata.ts';
 
 const { Pool } = pg;
 
@@ -352,7 +353,115 @@ export const SEEDED_ASSETS: Omit<TwinAsset, 'updatedAt'>[] = [
     floodThresholdMm: 52,
     heatThresholdC: 36,
     sensitivityIsPlaceholder: true,
-    notes: 'Strategic north-south SADC road-rail river crossing over the Zambezi.',
+    notes: 'Secondary transboundary reference — strategic north-south SADC road-rail river crossing over the Zambezi.',
+  },
+  {
+    id: 'AGR-001',
+    name: 'Pandamatenga Agricultural Zone',
+    sector: 'Agriculture',
+    type: 'Commercial Rain-Fed Farming Zone',
+    location: 'Chobe District, Botswana',
+    lat: -18.543,
+    lon: 25.643,
+    coordApprox: true,
+    floodSensitivity: 1.2,
+    droughtSensitivity: 1.25,
+    heatSensitivity: 1.05,
+    soilCapacityMm: 155,
+    floodThresholdMm: 50,
+    heatThresholdC: 36,
+    sensitivityIsPlaceholder: true,
+    notes: 'Major commercial farming zone on Pellic Vertisols (sorghum, pulses, maize, sunflower, mung beans). Source: FAO / AfDB.',
+  },
+  {
+    id: 'AGR-002',
+    name: 'Kwanantle Farms, Tuli Block',
+    sector: 'Agriculture',
+    type: 'Irrigated Arable Farm',
+    location: 'Tuli Block, Central District, Botswana',
+    lat: -22.237706,
+    lon: 28.99654,
+    coordApprox: true,
+    floodSensitivity: 1.1,
+    droughtSensitivity: 1.2,
+    heatSensitivity: 1.1,
+    soilCapacityMm: 135,
+    floodThresholdMm: 52,
+    heatThresholdC: 37,
+    sensitivityIsPlaceholder: true,
+    notes: 'Eastern Tuli Block irrigated agricultural project between Motloutse and Limpopo rivers. Source: Agrico / AgroSynergy.',
+  },
+  {
+    id: 'ENG-002',
+    name: 'Mmadinare Solar Complex',
+    sector: 'Energy / Solar PV',
+    type: 'Utility-Scale Solar PV Plant',
+    location: 'Mmadinare / Selebi-Phikwe, Central District, Botswana',
+    lat: -21.8813,
+    lon: 27.7485,
+    coordApprox: false,
+    floodSensitivity: 0.7,
+    droughtSensitivity: 0.65,
+    heatSensitivity: 1.2,
+    soilCapacityMm: 105,
+    floodThresholdMm: 60,
+    heatThresholdC: 36,
+    sensitivityIsPlaceholder: true,
+    notes: '100 MWac / 120 MWp operational solar PV complex (Scatec ASA / BPC 25-yr PPA; Ph1 COD Mar 2025, Ph2 COD Dec 2025).',
+  },
+  {
+    id: 'ENG-003',
+    name: 'Jwaneng Solar Project',
+    sector: 'Energy / Solar PV',
+    type: 'Utility-Scale Solar PV Plant',
+    location: 'Jwaneng, Southern District, Botswana',
+    lat: -24.6431,
+    lon: 24.6653,
+    coordApprox: false,
+    floodSensitivity: 0.65,
+    droughtSensitivity: 0.65,
+    heatSensitivity: 1.2,
+    soilCapacityMm: 105,
+    floodThresholdMm: 65,
+    heatThresholdC: 36,
+    sensitivityIsPlaceholder: true,
+    notes: '100 MW operational utility-scale solar PV station (Sinotswana Green Energy / BPC PPA; COD Jun 2026). Distinct from corporate mine PV.',
+  },
+  {
+    id: 'REG-NAM-001',
+    name: 'Hardap Irrigation Scheme',
+    sector: 'Agriculture / Water (SADC)',
+    type: 'Regional Irrigation Scheme',
+    location: 'Mariental, Hardap Region, Namibia',
+    lat: -24.6197,
+    lon: 17.9526,
+    coordApprox: false,
+    floodSensitivity: 1.15,
+    droughtSensitivity: 1.3,
+    heatSensitivity: 1.15,
+    soilCapacityMm: 120,
+    floodThresholdMm: 45,
+    heatThresholdC: 37,
+    sensitivityIsPlaceholder: true,
+    notes: 'Regional SADC agriculture & water benchmark downstream of Hardap Dam (Fish River basin, Namibia). Botswana-only grid layers excluded.',
+  },
+  {
+    id: 'REG-ZAF-001',
+    name: 'De Aar Wind Energy Facility',
+    sector: 'Energy / Wind (SADC)',
+    type: 'Utility-Scale Wind Farm',
+    location: 'De Aar, Northern Cape, South Africa',
+    lat: -30.751,
+    lon: 23.862,
+    coordApprox: false,
+    floodSensitivity: 0.65,
+    droughtSensitivity: 0.6,
+    heatSensitivity: 1.0,
+    soilCapacityMm: 95,
+    floodThresholdMm: 60,
+    heatThresholdC: 36,
+    sensitivityIsPlaceholder: true,
+    notes: '244.5 MW operational wind energy complex (Maanhaarberg & De Aar 2 North, commissioned Nov 2017). Regional SADC benchmark; Botswana-only grid layers excluded.',
   },
 ];
 
@@ -367,9 +476,15 @@ const ALL_ASSET_IDS = [
   'ECO-008',
   'ECO-009',
   'TRN-010',
+  'AGR-001',
+  'AGR-002',
+  'ENG-002',
+  'ENG-003',
+  'REG-NAM-001',
+  'REG-ZAF-001',
 ];
 
-const HYDRO_ASSET_IDS = ['WAT-002', 'WAT-004', 'ECO-008', 'ECO-009', 'TRN-010'];
+const HYDRO_ASSET_IDS = ['WAT-002', 'WAT-004', 'ECO-008', 'ECO-009', 'TRN-010', 'AGR-001', 'AGR-002', 'REG-NAM-001'];
 
 export const SEEDED_DATA_SOURCES: Array<
   Omit<DataSourceRecord, 'status' | 'lastSyncAt' | 'lastError' | 'recordCount' | 'latencyMs'> & {
@@ -736,7 +851,7 @@ function buildOverviewFromParts(
 }
 
 function mapAssetRow(r: Record<string, unknown>): TwinAsset {
-  return {
+  return enrichTwinAsset({
     id: String(r.id),
     name: String(r.name),
     sector: String(r.sector),
@@ -754,7 +869,7 @@ function mapAssetRow(r: Record<string, unknown>): TwinAsset {
     sensitivityIsPlaceholder: Boolean(r.sensitivityIsPlaceholder),
     notes: String(r.notes || ''),
     updatedAt: String(r.updatedAt),
-  };
+  });
 }
 
 function mapAlertRow(r: Record<string, unknown>): UnifiedAlert {

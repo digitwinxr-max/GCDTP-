@@ -6,17 +6,21 @@ import {
   AssetRecord,
   AssetRiskScore,
   DemoModeId,
+  DestineGridMetric,
   FireHotspotRecord,
+  GlobeScope,
   InspectedPolygonInfo,
   Model3DRecord,
   ProviderSummarySnapshot,
   RenderedLayerItem,
   SectorId,
+  SectorPresetId,
   SimulationRunRecord,
   TopLevelTab,
   TwinAsset,
   UnifiedAlert,
 } from './types/gcdtp';
+import { resolveSectorPresetPlan } from './data/sectorPresets';
 import {
   DEFAULT_SECTOR_SECTION,
   TOP_LEVEL_TABS,
@@ -176,6 +180,9 @@ export function App() {
   const [demoMode, setDemoMode] = useState<DemoModeId>(initialUrl.demo);
   const [selectedDate, setSelectedDate] = useState<string | null>(initialUrl.date);
   const [extrudePolygons, setExtrudePolygons] = useState(false);
+  const [globeScope, setGlobeScope] = useState<GlobeScope>('botswana');
+  const [showSadcBoundary, setShowSadcBoundary] = useState<boolean>(true);
+  const [activePresetId, setActivePresetId] = useState<SectorPresetId | null>(null);
 
   const [activeLeftDrawer, setActiveLeftDrawer] = useState<ActiveLeftDrawer>(null);
   const [rightDrawerOpen, setRightDrawerOpen] = useState(false);
@@ -546,6 +553,7 @@ export function App() {
   );
 
   const handleToggleLayer = (layerId: string) => {
+    setActivePresetId(null);
     setActiveLayers((prev) => {
       if (prev.includes(layerId)) {
         return prev.filter((id) => id !== layerId);
@@ -559,6 +567,58 @@ export function App() {
       return [...prev, layerId];
     });
   };
+
+  const handleSelectClimateVariable = useCallback(
+    (opts: {
+      layerId?: string;
+      destineMetric?: DestineGridMetric;
+      enableChirps?: boolean;
+      clearAllClimate?: boolean;
+    }) => {
+      setActivePresetId(null);
+      const climateLayerIds = ['destine-era5-grid', 'h3-drought', 'h3-heat-anomaly'];
+      if (opts.clearAllClimate) {
+        setActiveLayers((prev) => prev.filter((id) => !climateLayerIds.includes(id)));
+        return;
+      }
+      if (opts.enableChirps) {
+        setActiveLayers((prev) => prev.filter((id) => !climateLayerIds.includes(id)));
+        return;
+      }
+      if (opts.layerId) {
+        const nextId = opts.layerId;
+        setActiveLayers((prev) => [
+          ...prev.filter((id) => !climateLayerIds.includes(id)),
+          nextId,
+        ]);
+      }
+    },
+    []
+  );
+
+  const handleApplySectorPreset = useCallback(
+    (presetId: SectorPresetId) => {
+      const plan = resolveSectorPresetPlan(presetId, globeScope, selectedAsset?.asset);
+      const presetManagedIds = [
+        'destine-era5-grid',
+        'h3-drought',
+        'h3-heat-anomaly',
+        'catchments-flood',
+        'rivers-hydrorivers',
+        'asset-footprints',
+        'adm1-choropleth',
+      ];
+      setActivePresetId(presetId);
+      setActiveLayers((prev) => [
+        ...prev.filter((id) => !presetManagedIds.includes(id)),
+        ...plan.layersToActivate,
+      ]);
+      if (plan.preset.enableSadcBoundary) {
+        setShowSadcBoundary(true);
+      }
+    },
+    [globeScope, selectedAsset?.asset]
+  );
 
   const handleSetActiveSimRun = useCallback((run: SimulationRunRecord | null) => {
     setActiveSimRun(run);
@@ -1012,6 +1072,15 @@ export function App() {
               }
               highlightedGridBox={highlightedGridBox}
               externalLayerRequest={externalLayerRequest}
+              globeScope={globeScope}
+              onChangeGlobeScope={setGlobeScope}
+              showSadcBoundary={showSadcBoundary}
+              onToggleSadcBoundary={() => setShowSadcBoundary((v) => !v)}
+              activePresetId={activePresetId}
+              onApplySectorPreset={handleApplySectorPreset}
+              onSelectClimateVariable={handleSelectClimateVariable}
+              onOpenSectorIntelligence={(sec) => handleOpenSector(sec)}
+              onOpenSimulationLab={() => handleSelectTab('simulation-lab')}
             assets={assetRecords}
             overview={overview}
             activeLayers={activeLayers}

@@ -18,9 +18,10 @@ import {
 } from 'lucide-react';
 import type { DemoModeId, PolygonRiskRecord } from '../types/gcdtp';
 import { LayerManagerDrawer, type LayerManagerDrawerProps } from './LayerManagerDrawer';
+import { ClimateExplorerDrawer, type ClimateExplorerDrawerProps } from './ClimateExplorerDrawer';
 import { SectionInfoButton } from './SectionInfoButton';
 
-export type ActiveLeftDrawer = 'views' | 'layers' | 'models' | 'advisor' | 'story' | null;
+export type ActiveLeftDrawer = 'climate' | 'views' | 'layers' | 'models' | 'advisor' | 'story' | null;
 
 interface IconRailProps {
   activeDrawer: ActiveLeftDrawer;
@@ -44,6 +45,11 @@ export const IconRail: React.FC<IconRailProps> = ({
     badge?: number;
     highlight?: boolean;
   }> = [
+    {
+      id: 'climate',
+      label: 'Climate Explorer',
+      icon: <ThermometerSun className="w-4 h-4" />,
+    },
     {
       id: 'views',
       label: 'Views',
@@ -512,6 +518,7 @@ export const LeftWorkspaceDock: React.FC<{
   catchmentSummary: ViewsPanelProps['catchmentSummary'];
   heatAdvisory: ViewsPanelProps['heatAdvisory'];
   layerDrawerProps: LayerManagerDrawerProps;
+  climateDrawerProps?: ClimateExplorerDrawerProps;
   modelsDrawerContent?: React.ReactNode;
   advisorDrawerContent?: React.ReactNode;
   storyStops: StoryStopItem[];
@@ -532,6 +539,7 @@ export const LeftWorkspaceDock: React.FC<{
   catchmentSummary,
   heatAdvisory,
   layerDrawerProps,
+  climateDrawerProps,
   modelsDrawerContent,
   advisorDrawerContent,
   storyStops,
@@ -549,6 +557,9 @@ export const LeftWorkspaceDock: React.FC<{
     />
     {activeDrawer && (
       <div className="fixed inset-y-14 left-12 right-0 z-50 md:inset-auto md:w-80 lg:static lg:w-80 shrink-0 h-full">
+        {activeDrawer === 'climate' && climateDrawerProps && (
+          <ClimateExplorerDrawer {...climateDrawerProps} />
+        )}
         {activeDrawer === 'views' && (
           <ViewsPanel
             demoMode={demoMode}

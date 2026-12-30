@@ -12,8 +12,8 @@ import { analyzeCopernicusTerrain } from './destineTerrain.ts';
 
 const DEFAULT_ASSET_BY_SECTOR: Record<SectorId, string> = {
   mining: 'MIN-006',
-  agriculture: 'WAT-004',
-  energy: 'ENG-001',
+  agriculture: 'AGR-001',
+  energy: 'ENG-002',
   water: 'WAT-002',
 };
 
@@ -92,10 +92,10 @@ export async function runSectorIntelligence(params: {
 
   const midFuture = cmip6.futurePeriods[1] ?? cmip6.futurePeriods[0];
 
-  // For Renewable Energy, build multi-site screening comparison across 4 strategic Botswana sites
+  // For Renewable Energy, build multi-site screening comparison across verified solar, thermal, and regional wind hubs
   let siteComparison: SectorSiteComparisonRow[] | undefined;
   if (params.sector === 'energy') {
-    const compareIds = ['ENG-001', 'MIN-006', 'MIN-007', 'URB-005'];
+    const compareIds = ['ENG-002', 'ENG-003', 'ENG-001', 'REG-ZAF-001'];
     if (!compareIds.includes(asset.id)) compareIds[compareIds.length - 1] = asset.id;
     const compareAssets = compareIds
       .map((id) => assets.find((a) => a.id === id))
@@ -496,7 +496,10 @@ export async function runSectorIntelligence(params: {
       sector: asset.sector,
       lat: asset.lat,
       lon: asset.lon,
-      regionalContextNote: `Regional environmental context surrounding ${asset.name} (${asset.lat.toFixed(3)}°, ${asset.lon.toFixed(3)}°): ERA5-Land 0.1° (~11 km), Copernicus GLO-90 (~90 m DSM), and ${cmip6.modelId} CMIP6 (${cmip6.nativeResolution}). Not an independent in-situ asset sensor.`,
+      regionalContextNote:
+        asset.regionScope === 'sadc'
+          ? `Regional SADC asset (${asset.country ?? 'Outside Botswana'}): point-level global reanalysis (0.1°), Copernicus GLO-90 DSM (~90 m), and ${cmip6.modelId} CMIP6 (${cmip6.nativeResolution}) remain available. Botswana-only national grid overlays and ADM0-masked CHIRPS layers do not cover this site.`
+          : `Regional environmental context surrounding ${asset.name} (${asset.lat.toFixed(3)}°, ${asset.lon.toFixed(3)}°): ERA5-Land 0.1° (~11 km), Copernicus GLO-90 (~90 m DSM), and ${cmip6.modelId} CMIP6 (${cmip6.nativeResolution}). Not an independent in-situ asset sensor.`,
     },
     scopeNotice,
     methodologyNote,

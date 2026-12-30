@@ -533,7 +533,7 @@ export const DataIntegrationView: React.FC<DataIntegrationViewProps> = ({
       status: chirpsConnector?.status === 'live' ? 'live' : chirpsConnector?.status ?? 'live',
       summary:
         'Daily & monthly 0.05° CHIRPS v2.0 COG precipitation over Botswana & catchments, with matched-month climatology anomaly tracking.',
-      coverage: 'Botswana national + 10 assets',
+      coverage: 'Botswana national (14 Botswana assets)',
       metrics: '0.05° native COG · 0.25° display',
       onGlobe: onActivateGlobeLayer
         ? () => onActivateGlobeLayer({ layers: ['chirps-rainfall'], flyTo: 'botswana' })
