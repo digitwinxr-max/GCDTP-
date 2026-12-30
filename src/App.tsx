@@ -5,6 +5,7 @@ import {
   AlertStatus,
   AssetRecord,
   AssetRiskScore,
+  AssetScenarioAssumptionPayload,
   DemoModeId,
   DestineGridMetric,
   FireHotspotRecord,
@@ -515,6 +516,26 @@ export function App() {
     },
     []
   );
+
+  const handleLaunchAssetScenario = useCallback((ctx: AssetScenarioAssumptionPayload) => {
+    setSelectedAssetId(ctx.targetAssetId);
+    setStressPresetRequest({
+      nonce: Date.now(),
+      source: 'Asset Intelligence Workspace',
+      scope: 'asset',
+      targetAssetId: ctx.targetAssetId,
+      sector: ctx.sector,
+      lat: ctx.lat,
+      lon: ctx.lon,
+      compatibleVariables: ctx.compatibleVariables,
+      baseline: ctx.baseline,
+      methodology: ctx.methodology,
+      limitations: ctx.limitations,
+      preset: ctx.recommendedPreset,
+    });
+    setSimWorkspaceMode('stress');
+    setActiveTab('simulation-lab');
+  }, []);
 
   const handleSelectTab = (tab: TopLevelTab) => {
     setActiveTab(tab);
@@ -1191,6 +1212,10 @@ export function App() {
                   setActiveTab('sector-intelligence');
                   if (!activeSector) setActiveSector('water');
                 }}
+                onOpenSectorForAsset={(sector) => {
+                  handleOpenSector(sector);
+                }}
+                onLaunchAssetScenario={handleLaunchAssetScenario}
                 onOpenSimulationLab={() => handleSelectTab('simulation-lab')}
                 onOpenSourcesModal={() => setSourcesModalOpen(true)}
                 onRefreshOverview={refreshOverview}

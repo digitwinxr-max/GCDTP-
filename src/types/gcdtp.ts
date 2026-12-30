@@ -1369,3 +1369,266 @@ export interface Model3DRecord {
   createdAt: string;
   updatedAt: string;
 }
+
+export type DataClassification =
+  | 'observed'
+  | 'forecast'
+  | 'projected'
+  | 'simulated'
+  | 'unavailable';
+
+export type CoverageOverallStatus =
+  | 'available'
+  | 'partial'
+  | 'unavailable'
+  | 'restricted';
+
+export type SpatialIntersectionStatus =
+  | 'covered'
+  | 'outside-coverage'
+  | 'point-only'
+  | 'pending-boundary';
+
+export type TemporalAvailabilityStatus =
+  | 'current'
+  | 'historical-only'
+  | 'forecast-only'
+  | 'stale'
+  | 'none';
+
+export type VariableAvailabilityStatus = 'complete' | 'partial' | 'none';
+
+export type AccessEntitlementStatus =
+  | 'granted'
+  | 'rate-limited-tier'
+  | 'restricted'
+  | 'upstream-error'
+  | 'unconfigured'
+  | 'unavailable';
+
+export type QualityProvenanceStatus = 'verified' | 'approximate' | 'provisional' | 'unverified';
+
+export type SectorDomainId =
+  | 'mining-infrastructure'
+  | 'agriculture-food-security'
+  | 'renewable-energy'
+  | 'climate-intelligence'
+  | 'water-resources';
+
+export interface AssetSourceCoverageEntry {
+  sourceKey: string;
+  label: string;
+  category: string;
+  dataKind: DataClassification;
+  status: CoverageOverallStatus;
+  reason: string;
+  spatialIntersection: {
+    status: SpatialIntersectionStatus;
+    scope: string;
+    detail: string;
+  };
+  temporalAvailability: {
+    status: TemporalAvailabilityStatus;
+    minDate: string | null;
+    maxDate: string | null;
+    observedCount: number;
+    forecastCount: number;
+    lastSyncAt: string | null;
+    detail: string;
+  };
+  variableAvailability: {
+    status: VariableAvailabilityStatus;
+    availableVariables: string[];
+    missingVariables: string[];
+    nonNullCounts: Record<string, number>;
+    detail: string;
+  };
+  accessAndEntitlement: {
+    status: AccessEntitlementStatus;
+    role: 'viewer' | 'operator' | 'admin';
+    sourceStatus: DataSourceStatus | 'not-registered';
+    policyCategory: string | null;
+    policyEnabled: boolean;
+    detail: string;
+  };
+  qualityAndProvenance: {
+    status: QualityProvenanceStatus;
+    coordApprox: boolean;
+    aoiStatus: AoiLinkStatus | 'none';
+    sensitivityIsPlaceholder: boolean;
+    licence: string;
+    attribution: string;
+    sourceUrl: string;
+    lastError: string | null;
+    detail: string;
+  };
+}
+
+export interface AssetCoverageReport {
+  assetId: string;
+  assetName: string;
+  country: string;
+  regionScope: RegionScope;
+  evaluatedAt: string;
+  role: 'viewer' | 'operator' | 'admin';
+  summary: {
+    totalSources: number;
+    available: number;
+    partial: number;
+    unavailable: number;
+    restricted: number;
+  };
+  sources: AssetSourceCoverageEntry[];
+  compatibleSimulationVariables: string[];
+  dataGaps: string[];
+}
+
+export interface SectorDomainMeta {
+  id: SectorDomainId;
+  label: string;
+  shortLabel: string;
+  backendSectorId: SectorId | null;
+  description: string;
+}
+
+export interface EvaluatedSectorIndicator {
+  id: string;
+  domain: SectorDomainId;
+  label: string;
+  variable: string;
+  unit: string;
+  classification: DataClassification;
+  status: 'available' | 'unavailable';
+  value: number | string | null;
+  formattedValue: string;
+  source: string;
+  sourceKey: string;
+  timestamp: string | null;
+  coverageLabel: string;
+  unavailableReason?: string;
+  caveat?: string;
+}
+
+export interface AssetObservedSnapshot {
+  latestDate: string | null;
+  latestObservedDate: string | null;
+  latestForecastDate: string | null;
+  observedWindowDays: number;
+  forecastWindowDays: number;
+  observedPoints: AssetObservation[];
+  forecastPoints: AssetObservation[];
+  latestObserved: AssetObservation | null;
+  latestForecast: AssetObservation | null;
+  historicalStats: {
+    totalPrecipMm: number | null;
+    meanTempMaxC: number | null;
+    peakTempMaxC: number | null;
+    meanEt0Mm: number | null;
+    peakWindMaxKmh: number | null;
+    peakDischargeM3s: number | null;
+    observationCount: number;
+  };
+}
+
+export interface AssetScenarioAssumptionPayload {
+  targetAssetId: string;
+  scope: 'asset';
+  sector: SectorId;
+  lat: number;
+  lon: number;
+  compatibleVariables: string[];
+  recommendedPreset: {
+    name: string;
+    rainMmPerDay: number;
+    tempDeltaC: number;
+    durationDays: number;
+    horizonDays: number;
+  };
+  baseline: {
+    date: string | null;
+    waterStoreMm: number | null;
+    compositeRisk: number | null;
+    floodIndex: number | null;
+    droughtIndex: number | null;
+    heatIndex: number | null;
+  };
+  methodology: string;
+  limitations: string[];
+}
+
+export interface AssetIntelligencePayload {
+  asset: TwinAsset;
+  latestScore: AssetRiskScore | null;
+  scoreHistory: AssetRiskScore[];
+  link: AssetLinkRecord | null;
+  footprint: AssetFootprintRecord | null;
+  alerts: UnifiedAlert[];
+  coverage: AssetCoverageReport;
+  observations: AssetObservedSnapshot;
+  indicatorsByDomain: Record<SectorDomainId, EvaluatedSectorIndicator[]>;
+  defaultDomain: SectorDomainId;
+  scenarioContext: AssetScenarioAssumptionPayload;
+  simulationRuns: SimulationRunRecord[];
+  dataGaps: string[];
+  scientificLimitations: string[];
+  generatedAt: string;
+  generatedBy: {
+    email: string;
+    role: 'viewer' | 'operator' | 'admin';
+  };
+  exportEntitlement: {
+    canExportReport: boolean;
+    canRunScenario: boolean;
+    formats: Array<'json' | 'md' | 'csv'>;
+    note: string;
+  };
+}
+
+export interface AssetReportPayload {
+  reportVersion: string;
+  generatedAt: string;
+  generatedBy: {
+    email: string;
+    role: 'viewer' | 'operator' | 'admin';
+  };
+  assetSummary: {
+    id: string;
+    name: string;
+    country: string;
+    regionScope: RegionScope;
+    assetTier: AssetTier;
+    sector: string;
+    type: string;
+    location: string;
+    lat: number;
+    lon: number;
+    coordApprox: boolean;
+    coordinateSource: string | null;
+    operationalStatus: string | null;
+    capacityLabel: string | null;
+    sensitivityIsPlaceholder: boolean;
+  };
+  latestRiskScore: AssetRiskScore | null;
+  sourceInventory: AssetSourceCoverageEntry[];
+  observedAndForecastIndicators: {
+    observedCount: number;
+    forecastCount: number;
+    latestObserved: AssetObservation | null;
+    latestForecast: AssetObservation | null;
+    historicalStats: AssetObservedSnapshot['historicalStats'];
+  };
+  sectorIndicators: EvaluatedSectorIndicator[];
+  scenarioResults: Array<{
+    id: string;
+    name: string;
+    createdAt: string;
+    params: SimulationParams;
+    summary: SimulationRunRecord['summary'];
+    assetPeakComposite: number | null;
+    assetPeakDate: string | null;
+  }>;
+  dataGaps: string[];
+  scientificLimitations: string[];
+  exportEntitlement: AssetIntelligencePayload['exportEntitlement'];
+}
+

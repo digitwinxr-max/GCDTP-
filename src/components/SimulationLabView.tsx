@@ -37,6 +37,7 @@ import {
 } from '../data/simulationScenarios';
 import type {
   AssetRecord,
+  AssetScenarioAssumptionPayload,
   ChirpsRainfallAnalyticsPayload,
   DestineEra5ClimatePayload,
   DestineEra5GridPayload,
@@ -58,6 +59,15 @@ export type SimulationWorkspaceMode = 'stress' | SectorId;
 export interface StressPresetRequest {
   nonce: number;
   source: string;
+  scope?: 'portfolio' | 'asset';
+  targetAssetId?: string;
+  sector?: SectorId;
+  lat?: number;
+  lon?: number;
+  compatibleVariables?: string[];
+  baseline?: AssetScenarioAssumptionPayload['baseline'];
+  methodology?: string;
+  limitations?: string[];
   preset: {
     name: string;
     rainMmPerDay: number;
@@ -187,6 +197,8 @@ export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
+  const [propagatedAssetContext, setPropagatedAssetContext] =
+    useState<StressPresetRequest | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
   // Live endpoint payloads
@@ -264,7 +276,18 @@ export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
   }, []);
 
   const runCategoryScenario = useCallback(
-    async (opts?: { forceRefresh?: boolean; stressOverride?: { name?: string; rainMm: number; tempDelta: number; durationDays: number; horizonDays: number } }) => {
+    async (opts?: {
+      forceRefresh?: boolean;
+      stressOverride?: {
+        name?: string;
+        rainMm: number;
+        tempDelta: number;
+        durationDays: number;
+        horizonDays: number;
+        scope?: 'portfolio' | 'asset';
+        targetAssetId?: string;
+      };
+    }) => {
       abortRef.current?.abort();
       const ctrl = new AbortController();
       abortRef.current = ctrl;
@@ -275,6 +298,11 @@ export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
       try {
         if (categoryId === 'stress-sim' || categoryId === 'infrastructure') {
           const p = opts?.stressOverride ?? { rainMm, tempDelta, durationDays, horizonDays };
+          const effectiveScope = opts?.stressOverride?.scope ?? targetScope;
+          const effectiveAssetId =
+            effectiveScope === 'asset'
+              ? opts?.stressOverride?.targetAssetId ?? targetAssetId
+              : undefined;
           const res = await fetch('/api/simulate', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -282,9 +310,9 @@ export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
             body: JSON.stringify({
               name:
                 p.name ||
-                `${targetScope === 'asset' ? targetAssetId : 'Portfolio'} · ${p.rainMm} mm/d · ${p.tempDelta >= 0 ? `+${p.tempDelta}` : p.tempDelta}°C · ${p.durationDays}d`,
-              scope: targetScope,
-              targetAssetId: targetScope === 'asset' ? targetAssetId : undefined,
+                `${effectiveScope === 'asset' ? effectiveAssetId : 'Portfolio'} · ${p.rainMm} mm/d · ${p.tempDelta >= 0 ? `+${p.tempDelta}` : p.tempDelta}°C · ${p.durationDays}d`,
+              scope: effectiveScope,
+              targetAssetId: effectiveAssetId,
               rainMmPerDay: p.rainMm,
               tempDeltaC: p.tempDelta,
               durationDays: p.durationDays,
@@ -476,11 +504,24 @@ export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
     setCategoryId('stress-sim');
     setWorkspaceMode('stress');
     onModeChange?.('stress');
+    if (stressPresetRequest.scope === 'asset' && stressPresetRequest.targetAssetId) {
+      setTargetScope('asset');
+      setTargetAssetId(stressPresetRequest.targetAssetId);
+      onAssetChange?.(stressPresetRequest.targetAssetId);
+      setPropagatedAssetContext(stressPresetRequest);
+    } else if (stressPresetRequest.scope === 'portfolio') {
+      setTargetScope('portfolio');
+      setPropagatedAssetContext(null);
+    }
     setRainMm(preset.rainMmPerDay);
     setTempDelta(preset.tempDeltaC);
     setDurationDays(preset.durationDays);
     setHorizonDays(preset.horizonDays);
-    setStatusNotice(`Applied ${preset.name} from ${stressPresetRequest.source}.`);
+    setStatusNotice(
+      stressPresetRequest.targetAssetId
+        ? `Applied ${preset.name} for ${stressPresetRequest.targetAssetId} from ${stressPresetRequest.source}.`
+        : `Applied ${preset.name} from ${stressPresetRequest.source}.`
+    );
     void runCategoryScenario({
       stressOverride: {
         name: preset.name,
@@ -488,6 +529,8 @@ export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
         tempDelta: preset.tempDeltaC,
         durationDays: preset.durationDays,
         horizonDays: preset.horizonDays,
+        scope: stressPresetRequest.scope,
+        targetAssetId: stressPresetRequest.targetAssetId,
       },
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1426,6 +1469,50 @@ export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
                   <span className="font-mono text-[10px] text-teal-300">{statusNotice}</span>
                 )}
               </div>
+              {propagatedAssetContext?.targetAssetId && targetScope === 'asset' && (
+                <div className="p-2.5 rounded-lg bg-slate-950/75 border border-teal-500/30 space-y-1 text-[10px]">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold text-teal-200">
+                      Propagated Asset Context: {propagatedAssetContext.targetAssetId}
+                      {propagatedAssetContext.sector ? ` · ${propagatedAssetContext.sector}` : ''}
+                    </span>
+                    {typeof propagatedAssetContext.lat === 'number' &&
+                      typeof propagatedAssetContext.lon === 'number' && (
+                        <span className="font-mono text-slate-400">
+                          {propagatedAssetContext.lat.toFixed(4)}°, {propagatedAssetContext.lon.toFixed(4)}°
+                        </span>
+                      )}
+                  </div>
+                  {propagatedAssetContext.baseline && (
+                    <div className="font-mono text-slate-300">
+                      Baseline ({propagatedAssetContext.baseline.date ?? 'n/a'}): Composite{' '}
+                      {propagatedAssetContext.baseline.compositeRisk ?? 'n/a'}/100 · Water store{' '}
+                      {propagatedAssetContext.baseline.waterStoreMm ?? 'n/a'} mm · Flood{' '}
+                      {propagatedAssetContext.baseline.floodIndex ?? 'n/a'} · Drought{' '}
+                      {propagatedAssetContext.baseline.droughtIndex ?? 'n/a'} · Heat{' '}
+                      {propagatedAssetContext.baseline.heatIndex ?? 'n/a'}
+                    </div>
+                  )}
+                  {propagatedAssetContext.compatibleVariables &&
+                    propagatedAssetContext.compatibleVariables.length > 0 && (
+                      <div className="text-slate-400">
+                        Compatible variables:{' '}
+                        <span className="font-mono text-slate-200">
+                          {propagatedAssetContext.compatibleVariables.join(', ')}
+                        </span>
+                      </div>
+                    )}
+                  {propagatedAssetContext.methodology && (
+                    <div className="text-slate-400">{propagatedAssetContext.methodology}</div>
+                  )}
+                  {propagatedAssetContext.limitations &&
+                    propagatedAssetContext.limitations.length > 0 && (
+                      <div className="text-amber-300/90">
+                        Limitation: {propagatedAssetContext.limitations[0]}
+                      </div>
+                    )}
+                </div>
+              )}
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-x-3 gap-y-1 pt-2 border-t border-slate-800/80 text-[10px] text-slate-400">
                 <div>
                   <span className="text-slate-300 font-medium">Input:</span>{' '}

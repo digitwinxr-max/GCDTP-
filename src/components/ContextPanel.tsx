@@ -20,10 +20,12 @@ import type {
   AssetFootprintRecord,
   AssetLinkRecord,
   AssetRecord,
+  AssetScenarioAssumptionPayload,
   DataSourceRecord,
   FireHotspotRecord,
   InspectedPolygonInfo,
   OverviewPayload,
+  SectorId,
   UnifiedAlert,
 } from '../types/gcdtp';
 import {
@@ -33,11 +35,7 @@ import {
   formatSatelliteName,
   normalizeFireConfidence,
 } from '../globe/fires';
-import {
-  getAssetCoverageLimitations,
-  getAssetTier,
-  isRegionalAsset,
-} from '../data/assetMetadata';
+import { AssetIntelligenceWorkspace } from './AssetIntelligenceWorkspace';
 import { ChirpsPrecipitationCard } from './ChirpsPrecipitationCard';
 import { DestineClimateChartCard } from './DestineClimateChartCard';
 import { RightTelemetryPanel } from './RightTelemetryPanel';
@@ -74,6 +72,8 @@ interface ContextPanelProps {
   onSelectAssetById: (assetId: string) => void;
   onOpenAdvisor: () => void;
   onOpenSectorIntelligence?: () => void;
+  onOpenSectorForAsset?: (sector: SectorId) => void;
+  onLaunchAssetScenario?: (ctx: AssetScenarioAssumptionPayload) => void;
   onOpenSimulationLab: () => void;
   onOpenSourcesModal: () => void;
   onRefreshOverview?: () => Promise<void> | void;
@@ -106,6 +106,8 @@ export const ContextPanel: React.FC<ContextPanelProps> = ({
   onSelectAssetById,
   onOpenAdvisor,
   onOpenSectorIntelligence,
+  onOpenSectorForAsset,
+  onLaunchAssetScenario,
   onOpenSimulationLab,
   onOpenSourcesModal,
   onRefreshOverview,
@@ -121,6 +123,7 @@ export const ContextPanel: React.FC<ContextPanelProps> = ({
   const [lineageLoading, setLineageLoading] = useState(false);
   const [eoQuerying, setEoQuerying] = useState(false);
   const [eoQueryNotice, setEoQueryNotice] = useState<string | null>(null);
+  const [workspaceExpanded, setWorkspaceExpanded] = useState(false);
 
   useEffect(() => {
     if (selectedFire?.id) {
@@ -330,136 +333,30 @@ export const ContextPanel: React.FC<ContextPanelProps> = ({
           <div className="p-4 space-y-4">
             {selectedAsset ? (
               <>
-                <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-3.5 space-y-3">
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                        <span className="text-sky-300 font-semibold">Selected asset</span>
-                        <span
-                          className={`px-1.5 py-0.5 rounded border text-[10px] font-medium ${
-                            isRegionalAsset(selectedAsset.asset)
-                              ? 'border-sky-500/40 bg-sky-950/60 text-sky-200'
-                              : getAssetTier(selectedAsset.asset) === 'secondary'
-                              ? 'border-slate-700 bg-slate-900 text-slate-300'
-                              : 'border-teal-500/40 bg-teal-950/50 text-teal-200'
-                          }`}
-                        >
-                          {isRegionalAsset(selectedAsset.asset)
-                            ? `Regional · ${selectedAsset.asset.country ?? 'SADC'}`
-                            : getAssetTier(selectedAsset.asset) === 'secondary'
-                            ? 'Secondary reference'
-                            : 'Priority'}
-                        </span>
-                      </div>
-                      <h3 className="font-display font-semibold text-base text-white mt-0.5">
-                        {selectedAsset.asset.name}
-                      </h3>
-                      <p className="text-xs text-slate-300 mt-0.5">
-                        {selectedAsset.asset.location} ({selectedAsset.asset.lat.toFixed(4)}°,{' '}
-                        {selectedAsset.asset.lon.toFixed(4)}°)
-                      </p>
-                      {(selectedAsset.asset.operationalStatus || selectedAsset.asset.capacityLabel) && (
-                        <p className="text-[11px] text-teal-200/90 mt-1 font-mono">
-                          {[selectedAsset.asset.operationalStatus, selectedAsset.asset.capacityLabel]
-                            .filter(Boolean)
-                            .join(' · ')}
-                        </p>
-                      )}
-                      {selectedAsset.asset.coordinateSource && (
-                        <p className="text-[11px] text-slate-400 mt-0.5">
-                          Coords: {selectedAsset.asset.coordinateSource}
-                        </p>
-                      )}
-                    </div>
+                <AssetIntelligenceWorkspace
+                  assetId={selectedAsset.asset.id}
+                  onToggleExpand={() => setWorkspaceExpanded(true)}
+                  onFlyToTarget={onFlyToTarget}
+                  onLaunchScenario={(ctx) => {
+                    if (onLaunchAssetScenario) {
+                      onLaunchAssetScenario(ctx);
+                    } else {
+                      onOpenSimulationLab();
+                    }
+                  }}
+                  onOpenSectorForAsset={(sector) => {
+                    if (onOpenSectorForAsset) {
+                      onOpenSectorForAsset(sector);
+                    } else {
+                      onOpenSectorIntelligence?.();
+                    }
+                  }}
+                />
+                {selectedLatestObs && (
+                  <div className="text-[10px] text-slate-500 font-mono px-1">
+                    Snapshot date: {selectedLatestObs.date}
                   </div>
-                  {(() => {
-                    const limitations = getAssetCoverageLimitations(selectedAsset.asset);
-                    if (limitations.length === 0) return null;
-                    return (
-                      <div className="p-2.5 rounded-lg bg-amber-950/35 border border-amber-500/35 text-[11px] text-amber-200 space-y-1">
-                        <div className="font-semibold">Regional data-coverage limitations</div>
-                        <ul className="list-disc pl-4 space-y-0.5">
-                          {limitations.map((item) => (
-                            <li key={item}>{item}</li>
-                          ))}
-                        </ul>
-                      </div>
-                    );
-                  })()}
-
-                  {selectedAsset.score ? (
-                    <div className="grid grid-cols-4 gap-2 border-y border-slate-800 py-3 font-mono text-center tabular-nums">
-                      <div>
-                        <span className="font-sans text-xs text-slate-300 block">Composite</span>
-                        <span
-                          className={`text-sm font-semibold mt-1 block ${
-                            selectedAsset.score.compositeRisk >= 75
-                              ? 'text-rose-400'
-                              : selectedAsset.score.compositeRisk >= 55
-                              ? 'text-amber-400'
-                              : 'text-emerald-400'
-                          }`}
-                        >
-                          {selectedAsset.score.compositeRisk}/100
-                        </span>
-                      </div>
-                      <div className="border-l border-slate-800">
-                        <span className="font-sans text-xs text-slate-300 block">Flood</span>
-                        <span className="text-sm font-semibold text-sky-300 mt-1 block">
-                          {selectedAsset.score.floodIndex}
-                        </span>
-                      </div>
-                      <div className="border-l border-slate-800">
-                        <span className="font-sans text-xs text-slate-300 block">Drought</span>
-                        <span className="text-sm font-semibold text-amber-300 mt-1 block">
-                          {selectedAsset.score.droughtIndex}
-                        </span>
-                      </div>
-                      <div className="border-l border-slate-800">
-                        <span className="font-sans text-xs text-slate-300 block">Heat</span>
-                        <span className="text-sm font-semibold text-rose-300 mt-1 block">
-                          {selectedAsset.score.heatIndex}
-                        </span>
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="p-3 rounded-lg bg-slate-950/70 border border-slate-800 text-slate-300">
-                      No risk score computed for this asset yet.
-                    </div>
-                  )}
-
-                  {selectedLatestObs && (
-                    <div className="grid grid-cols-3 gap-2 font-mono tabular-nums bg-slate-950/60 border border-slate-800 rounded-lg p-2.5">
-                      <div>
-                        <span className="font-sans text-slate-400 block">
-                          Rain ({selectedLatestObs.date.slice(5)})
-                        </span>
-                        <span className="text-slate-100">
-                          {selectedLatestObs.precipMm ?? 'n/a'} mm
-                        </span>
-                      </div>
-                      <div>
-                        <span className="font-sans text-slate-400 block">Max temp</span>
-                        <span className="text-slate-100">
-                          {selectedLatestObs.tempMaxC ?? 'n/a'} °C
-                        </span>
-                      </div>
-                      <div>
-                        <span className="font-sans text-slate-400 block">Water store</span>
-                        <span className="text-slate-100">
-                          {selectedAsset.score?.waterStoreMm ?? 'n/a'} mm
-                        </span>
-                      </div>
-                    </div>
-                  )}
-
-                  {selectedAsset.asset.notes && (
-                    <p className="text-xs text-slate-300 leading-relaxed">
-                      {selectedAsset.asset.notes}
-                    </p>
-                  )}
-                </div>
-
+                )}
                 <DestineClimateChartCard assetId={selectedAsset.asset.id} compact />
               </>
             ) : inspectedPolygon ? (
@@ -1228,6 +1125,47 @@ export const ContextPanel: React.FC<ContextPanelProps> = ({
           </div>
         )}
       </div>
+
+      {workspaceExpanded && selectedAsset && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Asset intelligence workspace for ${selectedAsset.asset.name}`}
+          className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-2 sm:p-5"
+          onClick={() => setWorkspaceExpanded(false)}
+        >
+          <div
+            className="w-full max-w-5xl max-h-[92vh] bg-[#040e1a] border border-slate-700 rounded-2xl shadow-2xl overflow-y-auto"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <AssetIntelligenceWorkspace
+              assetId={selectedAsset.asset.id}
+              expanded
+              onCloseModal={() => setWorkspaceExpanded(false)}
+              onFlyToTarget={(target) => {
+                setWorkspaceExpanded(false);
+                onFlyToTarget?.(target);
+              }}
+              onLaunchScenario={(ctx) => {
+                setWorkspaceExpanded(false);
+                if (onLaunchAssetScenario) {
+                  onLaunchAssetScenario(ctx);
+                } else {
+                  onOpenSimulationLab();
+                }
+              }}
+              onOpenSectorForAsset={(sector) => {
+                setWorkspaceExpanded(false);
+                if (onOpenSectorForAsset) {
+                  onOpenSectorForAsset(sector);
+                } else {
+                  onOpenSectorIntelligence?.();
+                }
+              }}
+            />
+          </div>
+        </div>
+      )}
     </aside>
   );
 };

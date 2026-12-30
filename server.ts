@@ -65,6 +65,13 @@ import {
 } from './server/destineCmip6.ts';
 import { analyzeCopernicusTerrain } from './server/destineTerrain.ts';
 import { runSectorIntelligence } from './server/destineSectors.ts';
+import {
+  buildAssetIntelligencePayload,
+  buildAssetReportCsv,
+  buildAssetReportMarkdown,
+  buildAssetReportPayload,
+  sanitizeReportFilename,
+} from './server/assetIntelligence.ts';
 import type {
   AoiBoundaryRecord,
   EnsembleDayPoint,
@@ -308,6 +315,7 @@ async function startServer() {
       '/api/models',
       '/api/firms',
       '/api/destine',
+      '/api/assets',
     ],
     (_req, res, next) => {
       res.setHeader('Cache-Control', 'no-cache');
@@ -2152,6 +2160,81 @@ async function startServer() {
       `attachment; filename="gcdtp-export-${assetId || 'portfolio'}.csv"`
     );
     return res.send(lines.join('\n'));
+  });
+
+  app.get('/api/assets/:id/coverage', async (req, res) => {
+    try {
+      const identity = resolveAuthIdentity(req);
+      const payload = await buildAssetIntelligencePayload(req.params.id, identity);
+      if (!payload) {
+        return res.status(404).json({ error: `Asset "${req.params.id}" not found.` });
+      }
+      return res.json(payload.coverage);
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to evaluate asset coverage.',
+      });
+    }
+  });
+
+  app.get('/api/assets/:id/intelligence', async (req, res) => {
+    try {
+      const identity = resolveAuthIdentity(req);
+      const payload = await buildAssetIntelligencePayload(req.params.id, identity);
+      if (!payload) {
+        return res.status(404).json({ error: `Asset "${req.params.id}" not found.` });
+      }
+      return res.json(payload);
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to build asset intelligence workspace.',
+      });
+    }
+  });
+
+  app.get('/api/assets/:id/report', async (req, res) => {
+    try {
+      const identity = resolveAuthIdentity(req);
+      const payload = await buildAssetIntelligencePayload(req.params.id, identity);
+      if (!payload) {
+        return res.status(404).json({ error: `Asset "${req.params.id}" not found.` });
+      }
+      const formatRaw = typeof req.query.format === 'string' ? req.query.format.toLowerCase() : 'json';
+      const format: 'json' | 'md' | 'csv' =
+        formatRaw === 'md' || formatRaw === 'markdown'
+          ? 'md'
+          : formatRaw === 'csv'
+          ? 'csv'
+          : 'json';
+      const report = buildAssetReportPayload(payload);
+
+      if (format === 'md') {
+        res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
+        res.setHeader(
+          'Content-Disposition',
+          `attachment; filename="${sanitizeReportFilename(payload.asset.id, 'md')}"`
+        );
+        return res.send(buildAssetReportMarkdown(report));
+      }
+      if (format === 'csv') {
+        res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+        res.setHeader(
+          'Content-Disposition',
+          `attachment; filename="${sanitizeReportFilename(payload.asset.id, 'csv')}"`
+        );
+        return res.send(buildAssetReportCsv(report));
+      }
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="${sanitizeReportFilename(payload.asset.id, 'json')}"`
+      );
+      return res.json(report);
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to generate asset intelligence report.',
+      });
+    }
   });
 
   if (process.env.NODE_ENV !== 'production') {
