@@ -246,7 +246,7 @@ export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
                 { id: 'mining', label: 'Mining' },
                 { id: 'agriculture', label: 'Agriculture' },
                 { id: 'energy', label: 'Renewable Energy' },
-                { id: 'water', label: 'Water & Hydrology' },
+                { id: 'water', label: 'Climate Intelligence' },
               ] as const
             ).map((m) => (
               <button

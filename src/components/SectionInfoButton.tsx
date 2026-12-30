@@ -140,18 +140,18 @@ export const SECTION_GUIDES: Record<SectionGuideId, SectionGuide> = {
   'sector-intelligence': {
     title: 'Sector Intelligence',
     summary:
-      'Landing workspace for four operational sector modules: Climate & Water, Mining & Infrastructure, Renewable Energy, and Agriculture & Food Security.',
+      'Landing workspace for four operational sector modules: Climate Intelligence, Mining & Infrastructure, Renewable Energy, and Agriculture & Food Security.',
     connectsTo:
       'Existing /api/destine/sector/{sector} analysis service (ERA5-Land, CMIP6 and Copernicus GLO-90 DSM), the shared Cesium globe, and the Simulation Lab stress engine.',
     howToUse:
-      'Pick a sector card to open its workspace. The geographic asset selected in the Command Centre is carried in as context and can be changed inside the workspace; Climate & Water exposes sub-workspaces for climate, CMIP6 projections, hydrology and terrain.',
+      'Pick a sector card to open its workspace. The geographic asset selected in the Command Centre is carried in as context and can be changed inside the workspace; Climate Intelligence exposes sub-workspaces for climate, CMIP6 projections, water and hydrology, and terrain.',
     outputs:
       'Sector KPIs, screening risk indicators, projection summaries, terrain and hydrology context, plus exportable attributed reports.',
   },
   'simulation-lab': {
     title: 'Simulation Lab & DestinE Sector Intelligence',
     summary:
-      'Run portfolio water-balance/thermal stress simulations or switch into Mining, Agriculture, Renewable Energy, and Water & Hydrology analytical modules.',
+      'Run portfolio water-balance/thermal stress simulations or switch into Mining, Agriculture, Renewable Energy, and Climate Intelligence analytical modules.',
     connectsTo:
       'Server-side /api/simulate engine plus DestinE Earth Data Hub (ERA5-Land 9-variable Zarr, CMIP6 multi-model SSP projections, Copernicus GLO-90 DSM Horn slope & D8 drainage, and Sentinel-1 ARD coverage checks).',
     howToUse:

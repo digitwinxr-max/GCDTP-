@@ -21,7 +21,7 @@ test('sector landing exposes the four cards in the required order', () => {
   assert.deepEqual(
     SECTOR_CARDS.map((card) => card.label),
     [
-      'Climate & Water Intelligence',
+      'Climate Intelligence',
       'Mining & Infrastructure Intelligence',
       'Renewable Energy Intelligence',
       'Agriculture & Food Security Intelligence',
@@ -32,7 +32,7 @@ test('sector landing exposes the four cards in the required order', () => {
 
 test('each card maps to an existing backend sector identifier', () => {
   const expected: Array<[string, SectorId]> = [
-    ['Climate & Water Intelligence', 'water'],
+    ['Climate Intelligence', 'water'],
     ['Mining & Infrastructure Intelligence', 'mining'],
     ['Renewable Energy Intelligence', 'energy'],
     ['Agriculture & Food Security Intelligence', 'agriculture'],

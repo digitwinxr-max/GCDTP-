@@ -13,12 +13,12 @@ export interface SectorSectionDefinition {
   description: string;
 }
 
-/** Sub-workspace organisation for the consolidated Climate & Water sector. */
+/** Sub-workspace organisation for the consolidated Climate Intelligence sector. */
 export const CONSOLIDATED_SECTIONS: SectorSectionDefinition[] = [
   {
     id: 'overview',
     label: 'Overview',
-    description: 'All Climate & Water modules in one continuous view.',
+    description: 'All Climate Intelligence modules in one continuous view.',
   },
   {
     id: 'climate',
@@ -57,7 +57,7 @@ export interface SectorCardDefinition {
   capabilities: string[];
   signals: SectorSignalDefinition[];
   caveats: string[];
-  /** Present only on the consolidated Climate & Water sector. */
+  /** Present only on the consolidated Climate Intelligence sector. */
   sections?: SectorSectionDefinition[];
 }
 
@@ -65,8 +65,8 @@ export interface SectorCardDefinition {
 export const SECTOR_CARDS: SectorCardDefinition[] = [
   {
     sector: 'water',
-    label: 'Climate & Water Intelligence',
-    shortLabel: 'Climate & Water',
+    label: 'Climate Intelligence',
+    shortLabel: 'Climate Intelligence',
     description:
       'Consolidated climate and water screening for Botswana basins: ERA5-Land anomalies, coarse-grid CMIP6 projections, GloFAS discharge and Copernicus DEM catchment exposure in one workspace.',
     capabilities: [
