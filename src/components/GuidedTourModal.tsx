@@ -97,7 +97,7 @@ export const GuidedTourModal: React.FC<GuidedTourModalProps> = ({
                   <Info className="w-5 h-5 text-[#D9A441]" />
                   <div>
                     <h2 className="text-sm font-display font-bold text-white">
-                      DigiTwin XR — GCDTP Guide &amp; Platform Tour
+                      GCDTP — GeoClimate Digital Twin Platform Guide
                     </h2>
                     <p className="text-xs text-slate-300">
                       Every workspace explained — data connections, controls, and outputs

@@ -149,26 +149,26 @@ export const SECTION_GUIDES: Record<SectionGuideId, SectionGuide> = {
       'Sector KPIs, screening risk indicators, projection summaries, terrain and hydrology context, plus exportable attributed reports.',
   },
   'simulation-lab': {
-    title: 'Simulation Lab & Stress Testing',
+    title: 'Simulation Lab & Scenario Intelligence',
     summary:
-      'Run portfolio water-balance and thermal stress simulations or pivot into GCDTP Sector Intelligence modules using verified local baselines.',
+      'Interactive geospatial scenario environment spanning 11 domain categories—from hydrological/thermal stress and CHIRPS precipitation anomalies to CMIP6 pathways, GLO-90 flow screening, and 40-member ensemble forecasts.',
     connectsTo:
-      'Server-side /api/simulate hydrological & thermal engine paired with GCDTP climate anomaly presets, multi-model projections, and terrain elevation analysis.',
+      'Live /api/simulate, CHIRPS v2.0, ERA5-Land, CMIP6 projections, Copernicus GLO-90 terrain, NASA FIRMS fire buffers, and Open-Meteo ensemble forecasts.',
     howToUse:
-      'Configure rainfall, temperature delta, and duration parameters — or apply the Climate Anomaly Preset — then run and inspect the projected risk trajectory.',
+      'Select any scenario category, tune scope, timeframe, and intensity sliders, scrub or play timesteps, toggle Before/After or Scenario A vs B comparison, and export CSV/JSON.',
     outputs:
-      'Projected portfolio risk scores, timeline scenario runs, and sector analytics with explicit resolution and missing-data guardrails.',
+      'Synchronized 2D scenario map and 3D globe overlays, live charts, impact tables, and explicit labels separating Observed, Forecast, Modelled Projection, and Hypothetical scenarios.',
   },
   'data-integration': {
     title: 'Data Integration',
     summary:
-      'GCDTP capability control room organized by functional domain — climate and atmospheric data, climate projections, satellite observations, water and hydrology, terrain and elevation, vegetation and land cover, and infrastructure data.',
+      'GCDTP capability control room organized across 12 functional dataset categories—including Climate Reanalysis, CMIP6 Projections, CHIRPS v2.0 Precipitation, Sentinel-2 Optical, WOfS Water, FIRMS Fires, Terrain, Ensembles, Vegetation, Infrastructure, and explicit coverage/tier gaps.',
     connectsTo:
       'All live/on-demand backend pipelines, asset observations, dataset validation, 3D assets, and the Technical Provenance & Registry.',
     howToUse:
-      'Review functional GCDTP capabilities, inspect 12-month climate reanalysis charts or launch globe heatmaps, run thermal monitoring ingests, or open Provenance & Registry and Sources & Licences for full technical metadata and legal attribution.',
+      'Inspect capability cards to launch Visualise, Analyse, or Simulate workflows directly, monitor live CHIRPS rainfall & climate reanalysis, or audit Provenance & Registry.',
     outputs:
-      'Domain-organized capability readiness, interactive climate reanalysis graphs, validated datasets, and auditable provenance records.',
+      'Domain-organized capability readiness, interactive precipitation & climate graphs, validated datasets, and auditable provenance records.',
   },
   'platform-audit': {
     title: 'Platform Audit',

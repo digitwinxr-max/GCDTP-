@@ -50,6 +50,7 @@ import {
   type MeasurePoint,
 } from '../globe/viewer';
 import { buildPlanetaryComputerTileUrl } from '../data/sentinel2Config';
+import { getChirpsColorCss } from '../data/chirpsConfig';
 import { deriveWeatherNodes } from '../globe/hydro';
 import {
   filterFireHotspots,
@@ -184,6 +185,24 @@ export interface CesiumGlobeProps {
     subtitle?: string;
     nonce: number;
   } | null;
+  externalLayerRequest?: ExternalLayerRequest | null;
+}
+
+export interface ExternalLayerRequest {
+  layers: Array<
+    | 'chirps-rainfall'
+    | 'wofs-observed-water'
+    | 'sentinel-2-l2a'
+    | 'active-fires'
+    | 'terrain-3d'
+    | 'osm-context'
+    | 'hydro-extent'
+  >;
+  s2Mode?: 'visual' | 'ndvi';
+  aoiId?: string;
+  destineMetric?: DestineGridMetric;
+  flyTo?: string;
+  nonce: number;
 }
 
 export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
@@ -239,6 +258,7 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
     onOpenSplat,
     flyToModelRequest,
     highlightedGridBox = null,
+    externalLayerRequest = null,
   } = props;
 
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -265,6 +285,7 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
   const lastModelNonceRef = useRef<number>(0);
   const lastFireNonceRef = useRef<number>(0);
   const lastGridNonceRef = useRef<number>(0);
+  const lastExtLayerNonceRef = useRef<number>(0);
   const lastAssetFocusRef = useRef<{ id: string | null; nonce: number }>({ id: null, nonce: -1 });
   const polygonPickMapRef = useRef<Map<string, { layerKey: string; polygonId: string; name: string }>>(new Map());
 
@@ -573,6 +594,22 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
               });
               return;
             }
+            const chirpsCell = propsBag.chirpsCell?.getValue?.() as
+              | { lat: number; lon: number; valueMm: number; timestamp: string; scope: 'regional' | 'catchment' }
+              | undefined;
+            if (chirpsCell) {
+              onSelectAssetRef.current(null);
+              onSelectFireRef.current?.(null);
+              updateInspectedRef.current({
+                polygonId: `chirps-${chirpsCell.lat.toFixed(2)}-${chirpsCell.lon.toFixed(2)}`,
+                layer: 'chirps-rainfall',
+                title: `CHIRPS v2.0 Rainfall Cell (${chirpsCell.lat.toFixed(2)}°, ${chirpsCell.lon.toFixed(2)}°)`,
+                subtitle: `${chirpsCell.valueMm.toFixed(1)} mm · ${chirpsCell.timestamp} (${chirpsCell.scope})`,
+                record: null,
+                chirpsCell,
+              });
+              return;
+            }
             const pickId = propsBag.polygonId?.getValue?.();
             if (typeof pickId === 'string' && pickId) {
               onSelectAssetRef.current(null);
@@ -580,7 +617,9 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
               const meta = polygonPickMapRef.current.get(pickId);
               const layerId = (meta?.layerKey || 'h3-res4') as InspectedPolygonInfo['layer'];
               const rec =
-                layerId === 'asset-footprints' || layerId === 'destine-era5-grid'
+                layerId === 'asset-footprints' ||
+                layerId === 'destine-era5-grid' ||
+                layerId === 'chirps-rainfall'
                   ? null
                   : polygonSeriesRef.current
                       .getRecordsForLayerDate(
@@ -1203,6 +1242,62 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
       }
     }
 
+    if (
+      hydro.showChirpsRainfall &&
+      hydro.hydroStatus?.chirpsRamp &&
+      hydro.hydroStatus.chirpsRamp.status !== 'unavailable'
+    ) {
+      const ramp = hydro.hydroStatus.chirpsRamp;
+      const tsLabel = ramp.observationDate || ramp.retrievedAt || 'CHIRPS v2.0';
+      const regionalCells = Array.isArray(ramp.regionalCells) ? ramp.regionalCells : [];
+      for (const cell of regionalCells) {
+        if (cell.valueMm < 0.1) continue;
+        ds.entities.add({
+          rectangle: {
+            coordinates: Cesium.Rectangle.fromDegrees(cell.west, cell.south, cell.east, cell.north),
+            material: Cesium.Color.fromCssColorString(getChirpsColorCss(cell.valueMm)).withAlpha(
+              Math.min(0.85, overlayOpacity)
+            ),
+            outline: false,
+            clampToGround: true,
+          },
+          properties: {
+            chirpsCell: {
+              lat: Number(((cell.north + cell.south) / 2).toFixed(3)),
+              lon: Number(((cell.east + cell.west) / 2).toFixed(3)),
+              valueMm: cell.valueMm,
+              timestamp: tsLabel,
+              scope: 'regional',
+            },
+          },
+        });
+      }
+      const catchmentCells = Array.isArray(ramp.cells) ? ramp.cells : [];
+      for (const cell of catchmentCells) {
+        if (cell.valueMm < 0.1 && regionalCells.length > 0) continue;
+        ds.entities.add({
+          rectangle: {
+            coordinates: Cesium.Rectangle.fromDegrees(cell.west, cell.south, cell.east, cell.north),
+            material: Cesium.Color.fromCssColorString(getChirpsColorCss(cell.valueMm)).withAlpha(
+              Math.min(0.9, overlayOpacity)
+            ),
+            outline: true,
+            outlineColor: Cesium.Color.fromCssColorString('#38bdf8').withAlpha(0.35),
+            clampToGround: true,
+          },
+          properties: {
+            chirpsCell: {
+              lat: Number(((cell.north + cell.south) / 2).toFixed(3)),
+              lon: Number(((cell.east + cell.west) / 2).toFixed(3)),
+              valueMm: cell.valueMm,
+              timestamp: tsLabel,
+              scope: 'catchment',
+            },
+          },
+        });
+      }
+    }
+
     if (showWeatherNodes && weatherNodes) {
       [
         { name: 'Gaborone', lon: 25.91, lat: -24.65, data: weatherNodes.gaborone },
@@ -1240,6 +1335,9 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
     s2.selectedAoi,
     hydro.showHistoricalWaterExtent,
     hydro.showNotwaneRiverAndCatchment,
+    hydro.showChirpsRainfall,
+    hydro.hydroStatus,
+    overlayOpacity,
     showWeatherNodes,
     weatherNodes,
   ]);
@@ -1558,6 +1656,84 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
     setShowFires(true);
     flyCesiumToFire(Cesium, viewer, flyToFireRequest.fire);
   }, [viewerReady, flyToFireRequest]);
+
+  // Cross-workspace layer activation bridge (Data Integration / Sector Intelligence / Simulation Lab -> Globe)
+  const lastExtFlyNonceRef = useRef<number>(0);
+
+  useEffect(() => {
+    if (!externalLayerRequest) return;
+    if (externalLayerRequest.nonce === lastExtLayerNonceRef.current) return;
+    lastExtLayerNonceRef.current = externalLayerRequest.nonce;
+
+    const req = externalLayerRequest;
+    if (req.destineMetric) {
+      setDestineMetric(req.destineMetric);
+    }
+    if (req.layers.includes('chirps-rainfall')) {
+      hydro.setShowChirpsRainfall(true);
+      if (!hydro.hydroStatus && !hydro.hydroLoading) {
+        void hydro.fetchHydroStatus(hydro.wofsAoiId);
+      }
+    }
+    if (req.layers.includes('wofs-observed-water')) {
+      hydro.setShowWofsObservedWater(true);
+      hydro.setShowHistoricalWaterExtent(true);
+      if (!hydro.hydroStatus && !hydro.hydroLoading) {
+        void hydro.fetchHydroStatus(hydro.wofsAoiId);
+      }
+    }
+    if (req.layers.includes('hydro-extent')) {
+      hydro.setShowNotwaneRiverAndCatchment(true);
+      hydro.setShowHistoricalWaterExtent(true);
+      if (!hydro.hydroStatus && !hydro.hydroLoading) {
+        void hydro.fetchHydroStatus(hydro.wofsAoiId);
+      }
+    }
+    if (req.layers.includes('sentinel-2-l2a')) {
+      if (req.s2Mode) s2.setS2Mode(req.s2Mode);
+      if (req.aoiId) s2.selectAoi(req.aoiId);
+      s2.setShowRealS2(true);
+      void s2.fetchSentinel2Scene(req.aoiId || s2.selectedAoi?.id);
+    }
+    if (req.layers.includes('active-fires')) {
+      setShowFires(true);
+    }
+    if (req.layers.includes('terrain-3d')) {
+      setTerrainEnabled(true);
+      setVerticalExaggeration((v) => Math.max(v, 2));
+    }
+  }, [externalLayerRequest, hydro, s2]);
+
+  useEffect(() => {
+    const Cesium = cesiumRef.current;
+    const viewer = viewerRef.current;
+    if (!viewerReady || !Cesium || !viewer || !externalLayerRequest) return;
+    if (externalLayerRequest.nonce === lastExtFlyNonceRef.current) return;
+    lastExtFlyNonceRef.current = externalLayerRequest.nonce;
+
+    const req = externalLayerRequest;
+    if (req.flyTo) {
+      const target = req.flyTo.toLowerCase();
+      if (target === 'botswana' || target === 'regional') {
+        flyCesiumToBotswana(Cesium, viewer);
+      } else if (target === 'gaborone-dam') {
+        flyCesiumToDam(Cesium, viewer);
+      } else if (target === 'notwane' || target === 'catchment') {
+        flyCesiumToCatchment(Cesium, viewer);
+      } else {
+        const match = assets.find((a) => a.asset.id.toLowerCase() === target);
+        if (match) {
+          flyCesiumToAsset(Cesium, viewer, {
+            id: match.asset.id,
+            lon: match.asset.lon,
+            lat: match.asset.lat,
+            sector: match.asset.sector,
+            type: match.asset.type,
+          });
+        }
+      }
+    }
+  }, [viewerReady, externalLayerRequest, assets]);
 
   // Native climate grid-cell boundary highlight (Phase 2 CMIP6 / ERA5 regional context)
   useEffect(() => {

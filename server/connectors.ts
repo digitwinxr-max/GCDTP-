@@ -15,6 +15,7 @@ import {
   sanitizeFirmsError,
 } from './nasaFirms.ts';
 import { checkDestineStatus } from './destineEdh.ts';
+import { getNotwaneChirpsPrelimRainfall } from '../src/utils/chirpsPrelimService.ts';
 
 const PC_STAC_SEARCH_URL = 'https://planetarycomputer.microsoft.com/api/stac/v1/search';
 const DEA_STAC_SEARCH_URL = 'https://explorer.digitalearth.africa/stac/search';
@@ -696,6 +697,49 @@ async function syncConfiguredStaticSources(): Promise<ConnectorActivationOutcome
   };
 }
 
+export async function activateChirpsConnector(): Promise<ConnectorActivationOutcome> {
+  const db = getDbAdapter();
+  const startMs = Date.now();
+  try {
+    const payload = await getNotwaneChirpsPrelimRainfall();
+    const latencyMs = Date.now() - startMs;
+    const count = (payload.regionalCells?.length ?? 0) + (payload.cells?.length ?? 0);
+    const mappedStatus =
+      payload.status === 'ok' ? 'live' : payload.status === 'stale' ? 'stale' : 'unavailable';
+    await db.updateDataSourceState('chirps-prelim', {
+      status: mappedStatus,
+      lastSyncAt: payload.retrievedAt,
+      lastError: payload.status === 'unavailable' ? payload.reason : null,
+      recordCount: count,
+      latencyMs,
+    });
+    return {
+      key: 'chirps-prelim',
+      ok: payload.status !== 'unavailable',
+      status: mappedStatus,
+      recordCount: count,
+      latencyMs,
+      error: payload.status === 'unavailable' ? payload.reason : null,
+    };
+  } catch (err) {
+    const latencyMs = Date.now() - startMs;
+    const msg = err instanceof Error ? err.message : 'CHIRPS activation failed.';
+    await db.updateDataSourceState('chirps-prelim', {
+      status: 'unavailable',
+      lastError: msg,
+      latencyMs,
+    });
+    return {
+      key: 'chirps-prelim',
+      ok: false,
+      status: 'unavailable',
+      recordCount: 0,
+      latencyMs,
+      error: msg,
+    };
+  }
+}
+
 export async function activateAllSources(): Promise<{
   activatedAt: string;
   results: ConnectorActivationOutcome[];
@@ -709,6 +753,7 @@ export async function activateAllSources(): Promise<{
     activateDeaWofsConnector(),
     activateActiveFireConnector(),
     activateEnsembleProbeConnector(),
+    activateChirpsConnector(),
     (async (): Promise<ConnectorActivationOutcome> => {
       const t0 = Date.now();
       const statusPayload = await checkDestineStatus({ forceRefresh: true });
@@ -733,7 +778,14 @@ export async function activateAllSources(): Promise<{
   const results: ConnectorActivationOutcome[] = [
     staticOutcome,
     ...settled.map((s, idx) => {
-      const keys = ['pc-sentinel2', 'dea-wofs', 'nasa-firms', 'open-meteo-ensemble', 'destine-edh'];
+      const keys = [
+        'pc-sentinel2',
+        'dea-wofs',
+        'nasa-firms',
+        'open-meteo-ensemble',
+        'chirps-prelim',
+        'destine-edh',
+      ];
       if (s.status === 'fulfilled') return s.value;
       return {
         key: keys[idx] || 'unknown',

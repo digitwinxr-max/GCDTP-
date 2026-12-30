@@ -55,11 +55,18 @@ export interface RenderedLayerItem {
 
 export interface InspectedPolygonInfo {
   polygonId: string;
-  layer: PolygonLayerId | 'asset-footprints' | 'destine-era5-grid';
+  layer: PolygonLayerId | 'asset-footprints' | 'destine-era5-grid' | 'chirps-rainfall';
   title: string;
   subtitle?: string;
   record: PolygonRiskRecord | null;
   destineCell?: DestineGridCellRecord | null;
+  chirpsCell?: {
+    lat: number;
+    lon: number;
+    valueMm: number;
+    timestamp: string;
+    scope: 'regional' | 'catchment';
+  } | null;
   areaKm2?: number;
   isOkavango?: boolean;
 }
@@ -1000,6 +1007,39 @@ export interface ChirpsCatchmentCell {
   valueMm: number;
 }
 
+export interface ChirpsDailyPoint {
+  date: string;
+  assetMm: number | null;
+  botswanaMeanMm: number | null;
+  botswanaMaxMm: number | null;
+  cumulativeAssetMm: number | null;
+  cumulativeBotswanaMm: number | null;
+}
+
+export interface ChirpsMonthlyPoint {
+  month: string;
+  assetMm: number | null;
+  botswanaMeanMm: number | null;
+  baselineAssetMm: number | null;
+  baselineBotswanaMm: number | null;
+  anomalyMm: number | null;
+  anomalyPct: number | null;
+}
+
+export interface ChirpsAssetExposureRow {
+  assetId: string;
+  assetName: string;
+  sector: string;
+  lat: number;
+  lon: number;
+  latestDailyMm: number | null;
+  accumulationDailyMm: number | null;
+  latestMonthMm: number | null;
+  annualTotalMm: number | null;
+  baselineAnnualMm: number | null;
+  anomalyPct: number | null;
+}
+
 export interface ChirpsCatchmentRainfallStatus {
   status: 'ok' | 'stale' | 'unavailable';
   productName: string;
@@ -1016,6 +1056,7 @@ export interface ChirpsCatchmentRainfallStatus {
   retrievedAt: string;
   cached?: boolean;
   resolution: string;
+  temporalCoverage?: string;
   aggregationMethod: string;
   methodologyNote: string;
   reason: string;
@@ -1029,6 +1070,55 @@ export interface ChirpsCatchmentRainfallStatus {
   };
   gridBounds?: [number, number, number, number];
   cells?: ChirpsCatchmentCell[];
+  regionalSummary?: {
+    meanMm: number;
+    maxMm: number;
+    minMm: number;
+    validCells: number;
+    wetCells: number;
+    resolutionLabel: string;
+  };
+  regionalCells?: ChirpsCatchmentCell[];
+}
+
+export interface ChirpsRainfallAnalyticsPayload {
+  status: 'ok' | 'stale' | 'unavailable';
+  productName: string;
+  source: string;
+  attribution: string;
+  endpointUrl: string;
+  resolution: string;
+  temporalCoverage: string;
+  latestDailyDate: string | null;
+  latestMonth: string | null;
+  retrievedAt: string;
+  cached: boolean;
+  assetId: string;
+  assetName: string;
+  baselineYearsLabel: string | null;
+  methodologyNote: string;
+  limitationNote: string;
+  error?: string | null;
+  dailySummary: {
+    daysCount: number;
+    assetTotalMm: number | null;
+    assetLatestMm: number | null;
+    botswanaMeanTotalMm: number | null;
+    botswanaLatestMeanMm: number | null;
+    botswanaPeakMm: number | null;
+  };
+  monthlySummary: {
+    monthsCount: number;
+    asset12MoTotalMm: number | null;
+    botswana12MoMeanMm: number | null;
+    baseline12MoMeanMm: number | null;
+    anomalyMm: number | null;
+    anomalyPct: number | null;
+  };
+  dailySeries: ChirpsDailyPoint[];
+  monthlySeries: ChirpsMonthlyPoint[];
+  assetExposure: ChirpsAssetExposureRow[];
+  regionalCells: ChirpsCatchmentCell[];
 }
 
 export interface GaboroneNotwaneHydroStatus {

@@ -4,26 +4,26 @@ export const DIGITWIN_LOGO_URL = '/assets/digitwin_xr_logo.png';
 
 export const GUIDED_TOUR_STEPS: TourStep[] = [
   {
-    title: 'DigiTwin XR — GCDTP Workspace',
-    text: 'Navigate across five primary workspaces: Command Centre for the 3D globe, Sector Intelligence for domain analytics, Simulation Lab for stress testing, Data Integration for platform capabilities, and Platform Audit for verification checks.',
+    title: 'GCDTP — GeoClimate Digital Twin Platform',
+    text: 'Follow the unified 5-stage workflow across Data Integration, Command Centre visualisation, Sector Intelligence analysis, Simulation Lab scenario testing, and Decision Intelligence briefings.',
     targetId: 'gcdtp-top-nav',
     position: 'bottom',
   },
   {
     title: 'Unified Layer Manager & Legend',
-    text: 'Open Layers inside Command Centre to toggle climate reanalysis heatmaps, optical satellite imagery, observed water extent, rainfall grids, weather nodes, and infrastructure context. The counter and legend always reflect the exact same rendered layers.',
+    text: 'Open Layers inside Command Centre to toggle ERA5-Land climate grids, Sentinel-2 L2A & NDVI imagery, DE Africa WOfS water extent, CHIRPS v2.0 precipitation, weather nodes, and NASA FIRMS fires.',
     targetId: 'layers-drawer-btn',
     position: 'right',
   },
   {
     title: 'Telemetry & Unified Alerts',
-    text: 'Inspect individual assets in Telemetry or open the header notification bell to review, focus, acknowledge, or resolve active alerts.',
+    text: 'Inspect individual assets in Context Telemetry or open the header notification bell to review, focus, acknowledge, or resolve active climate alerts.',
     targetId: 'telemetry-drawer-btn',
     position: 'bottom',
   },
   {
-    title: '7-Stage Flow & AI Advisor',
-    text: 'Open AI Advisor to step through 01 Situation through 07 Monitor. The advisor automatically inherits your active stage, asset, and layers.',
+    title: 'Decision Intelligence Advisor',
+    text: 'Open Decision Advisor to generate executive briefings grounded strictly on persisted observations, precipitation baselines, and active simulation scenarios.',
     targetId: 'advisor-drawer-btn',
     position: 'right',
   },

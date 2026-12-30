@@ -35,6 +35,8 @@ import type {
   SectorId,
   TwinAsset,
 } from '../types/gcdtp';
+import type { ExternalLayerRequest } from './CesiumGlobe';
+import { ChirpsPrecipitationCard } from './ChirpsPrecipitationCard';
 import {
   DEFAULT_SECTOR_SECTION,
   applyAssetSelection,
@@ -50,6 +52,7 @@ interface SectorIntelligenceWorkspaceProps {
   selectedAssetId?: string | null;
   onAssetChange?: (assetId: string) => void;
   onFocusAssetOnGlobe: (assetId: string) => void;
+  onActivateGlobeLayer?: (request: Omit<ExternalLayerRequest, 'nonce'>) => void;
   onHighlightNativeGridCell: (
     bounds: [number, number, number, number],
     label: string,
@@ -124,6 +127,7 @@ export const SectorIntelligenceWorkspace: React.FC<SectorIntelligenceWorkspacePr
   selectedAssetId,
   onAssetChange,
   onFocusAssetOnGlobe,
+  onActivateGlobeLayer,
   onHighlightNativeGridCell,
   onApplyStressPreset,
 }) => {
@@ -319,7 +323,7 @@ export const SectorIntelligenceWorkspace: React.FC<SectorIntelligenceWorkspacePr
     if (!data || !data.licenceControl.externalPublicationAllowed) return;
     const report = {
       exportedAt: new Date().toISOString(),
-      platform: 'DigiTwin XR — GCDTP Sector Intelligence',
+      platform: 'GCDTP — GeoClimate Digital Twin Platform (Sector Intelligence)',
       sector: data.sectorTitle,
       targetAsset: data.targetAsset,
       disclaimers: {
@@ -491,6 +495,56 @@ export const SectorIntelligenceWorkspace: React.FC<SectorIntelligenceWorkspacePr
                 <MapPin className="w-3 h-3 text-teal-400" />
                 <span>Focus Asset</span>
               </button>
+              {onActivateGlobeLayer && (
+                <>
+                  {(data.sector === 'water' || data.sector === 'agriculture') && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onActivateGlobeLayer({
+                          layers: ['chirps-rainfall'],
+                          flyTo: 'botswana',
+                        })
+                      }
+                      className="px-2.5 py-1 rounded-lg bg-slate-900 border border-cyan-500/40 hover:border-cyan-400 text-cyan-200 hover:text-white flex items-center gap-1 cursor-pointer"
+                    >
+                      <Globe className="w-3 h-3" />
+                      <span>CHIRPS on Globe</span>
+                    </button>
+                  )}
+                  {data.sector === 'agriculture' && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onActivateGlobeLayer({
+                          layers: ['sentinel-2-l2a'],
+                          s2Mode: 'ndvi',
+                          flyTo: data.targetAsset.assetId,
+                        })
+                      }
+                      className="px-2.5 py-1 rounded-lg bg-slate-900 border border-lime-500/40 hover:border-lime-400 text-lime-200 hover:text-white flex items-center gap-1 cursor-pointer"
+                    >
+                      <Sprout className="w-3 h-3" />
+                      <span>NDVI on Globe</span>
+                    </button>
+                  )}
+                  {data.sector === 'water' && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onActivateGlobeLayer({
+                          layers: ['wofs-observed-water', 'hydro-extent'],
+                          flyTo: 'gaborone-dam',
+                        })
+                      }
+                      className="px-2.5 py-1 rounded-lg bg-slate-900 border border-teal-500/40 hover:border-teal-400 text-teal-200 hover:text-white flex items-center gap-1 cursor-pointer"
+                    >
+                      <Waves className="w-3 h-3" />
+                      <span>WOfS on Globe</span>
+                    </button>
+                  )}
+                </>
+              )}
               <button
                 type="button"
                 disabled={applyingStress}
@@ -692,6 +746,24 @@ export const SectorIntelligenceWorkspace: React.FC<SectorIntelligenceWorkspacePr
                 </div>
               </div>
             </div>
+          )}
+
+          {/* CHIRPS v2.0 Observed Precipitation Intelligence (Climate/Hydrology + Agriculture) */}
+          {((data.sector === 'water' && (showSection('water') || showSection('climate'))) ||
+            data.sector === 'agriculture') && (
+            <ChirpsPrecipitationCard
+              assetId={data.targetAsset.assetId}
+              assets={assets}
+              compact={data.sector === 'agriculture'}
+              onSelectAsset={(nextId) => handleAssetSelection(nextId)}
+              onViewOnGlobe={() =>
+                onActivateGlobeLayer?.({
+                  layers: ['chirps-rainfall'],
+                  flyTo: 'botswana',
+                })
+              }
+              onRunPrecipitationScenario={(preset) => void onApplyStressPreset(preset)}
+            />
           )}
 
           {/* Renewable Energy: Multi-Site Comparison Table */}
@@ -1058,9 +1130,25 @@ export const SectorIntelligenceWorkspace: React.FC<SectorIntelligenceWorkspacePr
                   </p>
                 </div>
               </div>
-              <span className="font-mono text-[11px] text-teal-300 tabular-nums">
-                {data.terrain.gridSize}×{data.terrain.gridSize} DSM patch
-              </span>
+              <div className="flex items-center gap-2">
+                <span className="font-mono text-[11px] text-teal-300 tabular-nums">
+                  {data.terrain.gridSize}×{data.terrain.gridSize} DSM patch
+                </span>
+                {onActivateGlobeLayer && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onActivateGlobeLayer({
+                        layers: ['terrain-3d'],
+                        flyTo: data.targetAsset.assetId,
+                      })
+                    }
+                    className="px-2 py-0.5 rounded bg-slate-900 border border-teal-500/40 hover:border-teal-400 text-[11px] text-teal-200 hover:text-white cursor-pointer"
+                  >
+                    View 3D Terrain
+                  </button>
+                )}
+              </div>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-start">

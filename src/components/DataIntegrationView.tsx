@@ -37,11 +37,15 @@ import type {
   Model3DRecord,
   OverviewPayload,
   ProviderSummarySnapshot,
+  SectorId,
   TwinAsset,
 } from '../types/gcdtp';
+import type { ExternalLayerRequest } from './CesiumGlobe';
+import { ChirpsPrecipitationCard } from './ChirpsPrecipitationCard';
 import { DestineClimateChartCard } from './DestineClimateChartCard';
 import { ModelsWorkspace } from './ModelsWorkspace';
 import { SectionInfoButton } from './SectionInfoButton';
+import type { SectorWorkspaceSection } from '../utils/sectorIntelligence';
 
 interface DataIntegrationViewProps {
   providers: ProviderSummarySnapshot;
@@ -63,6 +67,9 @@ interface DataIntegrationViewProps {
     horizonDays: number;
   }) => Promise<void> | void;
   onViewDestineHeatmap?: () => void;
+  onActivateGlobeLayer?: (request: Omit<ExternalLayerRequest, 'nonce'>) => void;
+  onOpenSectorIntelligence?: (sector: SectorId, section?: SectorWorkspaceSection) => void;
+  onOpenSimulationCategory?: (categoryId: string) => void;
   models?: Model3DRecord[];
   modelsLoading?: boolean;
   modelsError?: string | null;
@@ -82,6 +89,9 @@ export const DataIntegrationView: React.FC<DataIntegrationViewProps> = ({
   onRefreshOverview,
   onRunDestineScenario,
   onViewDestineHeatmap,
+  onActivateGlobeLayer,
+  onOpenSectorIntelligence,
+  onOpenSimulationCategory,
   models = [],
   modelsLoading = false,
   modelsError = null,
@@ -435,12 +445,15 @@ export const DataIntegrationView: React.FC<DataIntegrationViewProps> = ({
   const climateConnector = findConnector('destine-edh') ?? findConnector('open-meteo-era5');
   const forecastConnector = findConnector('open-meteo-forecast');
   const floodConnector = findConnector('open-meteo-flood');
-  const wofsConnector = findConnector('deafrica-wofs');
-  const chirpsConnector = findConnector('chc-chirps');
-  const s2Connector = findConnector('stac-sentinel2');
+  const wofsConnector = findConnector('dea-wofs');
+  const chirpsConnector = findConnector('chirps-prelim');
+  const s2Connector = findConnector('pc-sentinel2');
   const firmsConnector = findConnector('nasa-firms');
   const terrainConnector = findConnector('cesium-ion');
   const osmConnector = findConnector('osm-overpass');
+
+  const ensembleConnector = findConnector('open-meteo-ensemble');
+  const era5OmConnector = findConnector('open-meteo-era5');
 
   const cmip6Unlocked = Boolean(
     destineStatus?.collections.find((c) => c.collectionId === 'cmip6' && c.entitlement === 'unlocked')
@@ -453,83 +466,174 @@ export const DataIntegrationView: React.FC<DataIntegrationViewProps> = ({
   );
   const botswanaItemsCount = destineRegistry?.summary.accessibleBotswana ?? 0;
 
-  const capabilityCategories = [
+  interface CapabilityCategoryItem {
+    id: string;
+    title: string;
+    icon: typeof CloudRain;
+    accent: string;
+    status: string;
+    statusLabel?: string;
+    summary: string;
+    coverage: string;
+    metrics: string;
+    onGlobe?: () => void;
+    onAnalyse?: () => void;
+    onSimulate?: () => void;
+  }
+
+  const capabilityCategories: CapabilityCategoryItem[] = [
     {
-      id: 'climate-atmospheric',
-      title: 'Climate & Atmospheric Data',
+      id: 'climate-reanalysis',
+      title: 'Climate Reanalysis (ERA5-Land)',
       icon: CloudRain,
       accent: 'text-sky-400',
       status:
-        climateConnector?.status === 'live' ||
-        destineStatus?.status === 'connected' ||
-        forecastConnector?.status === 'live'
+        climateConnector?.status === 'live' || era5OmConnector?.status === 'live'
           ? 'live'
           : destineStatus?.status ?? climateConnector?.status ?? 'configured',
       summary:
-        'Monthly surface climate reanalysis (0.1° & 0.5° Botswana anomaly grids), solar radiation, evaporation, wind, and 16-day meteorological forecasts.',
+        'Monthly surface climate reanalysis (0.1° & 0.5° Botswana temperature, precipitation, soil moisture, and 30-yr DOY baselines).',
       coverage: destineGrid
         ? `${destineGrid.cellCount} Botswana cells · Latest ${destineGrid.latestMonth}`
         : 'Botswana & SADC grid',
-      metrics: `${
-        [climateConnector, forecastConnector, findConnector('open-meteo-era5')].filter(
-          (c) => c && (c.status === 'live' || c.status === 'cached')
-        ).length
-      } active pipelines`,
+      metrics: '9-variable Zarr + ERA5 baseline',
+      onGlobe: onViewDestineHeatmap,
+      onAnalyse: onOpenSectorIntelligence
+        ? () => onOpenSectorIntelligence('water', 'climate')
+        : undefined,
+      onSimulate: onOpenSimulationCategory
+        ? () => onOpenSimulationCategory('climate-reanalysis')
+        : undefined,
     },
     {
       id: 'climate-projections',
-      title: 'Climate Projections',
+      title: 'Climate Projections (CMIP6)',
       icon: TrendingUp,
       accent: 'text-amber-400',
-      status: cmip6Unlocked ? (climateDtLocked ? 'partial' : 'live') : destineStatus?.status ?? 'configured',
+      status: cmip6Unlocked ? 'live' : destineStatus?.status ?? 'configured',
+      statusLabel: cmip6Unlocked ? 'Operational (Coarse Grid)' : undefined,
       summary:
-        'Multi-model CMIP6 SSP pathways (SSP1-2.6 to SSP5-8.5) covering near-term, mid-century, and end-century warming, rainfall, and solar shifts.',
-      coverage: climateDtLocked
-        ? 'Coarse-grid CMIP6 live · High-res dynamical twin restricted'
-        : 'Global GCM ensemble (~78–185 km)',
+        'Multi-model CMIP6 SSP pathways (SSP1-2.6 to SSP5-8.5) across 6 GCMs covering near-term, mid-century, and end-century trajectories.',
+      coverage: 'Global GCM ensemble (~78–185 km)',
       metrics: destineRegistry
         ? `${destineRegistry.datasets.filter((d) => d.collectionId === 'cmip6').length} projection items indexed`
-        : '4 SSP pathways',
+        : '4 SSP pathways · 6 GCMs',
+      onAnalyse: onOpenSectorIntelligence
+        ? () => onOpenSectorIntelligence('water', 'projections')
+        : undefined,
+      onSimulate: onOpenSimulationCategory
+        ? () => onOpenSimulationCategory('cmip6-projections')
+        : undefined,
     },
     {
-      id: 'satellite-observations',
-      title: 'Satellite Observations',
-      icon: Satellite,
+      id: 'precipitation-intelligence',
+      title: 'Precipitation Intelligence (CHIRPS v2.0)',
+      icon: CloudRain,
       accent: 'text-cyan-400',
-      status:
-        s2Connector?.status === 'live' ||
-        firmsConnector?.status === 'live' ||
-        firmsStatus?.keyStatus.status === 'connected'
-          ? 'live'
-          : 'on-demand',
+      status: chirpsConnector?.status === 'live' ? 'live' : chirpsConnector?.status ?? 'live',
       summary:
-        'Multispectral optical imagery over verified Botswana AOIs and near-real-time thermal hotspot monitoring. Botswana historical SAR remains unavailable (0 scenes).',
-      coverage: `${verifiedAois.length} verified AOIs · ${
-        firmsStatus ? firmsStatus.storedCount.toLocaleString() : overview?.fireHotspots?.length ?? 0
-      } thermal detections`,
-      metrics: 'Optical live · SAR Botswana gap flagged',
+        'Daily & monthly 0.05° CHIRPS v2.0 COG precipitation over Botswana & catchments, with 2019–2024 baseline anomaly tracking.',
+      coverage: 'Botswana national + 10 assets',
+      metrics: 'DE Africa S3 COG · 0.05° native',
+      onGlobe: onActivateGlobeLayer
+        ? () => onActivateGlobeLayer({ layers: ['chirps-rainfall'], flyTo: 'botswana' })
+        : undefined,
+      onAnalyse: onOpenSectorIntelligence
+        ? () => onOpenSectorIntelligence('water', 'water')
+        : undefined,
+      onSimulate: onOpenSimulationCategory
+        ? () => onOpenSimulationCategory('precipitation')
+        : undefined,
     },
     {
-      id: 'water-hydrology',
-      title: 'Water & Hydrology',
+      id: 'satellite-optical',
+      title: 'Satellite Optical Imagery (Sentinel-2 L2A)',
+      icon: Satellite,
+      accent: 'text-cyan-300',
+      status: s2Connector?.status === 'live' ? 'live' : 'on-demand',
+      summary:
+        'True-color and NDVI optical multispectral scenes over verified Botswana AOIs via Planetary Computer STAC & dynamic TiTiler.',
+      coverage: `${verifiedAois.length} verified AOIs`,
+      metrics: '10 m optical + NDVI ramp',
+      onGlobe: onActivateGlobeLayer
+        ? () =>
+            onActivateGlobeLayer({
+              layers: ['sentinel-2-l2a'],
+              s2Mode: 'visual',
+              flyTo: 'gaborone-dam',
+            })
+        : undefined,
+      onAnalyse: onOpenSectorIntelligence
+        ? () => onOpenSectorIntelligence('agriculture', 'overview')
+        : undefined,
+      onSimulate: onOpenSimulationCategory
+        ? () => onOpenSimulationCategory('agriculture')
+        : undefined,
+    },
+    {
+      id: 'satellite-radar',
+      title: 'Satellite Radar (Sentinel-1 ARD)',
+      icon: Radar,
+      accent: 'text-rose-400',
+      status: 'unavailable',
+      statusLabel: 'Unavailable (0 BWA scenes)',
+      summary:
+        'STAC discovery confirms Sentinel-1 ARD contains European scenes only (0 Botswana footprints; GRD backscatter only, no InSAR).',
+      coverage: '0 Botswana scenes found',
+      metrics: 'Honest coverage gap flagged',
+      onAnalyse: onOpenSectorIntelligence
+        ? () => onOpenSectorIntelligence('mining', 'overview')
+        : undefined,
+    },
+    {
+      id: 'surface-water',
+      title: 'Surface Water (DE Africa WOfS)',
       icon: Waves,
       accent: 'text-teal-400',
+      status: wofsConnector?.status === 'live' ? 'live' : 'on-demand',
+      summary:
+        'Landsat-derived Water Observations from Space (WOfS) annual summary WMS and HydroSHEDS catchment/river network vectors.',
+      coverage: 'Gaborone Dam & Notwane basin',
+      metrics: 'WMS + HydroBASINS L7',
+      onGlobe: onActivateGlobeLayer
+        ? () =>
+            onActivateGlobeLayer({
+              layers: ['wofs-observed-water', 'hydro-extent'],
+              flyTo: 'gaborone-dam',
+            })
+        : undefined,
+      onAnalyse: onOpenSectorIntelligence
+        ? () => onOpenSectorIntelligence('water', 'water')
+        : undefined,
+      onSimulate: onOpenSimulationCategory
+        ? () => onOpenSimulationCategory('hydrology')
+        : undefined,
+    },
+    {
+      id: 'thermal-fire',
+      title: 'Thermal Anomalies & Fire (NASA FIRMS)',
+      icon: Flame,
+      accent: 'text-orange-400',
       status:
-        floodConnector?.status === 'live' || wofsConnector?.status === 'live'
+        firmsConnector?.status === 'live' || firmsStatus?.keyStatus.status === 'connected'
           ? 'live'
           : 'configured',
       summary:
-        'Catchment discharge routing, historical surface-water extent, preliminary pentadal rainfall grids, runoff-to-rain ratios, and Okavango flood-pulse guardrails.',
-      coverage: 'Botswana catchments & reservoirs',
-      metrics: `${
-        [floodConnector, wofsConnector, chirpsConnector].filter(
-          (c) => c && (c.status === 'live' || c.status === 'cached')
-        ).length
-      } hydrology feeds active`,
+        'Near-real-time VIIRS/MODIS active thermal detections and NASA EONET natural fire events with 5-day national ingestion.',
+      coverage: `${
+        firmsStatus ? firmsStatus.storedCount.toLocaleString() : overview?.fireHotspots?.length ?? 0
+      } stored detections`,
+      metrics: 'FIRMS NRT + WMS overlay',
+      onGlobe: onActivateGlobeLayer
+        ? () => onActivateGlobeLayer({ layers: ['active-fires'], flyTo: 'botswana' })
+        : undefined,
+      onSimulate: onOpenSimulationCategory
+        ? () => onOpenSimulationCategory('wildfire')
+        : undefined,
     },
     {
       id: 'terrain-elevation',
-      title: 'Terrain & Elevation',
+      title: 'Terrain & Elevation (Copernicus GLO-90)',
       icon: Mountain,
       accent: 'text-emerald-400',
       status:
@@ -537,11 +641,44 @@ export const DataIntegrationView: React.FC<DataIntegrationViewProps> = ({
         terrainConnector?.status === 'cached' ||
         terrainConnector?.status === 'authenticated'
           ? 'live'
-          : (terrainConnector?.status ?? 'configured'),
+          : terrainConnector?.status ?? 'configured',
       summary:
-        '3D quantized-mesh elevation, 90 m Digital Surface Model slope, aspect, hillshade relief, local relief bounds, and D8 drainage flow accumulation.',
-      coverage: 'National UTM Zones 34S / 35S verified',
-      metrics: '90 m terrain + 3D globe relief',
+        'Cesium World Terrain quantized mesh plus 90 m Copernicus DEM (GLO-90 DSM) Horn slope, aspect, hillshade, and D8 flow accumulation.',
+      coverage: 'UTM Zones 34S / 35S verified',
+      metrics: '90 m DSM + 3D globe relief',
+      onGlobe: onActivateGlobeLayer
+        ? () => onActivateGlobeLayer({ layers: ['terrain-3d'], flyTo: 'WAT-002' })
+        : undefined,
+      onAnalyse: onOpenSectorIntelligence
+        ? () => onOpenSectorIntelligence('water', 'terrain')
+        : undefined,
+      onSimulate: onOpenSimulationCategory
+        ? () => onOpenSimulationCategory('terrain')
+        : undefined,
+    },
+    {
+      id: 'weather-forecasts',
+      title: 'Weather Forecasts & Ensembles',
+      icon: CloudRain,
+      accent: 'text-indigo-300',
+      status:
+        forecastConnector?.status === 'live' || floodConnector?.status === 'live'
+          ? 'live'
+          : 'configured',
+      summary:
+        '16-day Open-Meteo meteorological forecasts, 40-member ensemble spread, and GloFAS hydrological river discharge projections.',
+      coverage: `${assets.length} twin assets + catchments`,
+      metrics: `${
+        [forecastConnector, floodConnector, ensembleConnector].filter(
+          (c) => c && (c.status === 'live' || c.status === 'cached')
+        ).length
+      } forecast feeds active`,
+      onAnalyse: onOpenSectorIntelligence
+        ? () => onOpenSectorIntelligence('energy', 'overview')
+        : undefined,
+      onSimulate: onOpenSimulationCategory
+        ? () => onOpenSimulationCategory('ensemble-forecast')
+        : undefined,
     },
     {
       id: 'vegetation-landcover',
@@ -550,22 +687,60 @@ export const DataIntegrationView: React.FC<DataIntegrationViewProps> = ({
       accent: 'text-lime-400',
       status: s2Connector?.status === 'live' || climateConnector?.status === 'live' ? 'live' : 'on-demand',
       summary:
-        'Multispectral NDVI vegetation vigor overlays, volumetric topsoil moisture (0–7 cm), dry-month stress counts, and arable terrain slope suitability.',
+        'Multispectral NDVI vegetation vigor overlays, volumetric topsoil moisture (0–7 cm), dry-month stress counts, and arable slope screening.',
       coverage: `${verifiedAois.length} verified vegetation AOIs`,
       metrics: 'NDVI + topsoil moisture active',
+      onGlobe: onActivateGlobeLayer
+        ? () =>
+            onActivateGlobeLayer({
+              layers: ['sentinel-2-l2a'],
+              s2Mode: 'ndvi',
+              flyTo: 'WAT-004',
+            })
+        : undefined,
+      onAnalyse: onOpenSectorIntelligence
+        ? () => onOpenSectorIntelligence('agriculture', 'overview')
+        : undefined,
+      onSimulate: onOpenSimulationCategory
+        ? () => onOpenSimulationCategory('agriculture')
+        : undefined,
     },
     {
-      id: 'infrastructure-data',
-      title: 'Infrastructure Data',
+      id: 'infrastructure-assets',
+      title: 'Infrastructure & 3D Assets',
       icon: Building2,
       accent: 'text-indigo-400',
       status: assets.length > 0 ? 'live' : 'configured',
       summary:
-        'Georeferenced national asset portfolio, editable hazard sensitivities, ADM1 district boundaries, 3D engineering meshes/splats, and local built-environment vectors.',
+        'Georeferenced national asset portfolio, editable hazard sensitivities, geoBoundaries ADM1 districts, OSM vectors, and 3D models.',
       coverage: `${assets.length} twin assets · ${models.length} 3D models`,
-      metrics: osmConnector?.status === 'live' ? 'Vector context active' : 'Portfolio synced',
+      metrics: osmConnector?.status === 'live' ? 'OSM + geoBoundaries live' : 'Portfolio synced',
+      onGlobe: onActivateGlobeLayer
+        ? () => onActivateGlobeLayer({ layers: [], flyTo: 'WAT-002' })
+        : undefined,
+      onAnalyse: onOpenSectorIntelligence
+        ? () => onOpenSectorIntelligence('mining', 'overview')
+        : undefined,
+      onSimulate: onOpenSimulationCategory
+        ? () => onOpenSimulationCategory('infrastructure')
+        : undefined,
     },
-  ] as const;
+    {
+      id: 'restricted-climate-dt',
+      title: 'High-Resolution Climate Twin (Climate DT)',
+      icon: Lock,
+      accent: 'text-amber-300',
+      status: climateDtLocked ? 'partial' : 'live',
+      statusLabel: climateDtLocked ? 'Restricted (Upgraded Tier)' : 'Operational',
+      summary:
+        'Kilometre-scale Climate Adaptation Digital Twin collection (climate-dt-2). Current credentials hold standard tier; never simulated.',
+      coverage: 'Entitlement gate enforced (HTTP 403)',
+      metrics: 'Restricted · No synthetic data',
+      onSimulate: onOpenSimulationCategory
+        ? () => onOpenSimulationCategory('cmip6-projections')
+        : undefined,
+    },
+  ];
 
   return (
     <div className="h-full w-full overflow-y-auto bg-slate-950 p-4 md:p-6 text-slate-100">
@@ -682,13 +857,14 @@ export const DataIntegrationView: React.FC<DataIntegrationViewProps> = ({
                 {capabilityCategories.map((cap) => {
                   const Icon = cap.icon;
                   const statusText =
-                    cap.status === 'live'
+                    cap.statusLabel ??
+                    (cap.status === 'live'
                       ? 'Operational'
                       : cap.status === 'partial'
                       ? 'Partial (Tier Gate)'
                       : cap.status === 'on-demand'
                       ? 'On-demand'
-                      : formatServiceStatusLabel(cap.status);
+                      : formatServiceStatusLabel(cap.status));
                   const badgeStyle =
                     cap.status === 'live'
                       ? getStatusBadgeStyle('live')
@@ -714,9 +890,42 @@ export const DataIntegrationView: React.FC<DataIntegrationViewProps> = ({
                         </div>
                         <p className="text-slate-300 leading-relaxed">{cap.summary}</p>
                       </div>
-                      <div className="pt-2 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                        <span className="text-slate-400">{cap.coverage}</span>
-                        <span className="font-mono text-teal-300">{cap.metrics}</span>
+                      <div className="space-y-2 pt-2 border-t border-slate-800/80 text-[11px]">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-slate-400">{cap.coverage}</span>
+                          <span className="font-mono text-teal-300">{cap.metrics}</span>
+                        </div>
+                        {(cap.onGlobe || cap.onAnalyse || cap.onSimulate) && (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {cap.onGlobe && (
+                              <button
+                                type="button"
+                                onClick={cap.onGlobe}
+                                className="px-2 py-0.5 rounded bg-slate-950 border border-slate-700 hover:border-cyan-400 text-cyan-200 cursor-pointer"
+                              >
+                                Visualise
+                              </button>
+                            )}
+                            {cap.onAnalyse && (
+                              <button
+                                type="button"
+                                onClick={cap.onAnalyse}
+                                className="px-2 py-0.5 rounded bg-slate-950 border border-slate-700 hover:border-[#1B7F79] text-teal-200 cursor-pointer"
+                              >
+                                Analyse
+                              </button>
+                            )}
+                            {cap.onSimulate && (
+                              <button
+                                type="button"
+                                onClick={cap.onSimulate}
+                                className="px-2 py-0.5 rounded bg-slate-950 border border-slate-700 hover:border-amber-400 text-amber-200 cursor-pointer"
+                              >
+                                Simulate
+                              </button>
+                            )}
+                          </div>
+                        )}
                       </div>
                     </div>
                   );
@@ -1014,6 +1223,22 @@ export const DataIntegrationView: React.FC<DataIntegrationViewProps> = ({
                 </div>
               </div>
             </div>
+
+            {/* Live CHIRPS v2.0 Botswana & Asset Precipitation Intelligence */}
+            <ChirpsPrecipitationCard
+              assetId={destineAssetId}
+              assets={overview?.assets ?? []}
+              onSelectAsset={(id) => {
+                setDestineAssetId(id);
+                setSelectedObsAssetId(id);
+              }}
+              onViewOnGlobe={
+                onActivateGlobeLayer
+                  ? () => onActivateGlobeLayer({ layers: ['chirps-rainfall'], flyTo: 'botswana' })
+                  : undefined
+              }
+              onRunPrecipitationScenario={onRunDestineScenario}
+            />
           </div>
         )}
 

@@ -378,7 +378,8 @@ export function buildGlobeRenderedLayers(args: {
     chirpsReady: Boolean(
       hydro.hydroStatus?.chirpsRamp &&
         hydro.hydroStatus.chirpsRamp.status !== 'unavailable' &&
-        (hydro.hydroStatus.chirpsRamp.cells?.length ?? 0) > 0
+        ((hydro.hydroStatus.chirpsRamp.cells?.length ?? 0) > 0 ||
+          (hydro.hydroStatus.chirpsRamp.regionalCells?.length ?? 0) > 0)
     ),
     showOsmContext: hydro.showOsmContext,
     osmOk: hydro.osmData?.status === 'ok',

@@ -7,7 +7,10 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import { AOI_REGISTRY, getFirstVerifiedAoi } from './src/data/aoiRegistry.ts';
-import { getNotwaneChirpsPrelimRainfall } from './src/utils/chirpsPrelimService.ts';
+import {
+  getBotswanaChirpsAnalytics,
+  getNotwaneChirpsPrelimRainfall,
+} from './src/utils/chirpsPrelimService.ts';
 import {
   clampToApprovedBoundedOsmBbox,
   queryOverpassWithFailover,
@@ -702,6 +705,36 @@ async function startServer() {
     };
 
     return res.json(responsePayload);
+  });
+
+  app.get('/api/chirps/rainfall', async (req, res) => {
+    const db = getDbAdapter();
+    await db.init();
+    const assets = await db.listAssets();
+    const assetId = typeof req.query.assetId === 'string' ? req.query.assetId : undefined;
+    const days = typeof req.query.days === 'string' ? Number(req.query.days) : 14;
+    const months = typeof req.query.months === 'string' ? Number(req.query.months) : 12;
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+
+    const t0 = Date.now();
+    const payload = await getBotswanaChirpsAnalytics(assets, {
+      assetId,
+      days: Number.isFinite(days) ? days : 14,
+      months: Number.isFinite(months) ? months : 12,
+      forceRefresh,
+    });
+    const latencyMs = Date.now() - t0;
+
+    await db.updateDataSourceState('chirps-prelim', {
+      status: payload.status === 'ok' ? 'live' : payload.status === 'stale' ? 'stale' : 'unavailable',
+      lastSyncAt: payload.retrievedAt,
+      lastError: payload.status === 'unavailable' ? payload.error ?? 'Unavailable' : null,
+      recordCount: payload.regionalCells.length,
+      latencyMs,
+    });
+
+    const statusCode = payload.status === 'unavailable' ? 502 : 200;
+    return res.status(statusCode).json(payload);
   });
 
   app.post('/api/osm/context', async (req, res) => {
@@ -1936,7 +1969,7 @@ async function startServer() {
     const body = (req.body ?? {}) as {
       selectedAssetId?: string;
       polygon?: {
-        layer: PolygonLayerId | 'asset-footprints';
+        layer: PolygonLayerId | 'asset-footprints' | 'destine-era5-grid' | 'chirps-rainfall';
         polygonId: string;
         title?: string;
         date?: string;
@@ -2161,6 +2194,7 @@ async function startServer() {
                 s.key !== 'dea-wofs' &&
                 s.key !== 'nasa-firms' &&
                 s.key !== 'open-meteo-ensemble' &&
+                s.key !== 'chirps-prelim' &&
                 s.key !== 'destine-edh'
               ) {
                 return false;

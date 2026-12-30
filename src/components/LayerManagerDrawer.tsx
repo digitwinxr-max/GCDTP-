@@ -1183,13 +1183,13 @@ export const LayerManagerDrawer: React.FC<LayerManagerDrawerProps> = ({
                 {renderToggleRow(
                   showChirpsRainfall,
                   onToggleChirpsRainfall,
-                  'CHIRPS v3 preliminary rainfall',
+                  'CHIRPS precipitation (Botswana & catchment)',
                   chirps?.status === 'ok'
                     ? chirps.cached
                       ? 'Cached'
-                      : 'Preliminary'
+                      : 'Live'
                     : chirps?.status === 'stale'
-                    ? 'Stale'
+                    ? 'Archive'
                     : hydroLoading
                     ? 'Querying'
                     : chirps
@@ -1211,15 +1211,21 @@ export const LayerManagerDrawer: React.FC<LayerManagerDrawerProps> = ({
                   <div className="space-y-1.5">
                     <div className="bg-slate-950/70 border border-slate-800 rounded-lg p-2 space-y-1 text-xs">
                       <div className="flex justify-between">
-                        <span className="text-slate-300">Observation</span>
+                        <span className="text-slate-300">Latest pass</span>
                         <span className="font-mono text-sky-200 tabular-nums">
                           {chirps.observationDate}
-                          {typeof chirps.ageDays === 'number' ? ` (${chirps.ageDays}d)` : ''}
+                          {typeof chirps.ageDays === 'number' ? ` (${chirps.ageDays}d lag)` : ''}
                         </span>
                       </div>
+                      {chirps.regionalSummary && (
+                        <div className="font-mono flex justify-between pt-1 border-t border-slate-800/70 tabular-nums text-sky-200">
+                          <span>BWA mean {chirps.regionalSummary.meanMm} mm/d</span>
+                          <span>Max {chirps.regionalSummary.maxMm} mm/d</span>
+                        </div>
+                      )}
                       {chirps.summary && (
-                        <div className="font-mono flex justify-between pt-1 border-t border-slate-800/70 tabular-nums">
-                          <span>Mean {chirps.summary.meanMm} mm/d</span>
+                        <div className="font-mono flex justify-between pt-1 border-t border-slate-800/70 tabular-nums text-slate-300">
+                          <span>Catchment mean {chirps.summary.meanMm} mm/d</span>
                           <span>Max {chirps.summary.maxMm} mm/d</span>
                         </div>
                       )}
@@ -1239,7 +1245,7 @@ export const LayerManagerDrawer: React.FC<LayerManagerDrawerProps> = ({
                 ) : (
                   <div className="text-xs text-slate-300">
                     {chirps?.reason ||
-                      'Toggle on or click Refresh hydro to load CHIRPS v3 preliminary rainfall.'}
+                      'Toggle on or click Refresh hydro to load official UCSB CHIRPS Botswana rainfall.'}
                   </div>
                 )}
               </div>

@@ -20,7 +20,7 @@ export const DigiTwinLogo: React.FC<DigiTwinLogoProps> = ({
       >
         <img
           src={DIGITWIN_LOGO_URL}
-          alt="DigiTwin XR emblem"
+          alt="GCDTP GeoClimate Digital Twin Platform emblem"
           referrerPolicy="no-referrer"
           className="h-full w-full object-contain"
         />
@@ -28,10 +28,10 @@ export const DigiTwinLogo: React.FC<DigiTwinLogoProps> = ({
       {layout !== 'graphic-only' && (
         <div className="flex flex-col text-left justify-center leading-tight">
           <span className="font-display text-sm font-bold tracking-tight text-white whitespace-nowrap">
-            DigiTwin XR — GCDTP
+            GCDTP
           </span>
-          <span className="text-xs text-slate-300 whitespace-nowrap">
-            Botswana &amp; SADC Climate Twin
+          <span className="text-[11px] text-slate-300 whitespace-nowrap">
+            GeoClimate Digital Twin Platform
           </span>
         </div>
       )}

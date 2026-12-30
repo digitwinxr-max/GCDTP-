@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
+  BarChart3,
   BookOpen,
   Compass,
   Database,
@@ -32,6 +33,7 @@ import {
   formatSatelliteName,
   normalizeFireConfidence,
 } from '../globe/fires';
+import { ChirpsPrecipitationCard } from './ChirpsPrecipitationCard';
 import { DestineClimateChartCard } from './DestineClimateChartCard';
 import { RightTelemetryPanel } from './RightTelemetryPanel';
 import { SectionInfoButton } from './SectionInfoButton';
@@ -66,6 +68,7 @@ interface ContextPanelProps {
   onClearSelection: () => void;
   onSelectAssetById: (assetId: string) => void;
   onOpenAdvisor: () => void;
+  onOpenSectorIntelligence?: () => void;
   onOpenSimulationLab: () => void;
   onOpenSourcesModal: () => void;
   onRefreshOverview?: () => Promise<void> | void;
@@ -97,6 +100,7 @@ export const ContextPanel: React.FC<ContextPanelProps> = ({
   onClearSelection,
   onSelectAssetById,
   onOpenAdvisor,
+  onOpenSectorIntelligence,
   onOpenSimulationLab,
   onOpenSourcesModal,
   onRefreshOverview,
@@ -483,6 +487,38 @@ export const ContextPanel: React.FC<ContextPanelProps> = ({
                         Source: GCDTP Climate Reanalysis · era5-land-monthly-v0 (0.5° Botswana tile)
                       </div>
                     </div>
+                  ) : inspectedPolygon.chirpsCell ? (
+                    <div className="space-y-2.5 font-mono tabular-nums">
+                      <div className="grid grid-cols-2 gap-2 bg-slate-950/70 border border-cyan-500/30 rounded-lg p-2.5">
+                        <div>
+                          <span className="font-sans text-slate-400 block">CHIRPS Rainfall</span>
+                          <span className="text-cyan-200 font-semibold">
+                            {inspectedPolygon.chirpsCell.valueMm.toFixed(1)} mm
+                          </span>
+                        </div>
+                        <div>
+                          <span className="font-sans text-slate-400 block">Observation</span>
+                          <span className="text-slate-100 font-semibold">
+                            {inspectedPolygon.chirpsCell.timestamp}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="font-sans text-slate-400 block">Coordinates</span>
+                          <span className="text-slate-200">
+                            {inspectedPolygon.chirpsCell.lat.toFixed(2)}°, {inspectedPolygon.chirpsCell.lon.toFixed(2)}°
+                          </span>
+                        </div>
+                        <div>
+                          <span className="font-sans text-slate-400 block">Resolution</span>
+                          <span className="text-slate-200 capitalize">
+                            {inspectedPolygon.chirpsCell.scope === 'regional' ? '0.25° regional' : '0.05° catchment'}
+                          </span>
+                        </div>
+                      </div>
+                      <div className="text-xs text-slate-400 font-sans">
+                        Source: UCSB CHC CHIRPS v2.0 via DE Africa S3 COG (CC BY 4.0)
+                      </div>
+                    </div>
                   ) : inspectedPolygon.record ? (
                     <div className="space-y-2.5 font-mono tabular-nums">
                       <div className="grid grid-cols-4 gap-1.5 text-center bg-slate-950/70 border border-slate-800 rounded-lg p-2.5">
@@ -562,6 +598,13 @@ export const ContextPanel: React.FC<ContextPanelProps> = ({
                     lon={inspectedPolygon.destineCell.lon}
                     cellId={inspectedPolygon.destineCell.cellId}
                     title={inspectedPolygon.title}
+                    compact
+                  />
+                )}
+                {inspectedPolygon.chirpsCell && (
+                  <ChirpsPrecipitationCard
+                    assetId={overview?.assets?.[0]?.id || 'WAT-002'}
+                    assets={overview?.assets ?? []}
                     compact
                   />
                 )}
@@ -1102,6 +1145,16 @@ export const ContextPanel: React.FC<ContextPanelProps> = ({
                   <span>Simulate</span>
                 </button>
               </div>
+              {onOpenSectorIntelligence && (
+                <button
+                  type="button"
+                  onClick={onOpenSectorIntelligence}
+                  className="w-full min-h-[34px] px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 hover:border-sky-400 text-sky-200 hover:text-white flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <BarChart3 className="w-3.5 h-3.5" />
+                  <span>Analyse in Sector Intelligence</span>
+                </button>
+              )}
               {(selectedAsset || inspectedPolygon || selectedFire) && (
                 <button
                   type="button"

@@ -33,7 +33,7 @@ import {
   requestGroundedBriefing,
 } from './utils/recommendationsApi';
 import { DigiTwinLogo } from './components/DigiTwinLogo';
-import { CesiumGlobe } from './components/CesiumGlobe';
+import { CesiumGlobe, type ExternalLayerRequest } from './components/CesiumGlobe';
 import { AiAdvisorPanel } from './components/AiAdvisorPanel';
 import { NotificationPopover } from './components/NotificationPopover';
 import { GuidedTourModal } from './components/GuidedTourModal';
@@ -50,6 +50,11 @@ import { PlatformAuditView } from './components/PlatformAuditView';
 import { SourcesLicencesModal } from './components/SourcesLicencesModal';
 import { ContextPanel } from './components/ContextPanel';
 import { ModelsWorkspace } from './components/ModelsWorkspace';
+import {
+  WorkflowPipelineBar,
+  type WorkflowStageId,
+} from './components/WorkflowPipelineBar';
+import { SCENARIO_CATEGORIES, type ScenarioCategoryId } from './data/simulationScenarios';
 import type { ActiveLeftDrawer, StoryStopItem } from './components/IconRail';
 import type { TimelineMode } from './components/TimelineBar';
 
@@ -192,6 +197,14 @@ export function App() {
   const [simDayIndex, setSimDayIndex] = useState<number>(0);
   const [timelineMode, setTimelineMode] = useState<TimelineMode>('observed');
   const [simWorkspaceMode, setSimWorkspaceMode] = useState<SimulationWorkspaceMode>('stress');
+  const [activeSimCategoryLabel, setActiveSimCategoryLabel] = useState<string>(
+    SCENARIO_CATEGORIES[0].shortLabel
+  );
+  const [externalSimCategoryRequest, setExternalSimCategoryRequest] = useState<{
+    categoryId: ScenarioCategoryId;
+    nonce: number;
+  } | null>(null);
+  const [externalLayerRequest, setExternalLayerRequest] = useState<ExternalLayerRequest | null>(null);
   const [highlightedGridBox, setHighlightedGridBox] = useState<{
     bounds: [number, number, number, number];
     label: string;
@@ -506,6 +519,32 @@ export function App() {
     }
   };
 
+  const handleActivateGlobeLayer = useCallback((req: Omit<ExternalLayerRequest, 'nonce'>) => {
+    setExternalLayerRequest({ ...req, nonce: Date.now() });
+    setActiveTab((prev) => (prev === 'simulation-lab' ? prev : 'command-centre'));
+  }, []);
+
+  const handleSelectWorkflowStage = useCallback(
+    (stage: WorkflowStageId) => {
+      if (stage === 'data') {
+        setActiveTab('data-integration');
+      } else if (stage === 'visualisation') {
+        setActiveTab('command-centre');
+        setActiveLeftDrawer((prev) => (prev === 'advisor' ? null : prev));
+      } else if (stage === 'analysis') {
+        setActiveTab('sector-intelligence');
+        if (!activeSector) setActiveSector('water');
+      } else if (stage === 'simulation') {
+        setActiveTab('simulation-lab');
+        setActiveLeftDrawer(null);
+      } else if (stage === 'decision') {
+        setActiveTab('command-centre');
+        setActiveLeftDrawer('advisor');
+      }
+    },
+    [activeSector]
+  );
+
   const handleToggleLayer = (layerId: string) => {
     setActiveLayers((prev) => {
       if (prev.includes(layerId)) {
@@ -802,6 +841,16 @@ export function App() {
         </div>
       </header>
 
+      <WorkflowPipelineBar
+        activeTab={activeTab}
+        advisorOpen={activeLeftDrawer === 'advisor'}
+        selectedAsset={selectedAsset?.asset ?? null}
+        activeSector={activeSector}
+        activeLayerCount={renderedLayers.length}
+        selectedSimCategoryLabel={activeTab === 'simulation-lab' ? activeSimCategoryLabel : null}
+        onSelectStage={handleSelectWorkflowStage}
+      />
+
       {/* Scenario Safety Banner when Scenario Timeline is Active */}
       {activeSimRun && timelineMode === 'scenario' && (
         <div
@@ -882,23 +931,28 @@ export function App() {
         >
           {activeTab === 'simulation-lab' && (
             <div
-              className={`w-full shrink-0 h-[48%] lg:h-full border-b lg:border-b-0 lg:border-r border-slate-800 min-h-0 transition-all ${
+              className={`w-full shrink-0 h-[52%] lg:h-full border-b lg:border-b-0 lg:border-r border-slate-800 min-h-0 transition-all ${
                 simWorkspaceMode === 'stress'
-                  ? 'lg:w-[440px] xl:w-[480px]'
-                  : 'lg:w-[660px] xl:w-[760px]'
+                  ? 'lg:w-[560px] xl:w-[660px]'
+                  : 'lg:w-[680px] xl:w-[780px]'
               }`}
             >
               <SimulationLabView
                 docked
                 stressPresetRequest={stressPresetRequest}
+                externalCategoryRequest={externalSimCategoryRequest}
                 assets={overview?.assets ?? []}
+                overview={overview}
                 selectedAsset={selectedAsset}
                 activeRun={activeSimRun}
                 dayIndex={simDayIndex}
                 onChangeActiveRun={handleSetActiveSimRun}
                 onChangeDayIndex={setSimDayIndex}
                 onFocusAssetOnGlobe={handleSelectAssetById}
+                onActivateGlobeLayer={handleActivateGlobeLayer}
+                onOpenSectorIntelligence={(sector) => handleOpenSector(sector)}
                 onModeChange={setSimWorkspaceMode}
+                onCategoryChange={(cat) => setActiveSimCategoryLabel(cat.shortLabel)}
                 onAssetChange={handleSectorAssetChange}
                 onHighlightNativeGridCell={(bounds, label, subtitle) => {
                   setHighlightedGridBox({
@@ -931,6 +985,7 @@ export function App() {
                     onOpenLanding={handleOpenSectorLanding}
                     onReturnToCommandCentre={handleReturnToCommandCentre}
                     onFocusAssetOnGlobe={handleSelectAssetById}
+                    onActivateGlobeLayer={handleActivateGlobeLayer}
                     onHighlightNativeGridCell={(bounds, label, subtitle) => {
                       setHighlightedGridBox({ bounds, label, subtitle, nonce: Date.now() });
                     }}
@@ -956,6 +1011,7 @@ export function App() {
                 activeTab === 'sector-intelligence'
               }
               highlightedGridBox={highlightedGridBox}
+              externalLayerRequest={externalLayerRequest}
             assets={assetRecords}
             overview={overview}
             activeLayers={activeLayers}
@@ -1062,6 +1118,10 @@ export function App() {
                 }}
                 onSelectAssetById={handleSelectAssetById}
                 onOpenAdvisor={() => handleSelectLeftDrawer('advisor')}
+                onOpenSectorIntelligence={() => {
+                  setActiveTab('sector-intelligence');
+                  if (!activeSector) setActiveSector('water');
+                }}
                 onOpenSimulationLab={() => handleSelectTab('simulation-lab')}
                 onOpenSourcesModal={() => setSourcesModalOpen(true)}
                 onRefreshOverview={refreshOverview}
@@ -1098,6 +1158,19 @@ export function App() {
               );
               setExternalFlyRequest({ target: 'botswana', nonce: Date.now() });
               handleSelectTab('command-centre');
+            }}
+            onActivateGlobeLayer={handleActivateGlobeLayer}
+            onOpenSectorIntelligence={(sector, section) => {
+              setActiveSector(sector);
+              setSectorSection(section ?? DEFAULT_SECTOR_SECTION);
+              setActiveTab('sector-intelligence');
+            }}
+            onOpenSimulationCategory={(categoryId) => {
+              setExternalSimCategoryRequest({
+                categoryId: categoryId as ScenarioCategoryId,
+                nonce: Date.now(),
+              });
+              handleSelectTab('simulation-lab');
             }}
             models={models}
             modelsLoading={modelsLoading}

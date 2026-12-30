@@ -1,6 +1,7 @@
 import React from 'react';
 import { ArrowLeft, MapPin, Pickaxe, Sprout, Sun, Waves } from 'lucide-react';
 import type { SectorId, TwinAsset } from '../types/gcdtp';
+import type { ExternalLayerRequest } from './CesiumGlobe';
 import {
   sectorCard,
   sectorSectionsFor,
@@ -18,6 +19,7 @@ interface SectorIntelligenceViewProps {
   onOpenLanding: () => void;
   onReturnToCommandCentre: () => void;
   onFocusAssetOnGlobe: (assetId: string) => void;
+  onActivateGlobeLayer?: (request: Omit<ExternalLayerRequest, 'nonce'>) => void;
   onHighlightNativeGridCell: (
     bounds: [number, number, number, number],
     label: string,
@@ -55,6 +57,7 @@ export const SectorIntelligenceView: React.FC<SectorIntelligenceViewProps> = ({
   onOpenLanding,
   onReturnToCommandCentre,
   onFocusAssetOnGlobe,
+  onActivateGlobeLayer,
   onHighlightNativeGridCell,
   onApplyStressPreset,
 }) => {
@@ -135,6 +138,7 @@ export const SectorIntelligenceView: React.FC<SectorIntelligenceViewProps> = ({
         selectedAssetId={selectedAssetId}
         onAssetChange={onAssetChange}
         onFocusAssetOnGlobe={onFocusAssetOnGlobe}
+        onActivateGlobeLayer={onActivateGlobeLayer}
         onHighlightNativeGridCell={onHighlightNativeGridCell}
         onApplyStressPreset={onApplyStressPreset}
       />
