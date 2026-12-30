@@ -65,7 +65,7 @@ export const DestineClimateChartCard: React.FC<DestineClimateChartCardProps> = (
           | (DestineEra5ClimatePayload & { error?: string })
           | null;
         if (!res.ok || !json?.months) {
-          throw new Error(json?.error || `DestinE Zarr HTTP ${res.status}`);
+          throw new Error(json?.error || `Climate reanalysis HTTP ${res.status}`);
         }
         return json;
       })
@@ -78,7 +78,7 @@ export const DestineClimateChartCard: React.FC<DestineClimateChartCardProps> = (
       .catch((err) => {
         if (active) {
           setFetched(null);
-          setError(err instanceof Error ? err.message : 'DestinE Zarr unavailable');
+          setError(err instanceof Error ? err.message : 'Climate timeseries unavailable');
           setLoading(false);
         }
       });
@@ -111,13 +111,13 @@ export const DestineClimateChartCard: React.FC<DestineClimateChartCardProps> = (
           <div className="flex items-center gap-1.5 text-sky-300 font-semibold">
             <Globe className="w-3.5 h-3.5 shrink-0" />
             <span className="truncate">
-              DestinE ERA5-Land 12-Month Climate ({data?.assetId ?? cellId ?? assetId})
+              GCDTP 12-Month Climate Reanalysis ({data?.assetId ?? cellId ?? assetId})
             </span>
           </div>
           <p className="text-slate-400 text-[11px] truncate mt-0.5">
             {data
               ? `${data.gridLat}°, ${data.gridLon}° · Baseline ${data.baselinePeriod}`
-              : 'Streaming Zarr v3 reanalysis from api.earthdatahub.destine.eu'}
+              : 'Streaming 0.5° monthly climate reanalysis grid'}
           </p>
         </div>
         {data && (
@@ -130,7 +130,7 @@ export const DestineClimateChartCard: React.FC<DestineClimateChartCardProps> = (
       {isLoading && !data ? (
         <div className={`${compact ? 'h-36' : 'h-44'} flex items-center justify-center bg-slate-950/60 rounded-lg border border-slate-800 text-slate-300 gap-2`}>
           <RefreshCw className="w-3.5 h-3.5 animate-spin text-sky-400" />
-          <span>Streaming DestinE ERA5-Land Zarr...</span>
+          <span>Loading 12-month climate reanalysis...</span>
         </div>
       ) : errMsg && !data ? (
         <div className="p-3 bg-rose-950/40 border border-rose-500/40 rounded-lg text-rose-200 flex items-center justify-between gap-2">

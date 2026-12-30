@@ -724,7 +724,7 @@ export async function extractDestineEra5Climate(params: {
     precipAnomalyPct,
     months,
     recommendedScenario: {
-      name: `DestinE ERA5-Land Anomaly Stress (${params.assetId})`,
+      name: `Climate Anomaly Stress (${params.assetId})`,
       rainMmPerDay: derivedRainMm,
       tempDeltaC: derivedTempDelta,
       durationDays: derivedDuration,

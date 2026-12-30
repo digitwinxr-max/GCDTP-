@@ -193,7 +193,7 @@ export async function runSectorIntelligence(params: {
         label: 'Thermal & Rain Exposure',
         value: `${era5.summary.meanTempC} °C`,
         unit: `${era5.summary.annualPrecipMm} mm/yr`,
-        provenance: 'DestinE ERA5-Land 0.1°',
+        provenance: 'ERA5-Land 0.1°',
       },
       {
         label: `CMIP6 Mid-Century (${cmip6.ssp.toUpperCase()})`,
@@ -211,7 +211,7 @@ export async function runSectorIntelligence(params: {
       {
         label: 'Sentinel-1 Botswana SAR',
         value: radarDiscovery?.botswanaCoverage ? 'Available' : 'Unavailable (0 scenes)',
-        unit: `${radarDiscovery?.itemsInspected ?? 0} EDH items audited`,
+        unit: `${radarDiscovery?.itemsInspected ?? 0} SAR items audited`,
         provenance: 'STAC sentinel-1-ard',
         tone: 'warn',
       },
@@ -237,7 +237,7 @@ export async function runSectorIntelligence(params: {
         status: 'unavailable',
         detail:
           radarDiscovery?.statusLabel ||
-          'Zero Botswana coverage in EDH sentinel-1-ard; InSAR deformation unavailable.',
+          'Zero Botswana coverage in sentinel-1-ard; InSAR deformation unavailable.',
       },
     ];
   } else if (params.sector === 'agriculture') {
@@ -326,7 +326,7 @@ export async function runSectorIntelligence(params: {
     scopeNotice =
       'Solar irradiance (ERA5-Land ssrd / CMIP6 rsds), thermal derating risk, terrain shading slope, and preliminary 10m wind screening. Does NOT produce bankable energy-yield estimates or hub-height wind assessments.';
     methodologyNote =
-      'Monthly surface shortwave downward radiation (ssrd -> kWh/m²/day) & 2m temperature extracted from DestinE ERA5-Land; future rsds & tas deltas computed from CMIP6; Copernicus DEM DSM screens slope/aspect across 4 Botswana corridors.';
+      'Monthly surface shortwave downward radiation (ssrd -> kWh/m²/day) & 2m temperature extracted from ERA5-Land reanalysis; future rsds & tas deltas computed from CMIP6; Copernicus DEM DSM screens slope/aspect across 4 Botswana corridors.';
     sectorKpis = [
       {
         label: 'Solar Irradiance (ERA5 ssrd)',
@@ -335,7 +335,7 @@ export async function runSectorIntelligence(params: {
             ? `${era5.summary.meanSolarKwhM2Day}`
             : 'n/a',
         unit: `kWh/m²/day (${era5.summary.annualSolarKwhM2 ?? 'n/a'} yr)`,
-        provenance: 'DestinE ERA5-Land 0.1°',
+        provenance: 'ERA5-Land 0.1°',
         tone: (era5.summary.meanSolarKwhM2Day ?? 0) >= 5.5 ? 'good' : 'neutral',
       },
       {
@@ -405,7 +405,7 @@ export async function runSectorIntelligence(params: {
     scopeNotice =
       'Catchment runoff/drought screening, terrain D8 flow-path delineation, and climate exposure. Does NOT claim validated flood depths or operational hydraulic forecasts.';
     methodologyNote =
-      'Combines HydroBASINS L7 topology links & SQLite water-balance risk scores with DestinE ERA5-Land rainfall/runoff/soil moisture, Copernicus DEM D8 flow accumulation, and CMIP6 hydro-climate projections.';
+      'Combines HydroBASINS L7 topology links & SQLite water-balance risk scores with ERA5-Land rainfall/runoff/soil moisture, Copernicus DEM D8 flow accumulation, and CMIP6 hydro-climate projections.';
     sectorKpis = [
       {
         label: 'Basin Annual Rainfall',
@@ -414,7 +414,7 @@ export async function runSectorIntelligence(params: {
           era5.summary.precipAnomalyPct !== null
             ? `${era5.summary.precipAnomalyPct >= 0 ? '+' : ''}${era5.summary.precipAnomalyPct}% vs base`
             : undefined,
-        provenance: 'DestinE ERA5-Land 0.1°',
+        provenance: 'ERA5-Land 0.1°',
       },
       {
         label: 'Annual Surface/Total Runoff',

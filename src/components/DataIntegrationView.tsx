@@ -1,22 +1,27 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  ArrowRight,
   BookOpen,
+  Building2,
   CheckCircle2,
   CloudRain,
   Database,
   Download,
   FileSpreadsheet,
   Flame,
-  Globe,
   Lock,
   Map as MapIcon,
   Mountain,
   Radar,
   RefreshCw,
+  Satellite,
   Save,
   ShieldCheck,
+  Sprout,
+  TrendingUp,
   Unlock,
   Upload,
+  Waves,
 } from 'lucide-react';
 import { AOI_REGISTRY } from '../data/aoiRegistry';
 import type {
@@ -85,8 +90,8 @@ export const DataIntegrationView: React.FC<DataIntegrationViewProps> = ({
   onOpenSplat,
 }) => {
   const [activeSubTab, setActiveSubTab] = useState<
-    'connectors' | 'observations' | 'assets' | 'datasets' | 'models'
-  >('connectors');
+    'capabilities' | 'provenance' | 'observations' | 'assets' | 'datasets' | 'models'
+  >('capabilities');
   const [activatingAll, setActivatingAll] = useState(false);
   const [activationNotice, setActivationNotice] = useState<string | null>(null);
   const [selectedObsAssetId, setSelectedObsAssetId] = useState<string>('WAT-002');
@@ -160,7 +165,7 @@ export const DataIntegrationView: React.FC<DataIntegrationViewProps> = ({
           }
         | null;
       if (!res.ok || !data?.keyStatus) {
-        setFirmsStatusError(data?.error || `NASA FIRMS status check failed (HTTP ${res.status}).`);
+        setFirmsStatusError(data?.error || `Thermal monitoring status check failed (HTTP ${res.status}).`);
       } else {
         setFirmsStatus({
           keyStatus: data.keyStatus,
@@ -172,7 +177,7 @@ export const DataIntegrationView: React.FC<DataIntegrationViewProps> = ({
         });
       }
     } catch (err) {
-      setFirmsStatusError(err instanceof Error ? err.message : 'Unable to reach NASA FIRMS status endpoint.');
+      setFirmsStatusError(err instanceof Error ? err.message : 'Unable to reach thermal monitoring endpoint.');
     } finally {
       setFirmsStatusLoading(false);
     }
@@ -201,13 +206,13 @@ export const DataIntegrationView: React.FC<DataIntegrationViewProps> = ({
         | (DestineEdhStatusPayload & { error?: string })
         | null;
       if (!res.ok || !data?.collections) {
-        setDestineError(data?.error || `DestinE status check failed (HTTP ${res.status}).`);
+        setDestineError(data?.error || `Climate entitlements check failed (HTTP ${res.status}).`);
       } else {
         setDestineStatus(data);
       }
     } catch (err) {
       setDestineError(
-        err instanceof Error ? err.message : 'Unable to reach DestinE Earth Data Hub endpoint.'
+        err instanceof Error ? err.message : 'Unable to reach climate capability service.'
       );
     } finally {
       setDestineLoading(false);
@@ -225,7 +230,7 @@ export const DataIntegrationView: React.FC<DataIntegrationViewProps> = ({
         setDestineGrid(data);
       }
     } catch {
-      // Non-fatal in connector summary
+      // Non-fatal in capability summary
     } finally {
       setDestineGridLoading(false);
     }
@@ -241,13 +246,13 @@ export const DataIntegrationView: React.FC<DataIntegrationViewProps> = ({
         | (DestineEra5ClimatePayload & { error?: string })
         | null;
       if (!res.ok || !data?.months) {
-        setDestineClimateError(data?.error || `DestinE Zarr extraction failed (HTTP ${res.status}).`);
+        setDestineClimateError(data?.error || `Climate extraction failed (HTTP ${res.status}).`);
       } else {
         setDestineClimate(data);
       }
     } catch (err) {
       setDestineClimateError(
-        err instanceof Error ? err.message : 'DestinE Zarr climate request failed.'
+        err instanceof Error ? err.message : 'Climate extraction request failed.'
       );
     } finally {
       setDestineClimateLoading(false);
@@ -264,14 +269,14 @@ export const DataIntegrationView: React.FC<DataIntegrationViewProps> = ({
         | null;
       if (!res.ok || !data?.datasets) {
         setDestineRegistryError(
-          data?.error || `DestinE capability registry failed (HTTP ${res.status}).`
+          data?.error || `Dataset capability registry failed (HTTP ${res.status}).`
         );
       } else {
         setDestineRegistry(data);
       }
     } catch (err) {
       setDestineRegistryError(
-        err instanceof Error ? err.message : 'Unable to reach DestinE capability registry.'
+        err instanceof Error ? err.message : 'Unable to reach dataset capability registry.'
       );
     } finally {
       setDestineRegistryLoading(false);
@@ -279,7 +284,7 @@ export const DataIntegrationView: React.FC<DataIntegrationViewProps> = ({
   }, []);
 
   useEffect(() => {
-    if (activeSubTab !== 'connectors') return;
+    if (activeSubTab !== 'capabilities' && activeSubTab !== 'provenance') return;
     if (!firmsStatus && !firmsStatusLoading) void fetchFirmsStatus(false);
     if (!destineStatus && !destineLoading) void fetchDestineStatus(false);
     if (!destineGrid && !destineGridLoading) void fetchDestineGridSummary(false);
@@ -302,7 +307,7 @@ export const DataIntegrationView: React.FC<DataIntegrationViewProps> = ({
         | null;
       if (!res.ok || !data) {
         setFirmsIngestError(
-          data?.error || data?.errors?.join(' · ') || `FIRMS ingest failed (HTTP ${res.status}).`
+          data?.error || data?.errors?.join(' · ') || `Thermal ingest failed (HTTP ${res.status}).`
         );
       } else {
         setFirmsIngestResult(data);
@@ -312,7 +317,7 @@ export const DataIntegrationView: React.FC<DataIntegrationViewProps> = ({
       }
       await Promise.all([fetchFirmsStatus(false), onRefreshOverview?.()]);
     } catch (err) {
-      setFirmsIngestError(err instanceof Error ? err.message : 'NASA FIRMS ingest request failed.');
+      setFirmsIngestError(err instanceof Error ? err.message : 'Thermal ingest request failed.');
     } finally {
       setFirmsIngesting(false);
     }
@@ -323,7 +328,6 @@ export const DataIntegrationView: React.FC<DataIntegrationViewProps> = ({
   );
 
   const dbConnectors = overview?.connectors ?? [];
-  const cesiumConnector = dbConnectors.find((c) => c.key === 'cesium-ion') ?? null;
   const assets = overview?.assets ?? [];
   const selectedObsList = overview?.observationsByAsset?.[selectedObsAssetId] ?? [];
   const selectedScoresMap = new Map(
@@ -427,6 +431,142 @@ export const DataIntegrationView: React.FC<DataIntegrationViewProps> = ({
     }
   };
 
+  const findConnector = (key: string) => dbConnectors.find((c) => c.key === key) ?? null;
+  const climateConnector = findConnector('destine-edh') ?? findConnector('open-meteo-era5');
+  const forecastConnector = findConnector('open-meteo-forecast');
+  const floodConnector = findConnector('open-meteo-flood');
+  const wofsConnector = findConnector('deafrica-wofs');
+  const chirpsConnector = findConnector('chc-chirps');
+  const s2Connector = findConnector('stac-sentinel2');
+  const firmsConnector = findConnector('nasa-firms');
+  const terrainConnector = findConnector('cesium-ion');
+  const osmConnector = findConnector('osm-overpass');
+
+  const cmip6Unlocked = Boolean(
+    destineStatus?.collections.find((c) => c.collectionId === 'cmip6' && c.entitlement === 'unlocked')
+  );
+  const climateDtLocked = Boolean(
+    destineStatus?.climateDtUpgradeRequired ||
+      destineStatus?.collections.some(
+        (c) => c.collectionId === 'climate-dt-2' && c.entitlement === 'locked-upgraded-access'
+      )
+  );
+  const botswanaItemsCount = destineRegistry?.summary.accessibleBotswana ?? 0;
+
+  const capabilityCategories = [
+    {
+      id: 'climate-atmospheric',
+      title: 'Climate & Atmospheric Data',
+      icon: CloudRain,
+      accent: 'text-sky-400',
+      status:
+        climateConnector?.status === 'live' ||
+        destineStatus?.status === 'connected' ||
+        forecastConnector?.status === 'live'
+          ? 'live'
+          : destineStatus?.status ?? climateConnector?.status ?? 'configured',
+      summary:
+        'Monthly surface climate reanalysis (0.1° & 0.5° Botswana anomaly grids), solar radiation, evaporation, wind, and 16-day meteorological forecasts.',
+      coverage: destineGrid
+        ? `${destineGrid.cellCount} Botswana cells · Latest ${destineGrid.latestMonth}`
+        : 'Botswana & SADC grid',
+      metrics: `${
+        [climateConnector, forecastConnector, findConnector('open-meteo-era5')].filter(
+          (c) => c && (c.status === 'live' || c.status === 'cached')
+        ).length
+      } active pipelines`,
+    },
+    {
+      id: 'climate-projections',
+      title: 'Climate Projections',
+      icon: TrendingUp,
+      accent: 'text-amber-400',
+      status: cmip6Unlocked ? (climateDtLocked ? 'partial' : 'live') : destineStatus?.status ?? 'configured',
+      summary:
+        'Multi-model CMIP6 SSP pathways (SSP1-2.6 to SSP5-8.5) covering near-term, mid-century, and end-century warming, rainfall, and solar shifts.',
+      coverage: climateDtLocked
+        ? 'Coarse-grid CMIP6 live · High-res dynamical twin restricted'
+        : 'Global GCM ensemble (~78–185 km)',
+      metrics: destineRegistry
+        ? `${destineRegistry.datasets.filter((d) => d.collectionId === 'cmip6').length} projection items indexed`
+        : '4 SSP pathways',
+    },
+    {
+      id: 'satellite-observations',
+      title: 'Satellite Observations',
+      icon: Satellite,
+      accent: 'text-cyan-400',
+      status:
+        s2Connector?.status === 'live' ||
+        firmsConnector?.status === 'live' ||
+        firmsStatus?.keyStatus.status === 'connected'
+          ? 'live'
+          : 'on-demand',
+      summary:
+        'Multispectral optical imagery over verified Botswana AOIs and near-real-time thermal hotspot monitoring. Botswana historical SAR remains unavailable (0 scenes).',
+      coverage: `${verifiedAois.length} verified AOIs · ${
+        firmsStatus ? firmsStatus.storedCount.toLocaleString() : overview?.fireHotspots?.length ?? 0
+      } thermal detections`,
+      metrics: 'Optical live · SAR Botswana gap flagged',
+    },
+    {
+      id: 'water-hydrology',
+      title: 'Water & Hydrology',
+      icon: Waves,
+      accent: 'text-teal-400',
+      status:
+        floodConnector?.status === 'live' || wofsConnector?.status === 'live'
+          ? 'live'
+          : 'configured',
+      summary:
+        'Catchment discharge routing, historical surface-water extent, preliminary pentadal rainfall grids, runoff-to-rain ratios, and Okavango flood-pulse guardrails.',
+      coverage: 'Botswana catchments & reservoirs',
+      metrics: `${
+        [floodConnector, wofsConnector, chirpsConnector].filter(
+          (c) => c && (c.status === 'live' || c.status === 'cached')
+        ).length
+      } hydrology feeds active`,
+    },
+    {
+      id: 'terrain-elevation',
+      title: 'Terrain & Elevation',
+      icon: Mountain,
+      accent: 'text-emerald-400',
+      status:
+        terrainConnector?.status === 'live' ||
+        terrainConnector?.status === 'cached' ||
+        terrainConnector?.status === 'authenticated'
+          ? 'live'
+          : (terrainConnector?.status ?? 'configured'),
+      summary:
+        '3D quantized-mesh elevation, 90 m Digital Surface Model slope, aspect, hillshade relief, local relief bounds, and D8 drainage flow accumulation.',
+      coverage: 'National UTM Zones 34S / 35S verified',
+      metrics: '90 m terrain + 3D globe relief',
+    },
+    {
+      id: 'vegetation-landcover',
+      title: 'Vegetation & Land Cover',
+      icon: Sprout,
+      accent: 'text-lime-400',
+      status: s2Connector?.status === 'live' || climateConnector?.status === 'live' ? 'live' : 'on-demand',
+      summary:
+        'Multispectral NDVI vegetation vigor overlays, volumetric topsoil moisture (0–7 cm), dry-month stress counts, and arable terrain slope suitability.',
+      coverage: `${verifiedAois.length} verified vegetation AOIs`,
+      metrics: 'NDVI + topsoil moisture active',
+    },
+    {
+      id: 'infrastructure-data',
+      title: 'Infrastructure Data',
+      icon: Building2,
+      accent: 'text-indigo-400',
+      status: assets.length > 0 ? 'live' : 'configured',
+      summary:
+        'Georeferenced national asset portfolio, editable hazard sensitivities, ADM1 district boundaries, 3D engineering meshes/splats, and local built-environment vectors.',
+      coverage: `${assets.length} twin assets · ${models.length} 3D models`,
+      metrics: osmConnector?.status === 'live' ? 'Vector context active' : 'Portfolio synced',
+    },
+  ] as const;
+
   return (
     <div className="h-full w-full overflow-y-auto bg-slate-950 p-4 md:p-6 text-slate-100">
       <div className="max-w-7xl mx-auto space-y-5">
@@ -439,7 +579,7 @@ export const DataIntegrationView: React.FC<DataIntegrationViewProps> = ({
                 <SectionInfoButton guideId="data-integration" align="left" />
               </div>
               <p className="text-xs text-slate-300 mt-0.5">
-                Live connector status, per-asset observations, SQLite asset sensitivities, and dataset validation.
+                GCDTP spatial capabilities, climate &amp; thermal workflows, asset observations, validation, and audited provenance.
               </p>
             </div>
           </div>
@@ -466,7 +606,8 @@ export const DataIntegrationView: React.FC<DataIntegrationViewProps> = ({
 
             {(
               [
-                { id: 'connectors', label: 'Connectors' },
+                { id: 'capabilities', label: 'Capabilities' },
+                { id: 'provenance', label: 'Provenance & Registry' },
                 { id: 'observations', label: 'Observations' },
                 { id: 'assets', label: 'Asset registry' },
                 { id: 'datasets', label: 'CSV & GeoJSON' },
@@ -489,18 +630,403 @@ export const DataIntegrationView: React.FC<DataIntegrationViewProps> = ({
           </div>
         </div>
 
-        {activeSubTab === 'connectors' && (
+        {activeSubTab === 'capabilities' && (
+          <div className="space-y-5">
+            {/* Functional GCDTP Capability Matrix */}
+            <div className="bg-[#040e1a] border border-slate-800 rounded-xl overflow-hidden">
+              <div className="px-4 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-display font-semibold text-white">
+                    GCDTP Spatial &amp; Analytical Capabilities ({capabilityCategories.length} domain categories)
+                  </h2>
+                  <p className="text-xs text-slate-400">
+                    Pipeline status: <span className="text-slate-200 font-medium">{overview?.syncMode ?? providers.weatherStatus}</span>
+                    {botswanaItemsCount > 0 ? ` · ${botswanaItemsCount} Botswana datasets accessible` : ''}
+                    {overview?.lastIngest?.error ? ` · ${overview.lastIngest.error}` : ''}
+                    {activationNotice ? ` · ${activationNotice}` : ''}
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setActiveSubTab('provenance')}
+                    className="px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 hover:border-sky-500/60 text-xs font-medium text-sky-200 flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <span>Provenance &amp; Registry</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleActivateAllSources()}
+                    disabled={activatingAll || syncing}
+                    className="px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 hover:border-[#1B7F79] disabled:opacity-50 text-xs font-medium text-teal-200 flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${activatingAll ? 'animate-spin' : ''}`} />
+                    <span>{activatingAll ? 'Verifying...' : 'Verify pipelines'}</span>
+                  </button>
+                  {onSyncNow && (
+                    <button
+                      type="button"
+                      onClick={onSyncNow}
+                      disabled={syncing || activatingAll}
+                      className="px-3 py-1.5 rounded-lg bg-[#1B7F79] hover:bg-[#1B7F79]/85 disabled:opacity-50 text-xs font-medium text-white flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
+                      <span>{syncing ? 'Syncing...' : 'Sync now'}</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="p-4 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5 text-xs">
+                {capabilityCategories.map((cap) => {
+                  const Icon = cap.icon;
+                  const statusText =
+                    cap.status === 'live'
+                      ? 'Operational'
+                      : cap.status === 'partial'
+                      ? 'Partial (Tier Gate)'
+                      : cap.status === 'on-demand'
+                      ? 'On-demand'
+                      : formatServiceStatusLabel(cap.status);
+                  const badgeStyle =
+                    cap.status === 'live'
+                      ? getStatusBadgeStyle('live')
+                      : cap.status === 'partial'
+                      ? getStatusBadgeStyle('mixed')
+                      : getStatusBadgeStyle(cap.status);
+                  return (
+                    <div
+                      key={cap.id}
+                      className="rounded-xl bg-slate-900/65 border border-slate-800 p-3.5 flex flex-col justify-between gap-2.5"
+                    >
+                      <div className="space-y-2">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <Icon className={`w-4 h-4 ${cap.accent} shrink-0`} />
+                            <h3 className="text-xs font-display font-semibold text-white">
+                              {cap.title}
+                            </h3>
+                          </div>
+                          <span className={`px-2 py-0.5 rounded border text-[11px] shrink-0 ${badgeStyle}`}>
+                            {statusText}
+                          </span>
+                        </div>
+                        <p className="text-slate-300 leading-relaxed">{cap.summary}</p>
+                      </div>
+                      <div className="pt-2 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                        <span className="text-slate-400">{cap.coverage}</span>
+                        <span className="font-mono text-teal-300">{cap.metrics}</span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Interactive GCDTP Live Climate & Thermal Operations */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+              {/* Climate Reanalysis Extraction & Globe Heatmap */}
+              <div className="lg:col-span-7 bg-[#040e1a] border border-slate-800 rounded-xl overflow-hidden flex flex-col">
+                <div className="px-4 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <CloudRain className="w-4 h-4 text-sky-400 shrink-0" />
+                    <div className="min-w-0">
+                      <h2 className="text-sm font-display font-semibold text-white">
+                        GCDTP Climate Reanalysis &amp; Spatial Heatmap
+                      </h2>
+                      <p className="text-xs text-slate-300">
+                        Site-level 0.1° climatology time-series and national 0.5° Botswana temperature &amp; rainfall anomaly grids.
+                      </p>
+                    </div>
+                  </div>
+                  {destineGrid && (
+                    <span className="px-2 py-0.5 rounded border border-sky-500/40 bg-sky-950/60 font-mono text-[11px] text-sky-200 shrink-0">
+                      {destineGrid.cellCount} Botswana cells · {destineGrid.summary.meanTempC}°C (
+                      {destineGrid.summary.meanTempAnomalyC !== null
+                        ? `${destineGrid.summary.meanTempAnomalyC >= 0 ? '+' : ''}${destineGrid.summary.meanTempAnomalyC}°C`
+                        : ''}
+                      )
+                    </span>
+                  )}
+                </div>
+                <div className="p-4 space-y-3 text-xs flex-1">
+                  {destineClimateError && (
+                    <div className="p-2.5 rounded-lg bg-rose-950/40 border border-rose-500/40 text-rose-200">
+                      {destineClimateError}
+                    </div>
+                  )}
+                  <div className="flex flex-wrap items-end gap-2">
+                    <div className="flex-1 min-w-[200px] space-y-1">
+                      <label htmlFor="destine-asset-select" className="text-slate-300 block">
+                        Botswana twin asset
+                      </label>
+                      <select
+                        id="destine-asset-select"
+                        value={destineAssetId}
+                        onChange={(e) => {
+                          const next = e.target.value;
+                          setDestineAssetId(next);
+                          void handleExtractDestineClimate(next);
+                        }}
+                        className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-100 cursor-pointer"
+                      >
+                        {assets.map((a) => (
+                          <option key={a.id} value={a.id}>
+                            {a.id} — {a.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void handleExtractDestineClimate(destineAssetId)}
+                      disabled={destineClimateLoading}
+                      className="px-3 py-1.5 rounded-lg bg-sky-950/70 border border-sky-500/40 hover:bg-sky-900/70 disabled:opacity-50 text-xs font-medium text-sky-100 flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${destineClimateLoading ? 'animate-spin' : ''}`} />
+                      <span>{destineClimateLoading ? 'Extracting...' : 'Refresh Climate Data'}</span>
+                    </button>
+                  </div>
+
+                  <DestineClimateChartCard
+                    assetId={destineAssetId}
+                    externalData={destineClimate}
+                    externalLoading={destineClimateLoading}
+                    externalError={destineClimateError}
+                    onRunScenario={onRunDestineScenario}
+                    onViewOnGlobe={onViewDestineHeatmap}
+                  />
+                </div>
+              </div>
+
+              {/* Active Thermal & Fire Monitoring */}
+              <div className="lg:col-span-5 bg-[#040e1a] border border-slate-800 rounded-xl overflow-hidden flex flex-col">
+                <div className="px-4 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Flame className="w-4 h-4 text-orange-400 shrink-0" />
+                    <div className="min-w-0">
+                      <h2 className="text-sm font-display font-semibold text-white">
+                        Active Thermal &amp; Fire Monitoring
+                      </h2>
+                      <p className="text-xs text-slate-300">
+                        Near-real-time thermal anomaly ingestion and regional raster overlay controls.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {firmsStatus && (
+                      <span
+                        className={`px-2 py-0.5 rounded border text-xs ${getStatusBadgeStyle(
+                          firmsStatus.keyStatus.status
+                        )}`}
+                      >
+                        {formatServiceStatusLabel(firmsStatus.keyStatus.status)}
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void fetchFirmsStatus(true)}
+                      disabled={firmsStatusLoading}
+                      className="px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 hover:border-orange-400 disabled:opacity-50 text-xs text-slate-200 flex items-center gap-1 cursor-pointer"
+                    >
+                      <RefreshCw
+                        className={`w-3.5 h-3.5 ${firmsStatusLoading ? 'animate-spin' : ''}`}
+                      />
+                      <span>{firmsStatusLoading ? 'Checking...' : 'Check feed'}</span>
+                    </button>
+                  </div>
+                </div>
+                <div className="p-4 space-y-3 text-xs flex-1">
+                  {firmsStatusError && (
+                    <div className="p-2.5 rounded-lg bg-rose-950/40 border border-rose-500/40 text-rose-200">
+                      {firmsStatusError}
+                    </div>
+                  )}
+                  {firmsStatus?.keyStatus.error && (
+                    <div className="p-2.5 rounded-lg bg-rose-950/40 border border-rose-500/40 text-rose-200">
+                      {firmsStatus.keyStatus.error}
+                    </div>
+                  )}
+                  <div className="grid grid-cols-2 gap-2.5 font-mono tabular-nums">
+                    <div className="p-2.5 rounded-lg bg-slate-900/60 border border-slate-800">
+                      <span className="font-sans text-slate-400 block">Query allowance</span>
+                      <span className="text-slate-100 mt-0.5 block">
+                        {firmsStatus && firmsStatus.keyStatus.transactionLimit !== null
+                          ? `${firmsStatus.keyStatus.currentTransactions ?? 0} / ${firmsStatus.keyStatus.transactionLimit.toLocaleString()} per ${firmsStatus.keyStatus.transactionInterval ?? '10 min'}`
+                          : 'n/a'}
+                      </span>
+                    </div>
+                    <div className="p-2.5 rounded-lg bg-slate-900/60 border border-slate-800">
+                      <span className="font-sans text-slate-400 block">Stored observations</span>
+                      <span className="text-slate-100 mt-0.5 block">
+                        {firmsStatus
+                          ? firmsStatus.storedCount.toLocaleString()
+                          : (overview?.fireHotspots?.length ?? 0).toLocaleString()}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <div className="sm:col-span-2 space-y-1">
+                      <label htmlFor="firms-area-select" className="text-slate-300 block">
+                        Study area
+                      </label>
+                      <select
+                        id="firms-area-select"
+                        value={firmsAreaId}
+                        onChange={(e) => setFirmsAreaId(e.target.value)}
+                        className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-slate-100 cursor-pointer"
+                      >
+                        {(firmsStatus?.studyAreas.length
+                          ? firmsStatus.studyAreas
+                          : [
+                              { id: 'botswana', name: 'Botswana (BWA ADM0 bounding box)' },
+                              { id: 'bwa-adm2-gaborone', name: 'Gaborone' },
+                              { id: 'hydrosheds-notwane-catchment', name: 'Notwane catchment' },
+                              { id: 'dea-wb-ked7m5wwuf', name: 'Gaborone Dam' },
+                            ]
+                        ).map((area) => (
+                          <option key={area.id} value={area.id}>
+                            {area.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="space-y-1">
+                      <label htmlFor="firms-days-select" className="text-slate-300 block">
+                        Day range
+                      </label>
+                      <select
+                        id="firms-days-select"
+                        value={firmsDayRange}
+                        onChange={(e) => setFirmsDayRange(Number(e.target.value))}
+                        className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-slate-100 cursor-pointer"
+                      >
+                        {[1, 2, 3, 4, 5].map((d) => (
+                          <option key={d} value={d}>
+                            {d} {d === 1 ? 'day' : 'days'}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-slate-400">
+                      Up to 5 days per regional thermal query; duplicates are deduplicated.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void handleRunFirmsIngest()}
+                      disabled={firmsIngesting}
+                      className="px-3 py-1.5 rounded-lg bg-orange-950/70 border border-orange-500/40 hover:bg-orange-900/70 disabled:opacity-50 text-xs font-medium text-orange-100 flex items-center gap-1.5 cursor-pointer shrink-0"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${firmsIngesting ? 'animate-spin' : ''}`} />
+                      <span>{firmsIngesting ? 'Ingesting...' : 'Run thermal ingest'}</span>
+                    </button>
+                  </div>
+
+                  {firmsIngestError && (
+                    <div className="p-2.5 rounded-lg bg-rose-950/40 border border-rose-500/40 text-rose-200 break-words">
+                      {firmsIngestError}
+                    </div>
+                  )}
+
+                  {firmsIngestResult && (
+                    <div className="p-2.5 rounded-lg bg-slate-900/70 border border-slate-800 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2 font-mono tabular-nums text-slate-200">
+                        <span>
+                          Retrieved {firmsIngestResult.retrieved} · Accepted{' '}
+                          {firmsIngestResult.accepted} · Rejected {firmsIngestResult.rejected}
+                        </span>
+                        <span className="text-emerald-300">
+                          +{firmsIngestResult.inserted} new · {firmsIngestResult.updated} updated ·{' '}
+                          {firmsIngestResult.totalStored} stored
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {firmsIngestResult.perProduct.map((p) => (
+                          <span
+                            key={p.product}
+                            className={`px-2 py-0.5 rounded border font-mono text-xs tabular-nums ${
+                              p.ok
+                                ? 'bg-slate-950 border-slate-700 text-slate-200'
+                                : 'bg-rose-950/50 border-rose-500/40 text-rose-200'
+                            }`}
+                            title={p.error || `${p.latencyMs} ms`}
+                          >
+                            {p.product}: {p.ok ? `${p.accepted}` : 'err'}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {firmsStatus && firmsStatus.dataAvailability.length > 0 && (
+                    <div className="p-2.5 rounded-lg bg-slate-900/60 border border-slate-800 space-y-1.5">
+                      <div className="text-slate-300 font-medium">
+                        Thermal sensor archive coverage
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 font-mono tabular-nums">
+                        {['VIIRS_NOAA20_NRT', 'VIIRS_NOAA21_NRT', 'MODIS_NRT', 'VIIRS_SNPP_NRT', 'LANDSAT_NRT']
+                          .map((id) => firmsStatus.dataAvailability.find((item) => item.dataId === id))
+                          .filter((item): item is FirmsDataAvailabilityItem => Boolean(item))
+                          .map((item) => {
+                            const ageDays = Math.floor(
+                              (Date.now() - Date.parse(`${item.maxDate}T00:00:00Z`)) / 86400000
+                            );
+                            const isLagging = Number.isFinite(ageDays) && ageDays > 7;
+                            return (
+                              <div
+                                key={item.dataId}
+                                className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-slate-950/70 border border-slate-800"
+                              >
+                                <span className="text-slate-200 truncate">{item.dataId}</span>
+                                <span
+                                  className={
+                                    isLagging ? 'text-amber-300 shrink-0' : 'text-emerald-300 shrink-0'
+                                  }
+                                >
+                                  to {item.maxDate}
+                                </span>
+                              </div>
+                            );
+                          })}
+                      </div>
+                    </div>
+                  )}
+
+                  {firmsStatus && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-slate-400">
+                      <span className="font-mono tabular-nums">
+                        Raster layers available: {firmsStatus.wmsLayers.length}
+                      </span>
+                      <a
+                        href="/api/firms/hotspots?days=5&format=geojson"
+                        download="gcdtp-thermal-hotspots-5d.geojson"
+                        className="text-orange-300 hover:text-orange-200 underline underline-offset-2"
+                      >
+                        Download GeoJSON (5 d)
+                      </a>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {activeSubTab === 'provenance' && (
           <div className="space-y-5">
             <div className="bg-[#040e1a] border border-slate-800 rounded-xl overflow-hidden">
               <div className="px-4 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h2 className="text-sm font-display font-semibold text-white">
-                    Data connectors &amp; pipeline sync ({dbConnectors.length} registered)
+                    Technical Pipeline Registry &amp; Upstream Sync ({dbConnectors.length} registered)
                   </h2>
                   <p className="text-xs text-slate-400">
-                    Sync mode: <span className="text-slate-200 font-medium">{overview?.syncMode ?? providers.weatherStatus}</span>
-                    {overview?.lastIngest?.error ? ` · ${overview.lastIngest.error}` : ''}
-                    {activationNotice ? ` · ${activationNotice}` : ''}
+                    Audit view preserving actual dataset provenance, sync timestamps, latency, and licensing terms.
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -511,7 +1037,7 @@ export const DataIntegrationView: React.FC<DataIntegrationViewProps> = ({
                     className="px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 hover:border-[#1B7F79] disabled:opacity-50 text-xs font-medium text-teal-200 flex items-center gap-1.5 cursor-pointer"
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${activatingAll ? 'animate-spin' : ''}`} />
-                    <span>{activatingAll ? 'Activating...' : 'Activate all sources'}</span>
+                    <span>{activatingAll ? 'Activating...' : 'Probe all sources'}</span>
                   </button>
                   {onSyncNow && (
                     <button
@@ -589,288 +1115,17 @@ export const DataIntegrationView: React.FC<DataIntegrationViewProps> = ({
               </div>
             </div>
 
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-              {/* Cesium ion globe & World Terrain */}
-              <div className="bg-[#040e1a] border border-slate-800 rounded-xl overflow-hidden flex flex-col">
-                <div className="px-4 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <Mountain className="w-4 h-4 text-teal-400 shrink-0" />
-                    <div className="min-w-0">
-                      <h2 className="text-sm font-display font-semibold text-white">
-                        Cesium ion globe &amp; World Terrain
-                      </h2>
-                      <p className="text-xs text-slate-300">
-                        Active CesiumJS 1.118 3D globe, high-res terrain, Bing Aerial imagery, and geocoding.
-                      </p>
-                    </div>
-                  </div>
-                  <span
-                    className={`px-2 py-0.5 rounded border text-xs capitalize ${getStatusBadgeStyle(
-                      cesiumConnector?.status ?? 'configured'
-                    )}`}
-                  >
-                    {cesiumConnector ? formatServiceStatusLabel(cesiumConnector.status) : 'Active'}
-                  </span>
-                </div>
-                <div className="p-4 space-y-3 text-xs flex-1">
-                  <div className="divide-y divide-slate-800/80 border border-slate-800 rounded-lg bg-slate-900/60">
-                    {[
-                      { key: 'sdk', label: 'CesiumJS 1.118 Engine', detail: '3D Globe & 2D Map projection' },
-                      { key: 'terrain', label: 'Cesium World Terrain', detail: 'Quantized-mesh DEM with vertex normals & water masks' },
-                      { key: 'imagery', label: 'Bing Maps Aerial (Ion)', detail: 'Satellite imagery with EOX S2, OpenTopoMap & CARTO fallbacks' },
-                      { key: 'buildings', label: 'Cesium OSM 3D Buildings', detail: 'Optional 3D Tiles overlay toggled from toolbar' },
-                      { key: 'geocoder', label: 'Cesium ion Geocoder', detail: 'Place search with Nominatim fallback' },
-                    ].map((row) => (
-                      <div key={row.key} className="px-3 py-2 flex flex-wrap items-center justify-between gap-2">
-                        <div className="min-w-0">
-                          <div className="text-slate-100 font-medium">{row.label}</div>
-                          <div className="text-slate-400 mt-0.5">{row.detail}</div>
-                        </div>
-                        <span className={`font-sans px-2 py-0.5 rounded border text-xs ${getStatusBadgeStyle('connected')}`}>
-                          Active
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                  <p className="text-slate-400 leading-relaxed">
-                    Configured via <span className="font-mono text-slate-200">VITE_CESIUM_ION_TOKEN</span>. All H3 grids, HydroBASINS, ADM1 districts, Sentinel-2, CHIRPS, WOfS, OSM, and NASA FIRMS fire overlays render directly on the CesiumJS globe.
-                  </p>
-                </div>
-              </div>
-
-              {/* NASA FIRMS active-fire feed */}
-              <div className="bg-[#040e1a] border border-slate-800 rounded-xl overflow-hidden flex flex-col">
-                <div className="px-4 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <Flame className="w-4 h-4 text-orange-400 shrink-0" />
-                    <div className="min-w-0">
-                      <h2 className="text-sm font-display font-semibold text-white">
-                        NASA FIRMS active-fire feed
-                      </h2>
-                      <p className="text-xs text-slate-300">
-                        Server-side VIIRS/MODIS ingestion, WMS raster proxy &amp; GeoJSON feed (key
-                        kept server-side).
-                      </p>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    {firmsStatus && (
-                      <span
-                        className={`px-2 py-0.5 rounded border text-xs ${getStatusBadgeStyle(
-                          firmsStatus.keyStatus.status
-                        )}`}
-                      >
-                        {formatServiceStatusLabel(firmsStatus.keyStatus.status)}
-                      </span>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => void fetchFirmsStatus(true)}
-                      disabled={firmsStatusLoading}
-                      className="px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 hover:border-orange-400 disabled:opacity-50 text-xs text-slate-200 flex items-center gap-1 cursor-pointer"
-                    >
-                      <RefreshCw
-                        className={`w-3.5 h-3.5 ${firmsStatusLoading ? 'animate-spin' : ''}`}
-                      />
-                      <span>{firmsStatusLoading ? 'Checking...' : 'Check key'}</span>
-                    </button>
-                  </div>
-                </div>
-                <div className="p-4 space-y-3 text-xs flex-1">
-                  {firmsStatusError && (
-                    <div className="p-2.5 rounded-lg bg-rose-950/40 border border-rose-500/40 text-rose-200">
-                      {firmsStatusError}
-                    </div>
-                  )}
-                  {firmsStatus?.keyStatus.error && (
-                    <div className="p-2.5 rounded-lg bg-rose-950/40 border border-rose-500/40 text-rose-200">
-                      {firmsStatus.keyStatus.error}
-                    </div>
-                  )}
-                  <div className="grid grid-cols-2 gap-2.5 font-mono tabular-nums">
-                    <div className="p-2.5 rounded-lg bg-slate-900/60 border border-slate-800">
-                      <span className="font-sans text-slate-400 block">Transaction allowance</span>
-                      <span className="text-slate-100 mt-0.5 block">
-                        {firmsStatus && firmsStatus.keyStatus.transactionLimit !== null
-                          ? `${firmsStatus.keyStatus.currentTransactions ?? 0} / ${firmsStatus.keyStatus.transactionLimit.toLocaleString()} per ${firmsStatus.keyStatus.transactionInterval ?? '10 min'}`
-                          : 'n/a'}
-                      </span>
-                    </div>
-                    <div className="p-2.5 rounded-lg bg-slate-900/60 border border-slate-800">
-                      <span className="font-sans text-slate-400 block">Stored observations</span>
-                      <span className="text-slate-100 mt-0.5 block">
-                        {firmsStatus
-                          ? firmsStatus.storedCount.toLocaleString()
-                          : (overview?.fireHotspots?.length ?? 0).toLocaleString()}
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                    <div className="sm:col-span-2 space-y-1">
-                      <label htmlFor="firms-area-select" className="text-slate-300 block">
-                        Study area
-                      </label>
-                      <select
-                        id="firms-area-select"
-                        value={firmsAreaId}
-                        onChange={(e) => setFirmsAreaId(e.target.value)}
-                        className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-slate-100 cursor-pointer"
-                      >
-                        {(firmsStatus?.studyAreas.length
-                          ? firmsStatus.studyAreas
-                          : [
-                              { id: 'botswana', name: 'Botswana (BWA ADM0 bounding box)' },
-                              { id: 'bwa-adm2-gaborone', name: 'Gaborone' },
-                              { id: 'hydrosheds-notwane-catchment', name: 'Notwane catchment' },
-                              { id: 'dea-wb-ked7m5wwuf', name: 'Gaborone Dam' },
-                            ]
-                        ).map((area) => (
-                          <option key={area.id} value={area.id}>
-                            {area.name}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div className="space-y-1">
-                      <label htmlFor="firms-days-select" className="text-slate-300 block">
-                        Day range
-                      </label>
-                      <select
-                        id="firms-days-select"
-                        value={firmsDayRange}
-                        onChange={(e) => setFirmsDayRange(Number(e.target.value))}
-                        className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-slate-100 cursor-pointer"
-                      >
-                        {[1, 2, 3, 4, 5].map((d) => (
-                          <option key={d} value={d}>
-                            {d} {d === 1 ? 'day' : 'days'}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-slate-400">
-                      Max 5 days per NASA FIRMS area query; duplicates are skipped.
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => void handleRunFirmsIngest()}
-                      disabled={firmsIngesting}
-                      className="px-3 py-1.5 rounded-lg bg-orange-950/70 border border-orange-500/40 hover:bg-orange-900/70 disabled:opacity-50 text-xs font-medium text-orange-100 flex items-center gap-1.5 cursor-pointer shrink-0"
-                    >
-                      <RefreshCw className={`w-3.5 h-3.5 ${firmsIngesting ? 'animate-spin' : ''}`} />
-                      <span>{firmsIngesting ? 'Ingesting...' : 'Run FIRMS ingest'}</span>
-                    </button>
-                  </div>
-
-                  {firmsIngestError && (
-                    <div className="p-2.5 rounded-lg bg-rose-950/40 border border-rose-500/40 text-rose-200 break-words">
-                      {firmsIngestError}
-                    </div>
-                  )}
-
-                  {firmsIngestResult && (
-                    <div className="p-2.5 rounded-lg bg-slate-900/70 border border-slate-800 space-y-2">
-                      <div className="flex flex-wrap items-center justify-between gap-2 font-mono tabular-nums text-slate-200">
-                        <span>
-                          Retrieved {firmsIngestResult.retrieved} · Accepted{' '}
-                          {firmsIngestResult.accepted} · Rejected {firmsIngestResult.rejected}
-                        </span>
-                        <span className="text-emerald-300">
-                          +{firmsIngestResult.inserted} new · {firmsIngestResult.updated} updated ·{' '}
-                          {firmsIngestResult.totalStored} stored
-                        </span>
-                      </div>
-                      <div className="flex flex-wrap gap-1.5">
-                        {firmsIngestResult.perProduct.map((p) => (
-                          <span
-                            key={p.product}
-                            className={`px-2 py-0.5 rounded border font-mono text-xs tabular-nums ${
-                              p.ok
-                                ? 'bg-slate-950 border-slate-700 text-slate-200'
-                                : 'bg-rose-950/50 border-rose-500/40 text-rose-200'
-                            }`}
-                            title={p.error || `${p.latencyMs} ms`}
-                          >
-                            {p.product}: {p.ok ? `${p.accepted}` : 'err'}
-                          </span>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {firmsStatus && firmsStatus.dataAvailability.length > 0 && (
-                    <div className="p-2.5 rounded-lg bg-slate-900/60 border border-slate-800 space-y-1.5">
-                      <div className="text-slate-300 font-medium">
-                        NASA FIRMS NRT archive availability
-                      </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 font-mono tabular-nums">
-                        {['VIIRS_NOAA20_NRT', 'VIIRS_NOAA21_NRT', 'MODIS_NRT', 'VIIRS_SNPP_NRT', 'LANDSAT_NRT']
-                          .map((id) => firmsStatus.dataAvailability.find((item) => item.dataId === id))
-                          .filter((item): item is FirmsDataAvailabilityItem => Boolean(item))
-                          .map((item) => {
-                            const ageDays = Math.floor(
-                              (Date.now() - Date.parse(`${item.maxDate}T00:00:00Z`)) / 86400000
-                            );
-                            const isLagging = Number.isFinite(ageDays) && ageDays > 7;
-                            return (
-                              <div
-                                key={item.dataId}
-                                className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-slate-950/70 border border-slate-800"
-                              >
-                                <span className="text-slate-200 truncate">{item.dataId}</span>
-                                <span
-                                  className={
-                                    isLagging ? 'text-amber-300 shrink-0' : 'text-emerald-300 shrink-0'
-                                  }
-                                >
-                                  to {item.maxDate}
-                                </span>
-                              </div>
-                            );
-                          })}
-                      </div>
-                    </div>
-                  )}
-
-                  {firmsStatus && (
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-slate-400">
-                      <span className="font-mono tabular-nums">
-                        WMS proxy: /api/firms/wms ({firmsStatus.wmsLayers.length} layers)
-                      </span>
-                      <a
-                        href="/api/firms/hotspots?days=5&format=geojson"
-                        download="gcdtp-firms-hotspots-5d.geojson"
-                        className="text-orange-300 hover:text-orange-200 underline underline-offset-2"
-                      >
-                        Download GeoJSON (5 d)
-                      </a>
-                    </div>
-                  )}
-
-                  {firmsStatus && (
-                    <div className="text-slate-400 font-mono tabular-nums">
-                      Checked: {firmsStatus.checkedAt.slice(0, 19).replace('T', ' ')} UTC
-                    </div>
-                  )}
-                </div>
-              </div>
-            </div>
-
-            {/* Destination Earth (DestinE) Earth Data Hub */}
+            {/* Technical Entitlements & Itemized STAC Dataset Capability Registry */}
             <div className="bg-[#040e1a] border border-slate-800 rounded-xl overflow-hidden">
               <div className="px-4 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2 min-w-0">
-                  <Globe className="w-4 h-4 text-sky-400 shrink-0" />
+                  <ShieldCheck className="w-4 h-4 text-teal-400 shrink-0" />
                   <div className="min-w-0">
                     <h2 className="text-sm font-display font-semibold text-white">
-                      Destination Earth (DestinE) · Earth Data Hub
+                      Collection Entitlements &amp; Itemized Dataset Registry
                     </h2>
                     <p className="text-xs text-slate-300">
-                      Live STAC v1 entitlements &amp; cloud-native Zarr v3 ERA5-Land / CMIP6 / Copernicus DEM streaming (key kept server-side).
+                      Technical audit log of upstream collection permissions, Botswana coverage verification, dataset versions, and export gates.
                     </p>
                   </div>
                 </div>
@@ -896,30 +1151,34 @@ export const DataIntegrationView: React.FC<DataIntegrationViewProps> = ({
                 </div>
               </div>
 
-              <div className="p-4 grid grid-cols-1 lg:grid-cols-12 gap-4 text-xs">
-                <div className="lg:col-span-6 space-y-2.5">
-                  {destineError && (
-                    <div className="p-2.5 rounded-lg bg-rose-950/40 border border-rose-500/40 text-rose-200">
-                      {destineError}
-                    </div>
-                  )}
-                  {destineStatus?.error && (
-                    <div className="p-2.5 rounded-lg bg-rose-950/40 border border-rose-500/40 text-rose-200">
-                      {destineStatus.error}
-                    </div>
-                  )}
-                  <div className="text-slate-300 font-medium flex items-center justify-between gap-2">
+              <div className="p-4 space-y-4 text-xs">
+                {destineError && (
+                  <div className="p-2.5 rounded-lg bg-rose-950/40 border border-rose-500/40 text-rose-200">
+                    {destineError}
+                  </div>
+                )}
+                {destineStatus?.error && (
+                  <div className="p-2.5 rounded-lg bg-rose-950/40 border border-rose-500/40 text-rose-200">
+                    {destineStatus.error}
+                  </div>
+                )}
+
+                <div className="space-y-2">
+                  <div className="text-slate-300 font-medium flex flex-wrap items-center justify-between gap-2">
                     <span>STAC collection entitlements ({destineStatus?.apiDomain.replace('https://', '') ?? 'api.earthdatahub.destine.eu'})</span>
                     {destineStatus?.climateDtUpgradeRequired && (
-                      <span className="text-amber-300 font-normal">ClimateDT requires DestinE Upgraded Access</span>
+                      <span className="text-amber-300 font-normal">ClimateDT requires Upgraded Access tier</span>
                     )}
                   </div>
-                  <div className="divide-y divide-slate-800/80 border border-slate-800 rounded-lg bg-slate-900/60">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
                     {(destineStatus?.collections ?? []).map((col) => {
                       const unlocked = col.entitlement === 'unlocked';
                       const locked = col.entitlement === 'locked-upgraded-access';
                       return (
-                        <div key={col.collectionId} className="px-3 py-2 flex items-center justify-between gap-2">
+                        <div
+                          key={col.collectionId}
+                          className="px-3 py-2 border border-slate-800 rounded-lg bg-slate-900/60 flex items-center justify-between gap-2"
+                        >
                           <div className="min-w-0">
                             <div className="flex items-center gap-1.5 text-slate-100 font-medium">
                               {unlocked ? (
@@ -951,276 +1210,218 @@ export const DataIntegrationView: React.FC<DataIntegrationViewProps> = ({
                       );
                     })}
                     {!destineStatus && (
-                      <div className="px-3 py-4 text-center text-slate-400">
-                        Checking DestinE Earth Data Hub entitlements...
+                      <div className="px-3 py-4 text-center text-slate-400 col-span-full border border-slate-800 rounded-lg">
+                        Checking collection entitlements...
                       </div>
                     )}
                   </div>
                 </div>
 
-                <div className="lg:col-span-6 space-y-3">
+                {/* Itemized Dataset Capability Registry */}
+                <div className="border-t border-slate-800 pt-4 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 text-slate-200 font-medium">
-                      <CloudRain className="w-4 h-4 text-sky-400 shrink-0" />
-                      <span>Live ERA5-Land Zarr v3 climate extraction (0.1° &amp; Botswana 0.5° heatmap)</span>
-                    </div>
-                    {destineGrid && (
-                      <span className="px-2 py-0.5 rounded border border-sky-500/40 bg-sky-950/60 font-mono text-[11px] text-sky-200">
-                        {destineGrid.cellCount} Botswana cells · Mean {destineGrid.summary.meanTempC}°C ({destineGrid.summary.meanTempAnomalyC !== null ? `${destineGrid.summary.meanTempAnomalyC >= 0 ? '+' : ''}${destineGrid.summary.meanTempAnomalyC}°C` : ''})
-                      </span>
-                    )}
-                  </div>
-                  <div className="flex flex-wrap items-end gap-2">
-                    <div className="flex-1 min-w-[200px] space-y-1">
-                      <label htmlFor="destine-asset-select" className="text-slate-300 block">
-                        Botswana twin asset
-                      </label>
-                      <select
-                        id="destine-asset-select"
-                        value={destineAssetId}
-                        onChange={(e) => {
-                          const next = e.target.value;
-                          setDestineAssetId(next);
-                          void handleExtractDestineClimate(next);
-                        }}
-                        className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-100 cursor-pointer"
-                      >
-                        {assets.map((a) => (
-                          <option key={a.id} value={a.id}>
-                            {a.id} — {a.name}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => void handleExtractDestineClimate(destineAssetId)}
-                      disabled={destineClimateLoading}
-                      className="px-3 py-1.5 rounded-lg bg-sky-950/70 border border-sky-500/40 hover:bg-sky-900/70 disabled:opacity-50 text-xs font-medium text-sky-100 flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <RefreshCw className={`w-3.5 h-3.5 ${destineClimateLoading ? 'animate-spin' : ''}`} />
-                      <span>{destineClimateLoading ? 'Streaming Zarr...' : 'Refresh DestinE Zarr'}</span>
-                    </button>
-                  </div>
-
-                  <DestineClimateChartCard
-                    assetId={destineAssetId}
-                    externalData={destineClimate}
-                    externalLoading={destineClimateLoading}
-                    externalError={destineClimateError}
-                    onRunScenario={onRunDestineScenario}
-                    onViewOnGlobe={onViewDestineHeatmap}
-                  />
-                </div>
-              </div>
-
-              {/* Phase 1 Itemized Dataset Capability Registry & EDEN/HDA Probe */}
-              <div className="border-t border-slate-800 p-4 space-y-3 text-xs">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <ShieldCheck className="w-4 h-4 text-teal-400 shrink-0" />
-                    <div className="min-w-0">
+                    <div>
                       <h3 className="text-xs font-display font-semibold text-white">
-                        Itemized STAC Dataset Capability Registry &amp; EDEN/HDA Probe
+                        Itemized Dataset Capability Registry &amp; EDEN/HDA Probe
                       </h3>
                       <p className="text-[11px] text-slate-400">
                         Dataset-level Botswana overlap, native resolution, variable units, last extraction, and licence publication gates.
                       </p>
                     </div>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <select
-                      aria-label="Filter DestinE dataset registry"
-                      value={destineRegistryFilter}
-                      onChange={(e) => setDestineRegistryFilter(e.target.value)}
-                      className="bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-xs text-slate-200 cursor-pointer"
-                    >
-                      <option value="all">All collections</option>
-                      <option value="botswana">Botswana accessible</option>
-                      <option value="era5">ERA5</option>
-                      <option value="cmip6">CMIP6</option>
-                      <option value="copernicus-dem">Copernicus DEM</option>
-                      <option value="sentinel-1-ard">Sentinel-1 ARD</option>
-                      <option value="climate-dt-2">Climate DT (Restricted)</option>
-                    </select>
-                    <button
-                      type="button"
-                      onClick={() => void fetchDestineRegistry(true)}
-                      disabled={destineRegistryLoading}
-                      className="px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 hover:border-teal-400 disabled:opacity-50 text-xs text-slate-200 flex items-center gap-1 cursor-pointer"
-                    >
-                      <RefreshCw className={`w-3.5 h-3.5 ${destineRegistryLoading ? 'animate-spin' : ''}`} />
-                      <span>{destineRegistryLoading ? 'Discovering...' : 'Refresh Registry'}</span>
-                    </button>
-                  </div>
-                </div>
-
-                {destineRegistryError && (
-                  <div className="p-2.5 rounded-lg bg-rose-950/40 border border-rose-500/40 text-rose-200">
-                    {destineRegistryError}
-                  </div>
-                )}
-
-                {destineRegistry && (
-                  <>
-                    <div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
-                      <div className="lg:col-span-7 bg-slate-900/50 border border-slate-800 rounded-lg p-3 flex flex-wrap items-center justify-between gap-3 font-mono tabular-nums">
-                        <div>
-                          <div className="font-sans text-[11px] text-slate-400">Botswana Accessible</div>
-                          <div className="text-sm font-semibold text-emerald-300">
-                            {destineRegistry.summary.accessibleBotswana} / {destineRegistry.summary.totalDatasets} items
-                          </div>
-                        </div>
-                        <div>
-                          <div className="font-sans text-[11px] text-slate-400">Outside Botswana</div>
-                          <div className="text-sm font-semibold text-amber-300">
-                            {destineRegistry.summary.accessibleOutsideBotswana} items
-                          </div>
-                        </div>
-                        <div>
-                          <div className="font-sans text-[11px] text-slate-400">Upgraded Access Locked</div>
-                          <div className="text-sm font-semibold text-rose-300">
-                            {destineRegistry.summary.restrictedUpgradedAccess} items
-                          </div>
-                        </div>
-                        <div>
-                          <div className="font-sans text-[11px] text-slate-400">EDH Requests / 429</div>
-                          <div className="text-sm font-semibold text-slate-200">
-                            {destineRegistry.requestMetrics.totalRequests} · {destineRegistry.requestMetrics.failedRequests} err ·{' '}
-                            {destineRegistry.requestMetrics.rateLimited429} 429
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="lg:col-span-5 bg-slate-900/50 border border-slate-800 rounded-lg p-3 flex items-start justify-between gap-3">
-                        <div className="min-w-0 space-y-0.5">
-                          <div className="flex items-center gap-1.5 text-slate-100 font-medium">
-                            <Radar className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-                            <span>Optional EDEN / HDA STAC v2 Probe</span>
-                          </div>
-                          <div className="font-mono text-[11px] text-slate-400 truncate">
-                            {destineRegistry.edenProbe.endpointUrl}
-                          </div>
-                          <div className="text-[11px] text-slate-300 leading-snug">
-                            {destineRegistry.edenProbe.authNote}
-                          </div>
-                        </div>
-                        <div className="text-right font-mono tabular-nums shrink-0">
-                          <div
-                            className={
-                              destineRegistry.edenProbe.reachable ? 'text-emerald-300' : 'text-amber-300'
-                            }
-                          >
-                            {destineRegistry.edenProbe.reachable
-                              ? `HTTP ${destineRegistry.edenProbe.httpStatus}`
-                              : 'Unreachable'}
-                          </div>
-                          <div className="text-[11px] text-slate-400">
-                            {destineRegistry.edenProbe.collectionsCount !== null
-                              ? `${destineRegistry.edenProbe.collectionsCount} colls`
-                              : '—'}{' '}
-                            · {destineRegistry.edenProbe.latencyMs} ms
-                          </div>
-                        </div>
-                      </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <select
+                        aria-label="Filter dataset capability registry"
+                        value={destineRegistryFilter}
+                        onChange={(e) => setDestineRegistryFilter(e.target.value)}
+                        className="bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-xs text-slate-200 cursor-pointer"
+                      >
+                        <option value="all">All collections</option>
+                        <option value="botswana">Botswana accessible</option>
+                        <option value="era5">ERA5</option>
+                        <option value="cmip6">CMIP6</option>
+                        <option value="copernicus-dem">Copernicus DEM</option>
+                        <option value="sentinel-1-ard">Sentinel-1 ARD</option>
+                        <option value="climate-dt-2">Climate DT (Restricted)</option>
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() => void fetchDestineRegistry(true)}
+                        disabled={destineRegistryLoading}
+                        className="px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 hover:border-teal-400 disabled:opacity-50 text-xs text-slate-200 flex items-center gap-1 cursor-pointer"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${destineRegistryLoading ? 'animate-spin' : ''}`} />
+                        <span>{destineRegistryLoading ? 'Discovering...' : 'Refresh Registry'}</span>
+                      </button>
                     </div>
+                  </div>
 
-                    <div className="overflow-x-auto max-h-80 border border-slate-800 rounded-lg">
-                      <table className="w-full text-left border-collapse text-[11px]">
-                        <thead className="bg-slate-900/95 border-b border-slate-800 text-slate-300 sticky top-0 z-10">
-                          <tr>
-                            <th className="py-2 px-3 font-medium">Collection / Dataset ID</th>
-                            <th className="py-2 px-2.5 font-medium">Botswana &amp; Access</th>
-                            <th className="py-2 px-2.5 font-medium">Resolution &amp; Window</th>
-                            <th className="py-2 px-2.5 font-medium">Variables</th>
-                            <th className="py-2 px-2.5 font-medium">Last Extraction</th>
-                            <th className="py-2 px-2.5 font-medium">Licence &amp; Export</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-800/70">
-                          {destineRegistry.datasets
-                            .filter((d) => {
-                              if (destineRegistryFilter === 'all') return true;
-                              if (destineRegistryFilter === 'botswana') return d.coversBotswana && d.accessStatus === 'accessible-botswana';
-                              if (destineRegistryFilter === 'copernicus-dem') {
-                                return d.collectionId.startsWith('copernicus-dem');
+                  {destineRegistryError && (
+                    <div className="p-2.5 rounded-lg bg-rose-950/40 border border-rose-500/40 text-rose-200">
+                      {destineRegistryError}
+                    </div>
+                  )}
+
+                  {destineRegistry && (
+                    <>
+                      <div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
+                        <div className="lg:col-span-7 bg-slate-900/50 border border-slate-800 rounded-lg p-3 flex flex-wrap items-center justify-between gap-3 font-mono tabular-nums">
+                          <div>
+                            <div className="font-sans text-[11px] text-slate-400">Botswana Accessible</div>
+                            <div className="text-sm font-semibold text-emerald-300">
+                              {destineRegistry.summary.accessibleBotswana} / {destineRegistry.summary.totalDatasets} items
+                            </div>
+                          </div>
+                          <div>
+                            <div className="font-sans text-[11px] text-slate-400">Outside Botswana</div>
+                            <div className="text-sm font-semibold text-amber-300">
+                              {destineRegistry.summary.accessibleOutsideBotswana} items
+                            </div>
+                          </div>
+                          <div>
+                            <div className="font-sans text-[11px] text-slate-400">Upgraded Access Locked</div>
+                            <div className="text-sm font-semibold text-rose-300">
+                              {destineRegistry.summary.restrictedUpgradedAccess} items
+                            </div>
+                          </div>
+                          <div>
+                            <div className="font-sans text-[11px] text-slate-400">Requests / 429</div>
+                            <div className="text-sm font-semibold text-slate-200">
+                              {destineRegistry.requestMetrics.totalRequests} · {destineRegistry.requestMetrics.failedRequests} err ·{' '}
+                              {destineRegistry.requestMetrics.rateLimited429} 429
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="lg:col-span-5 bg-slate-900/50 border border-slate-800 rounded-lg p-3 flex items-start justify-between gap-3">
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="flex items-center gap-1.5 text-slate-100 font-medium">
+                              <Radar className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                              <span>Optional EDEN / HDA STAC v2 Probe</span>
+                            </div>
+                            <div className="font-mono text-[11px] text-slate-400 truncate">
+                              {destineRegistry.edenProbe.endpointUrl}
+                            </div>
+                            <div className="text-[11px] text-slate-300 leading-snug">
+                              {destineRegistry.edenProbe.authNote}
+                            </div>
+                          </div>
+                          <div className="text-right font-mono tabular-nums shrink-0">
+                            <div
+                              className={
+                                destineRegistry.edenProbe.reachable ? 'text-emerald-300' : 'text-amber-300'
                               }
-                              return d.collectionId === destineRegistryFilter;
-                            })
-                            .map((d) => {
-                              const statusColor =
-                                d.accessStatus === 'accessible-botswana'
-                                  ? 'text-emerald-300'
-                                  : d.accessStatus === 'accessible-no-botswana-coverage'
-                                  ? 'text-amber-300'
-                                  : 'text-rose-300';
-                              return (
-                                <tr key={`${d.collectionId}:${d.datasetId}`} className="hover:bg-slate-900/40 align-top">
-                                  <td className="py-2 px-3">
-                                    <div className="font-mono text-slate-200">{d.collectionId}</div>
-                                    <div className="text-white font-medium">{d.datasetId}</div>
-                                    <div className="text-slate-400 truncate max-w-[220px]" title={d.title}>
-                                      {d.title} · v{d.datasetVersion}
-                                    </div>
-                                  </td>
-                                  <td className="py-2 px-2.5">
-                                    <div className={`font-medium ${statusColor}`}>
-                                      {d.accessStatus === 'accessible-botswana'
-                                        ? 'Accessible · Botswana'
-                                        : d.accessStatus === 'accessible-no-botswana-coverage'
-                                        ? 'Accessible · Outside Botswana'
-                                        : 'Restricted (Upgraded Access)'}
-                                    </div>
-                                    <div className="text-slate-400 max-w-[210px] leading-snug mt-0.5">
-                                      {d.coverageNote}
-                                    </div>
-                                  </td>
-                                  <td className="py-2 px-2.5 font-mono tabular-nums text-slate-300">
-                                    <div>{d.spatialResolution}</div>
-                                    <div className="text-slate-400 font-sans">{d.temporalResolution}</div>
-                                    <div className="text-slate-400 text-[10px]">
-                                      {d.temporalCoverage.start?.slice(0, 10) ?? 'static'} →{' '}
-                                      {d.temporalCoverage.end?.slice(0, 10) ?? 'present'}
-                                    </div>
-                                  </td>
-                                  <td className="py-2 px-2.5 text-slate-300 max-w-[200px]">
-                                    {d.variables.length > 0 ? (
-                                      <div className="font-mono text-[10px] leading-relaxed">
-                                        {d.variables
-                                          .slice(0, 6)
-                                          .map((v) => `${v.name} (${v.units})`)
-                                          .join(', ')}
-                                        {d.variables.length > 6 ? ` +${d.variables.length - 6} more` : ''}
+                            >
+                              {destineRegistry.edenProbe.reachable
+                                ? `HTTP ${destineRegistry.edenProbe.httpStatus}`
+                                : 'Unreachable'}
+                            </div>
+                            <div className="text-[11px] text-slate-400">
+                              {destineRegistry.edenProbe.collectionsCount !== null
+                                ? `${destineRegistry.edenProbe.collectionsCount} colls`
+                                : '—'}{' '}
+                              · {destineRegistry.edenProbe.latencyMs} ms
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="overflow-x-auto max-h-80 border border-slate-800 rounded-lg">
+                        <table className="w-full text-left border-collapse text-[11px]">
+                          <thead className="bg-slate-900/95 border-b border-slate-800 text-slate-300 sticky top-0 z-10">
+                            <tr>
+                              <th className="py-2 px-3 font-medium">Collection / Dataset ID</th>
+                              <th className="py-2 px-2.5 font-medium">Botswana &amp; Access</th>
+                              <th className="py-2 px-2.5 font-medium">Resolution &amp; Window</th>
+                              <th className="py-2 px-2.5 font-medium">Variables</th>
+                              <th className="py-2 px-2.5 font-medium">Last Extraction</th>
+                              <th className="py-2 px-2.5 font-medium">Licence &amp; Export</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-800/70">
+                            {destineRegistry.datasets
+                              .filter((d) => {
+                                if (destineRegistryFilter === 'all') return true;
+                                if (destineRegistryFilter === 'botswana') return d.coversBotswana && d.accessStatus === 'accessible-botswana';
+                                if (destineRegistryFilter === 'copernicus-dem') {
+                                  return d.collectionId.startsWith('copernicus-dem');
+                                }
+                                return d.collectionId === destineRegistryFilter;
+                              })
+                              .map((d) => {
+                                const statusColor =
+                                  d.accessStatus === 'accessible-botswana'
+                                    ? 'text-emerald-300'
+                                    : d.accessStatus === 'accessible-no-botswana-coverage'
+                                    ? 'text-amber-300'
+                                    : 'text-rose-300';
+                                return (
+                                  <tr key={`${d.collectionId}:${d.datasetId}`} className="hover:bg-slate-900/40 align-top">
+                                    <td className="py-2 px-3">
+                                      <div className="font-mono text-slate-200">{d.collectionId}</div>
+                                      <div className="text-white font-medium">{d.datasetId}</div>
+                                      <div className="text-slate-400 truncate max-w-[220px]" title={d.title}>
+                                        {d.title} · v{d.datasetVersion}
                                       </div>
-                                    ) : (
-                                      <span className="text-slate-500">Metadata locked / none</span>
-                                    )}
-                                  </td>
-                                  <td className="py-2 px-2.5 font-mono tabular-nums text-slate-300">
-                                    {d.lastSuccessfulExtraction
-                                      ? d.lastSuccessfulExtraction.slice(0, 19).replace('T', ' ')
-                                      : 'Not yet extracted'}
-                                  </td>
-                                  <td className="py-2 px-2.5">
-                                    <div className="text-slate-200">{d.license}</div>
-                                    <div
-                                      className={
-                                        d.externalPublicationAllowed ? 'text-emerald-300' : 'text-rose-300'
-                                      }
-                                    >
-                                      {d.externalPublicationAllowed
-                                        ? 'Export allowed (with attribution)'
-                                        : 'Publication disabled'}
-                                    </div>
-                                  </td>
-                                </tr>
-                              );
-                            })}
-                        </tbody>
-                      </table>
-                    </div>
-                  </>
-                )}
+                                    </td>
+                                    <td className="py-2 px-2.5">
+                                      <div className={`font-medium ${statusColor}`}>
+                                        {d.accessStatus === 'accessible-botswana'
+                                          ? 'Accessible · Botswana'
+                                          : d.accessStatus === 'accessible-no-botswana-coverage'
+                                          ? 'Accessible · Outside Botswana'
+                                          : 'Restricted (Upgraded Access)'}
+                                      </div>
+                                      <div className="text-slate-400 max-w-[210px] leading-snug mt-0.5">
+                                        {d.coverageNote}
+                                      </div>
+                                    </td>
+                                    <td className="py-2 px-2.5 font-mono tabular-nums text-slate-300">
+                                      <div>{d.spatialResolution}</div>
+                                      <div className="text-slate-400 font-sans">{d.temporalResolution}</div>
+                                      <div className="text-slate-400 text-[10px]">
+                                        {d.temporalCoverage.start?.slice(0, 10) ?? 'static'} →{' '}
+                                        {d.temporalCoverage.end?.slice(0, 10) ?? 'present'}
+                                      </div>
+                                    </td>
+                                    <td className="py-2 px-2.5 text-slate-300 max-w-[200px]">
+                                      {d.variables.length > 0 ? (
+                                        <div className="font-mono text-[10px] leading-relaxed">
+                                          {d.variables
+                                            .slice(0, 6)
+                                            .map((v) => `${v.name} (${v.units})`)
+                                            .join(', ')}
+                                          {d.variables.length > 6 ? ` +${d.variables.length - 6} more` : ''}
+                                        </div>
+                                      ) : (
+                                        <span className="text-slate-500">Metadata locked / none</span>
+                                      )}
+                                    </td>
+                                    <td className="py-2 px-2.5 font-mono tabular-nums text-slate-300">
+                                      {d.lastSuccessfulExtraction
+                                        ? d.lastSuccessfulExtraction.slice(0, 19).replace('T', ' ')
+                                        : 'Not yet extracted'}
+                                    </td>
+                                    <td className="py-2 px-2.5">
+                                      <div className="text-slate-200">{d.license}</div>
+                                      <div
+                                        className={
+                                          d.externalPublicationAllowed ? 'text-emerald-300' : 'text-rose-300'
+                                        }
+                                      >
+                                        {d.externalPublicationAllowed
+                                          ? 'Export allowed (with attribution)'
+                                          : 'Publication disabled'}
+                                      </div>
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                          </tbody>
+                        </table>
+                      </div>
+                    </>
+                  )}
+                </div>
               </div>
             </div>
 

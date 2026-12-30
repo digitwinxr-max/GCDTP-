@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Globe, History, Pause, Play, PlayCircle, RotateCcw, Sliders } from 'lucide-react';
 import type {
   AssetRecord,
@@ -27,7 +27,23 @@ interface SimulationLabViewProps {
     subtitle?: string
   ) => void;
   onModeChange?: (mode: SimulationWorkspaceMode) => void;
+  /** Keeps the application-level asset context in step with sector-workspace picks. */
+  onAssetChange?: (assetId: string) => void;
+  /** Preset handed over from Sector Intelligence; applies and runs once per nonce. */
+  stressPresetRequest?: StressPresetRequest | null;
   docked?: boolean;
+}
+
+export interface StressPresetRequest {
+  nonce: number;
+  source: string;
+  preset: {
+    name: string;
+    rainMmPerDay: number;
+    tempDeltaC: number;
+    durationDays: number;
+    horizonDays: number;
+  };
 }
 
 const PRESETS = [
@@ -67,6 +83,8 @@ export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
   onFocusAssetOnGlobe,
   onHighlightNativeGridCell,
   onModeChange,
+  onAssetChange,
+  stressPresetRequest = null,
   docked = false,
 }) => {
   const [workspaceMode, setWorkspaceMode] = useState<SimulationWorkspaceMode>('stress');
@@ -152,6 +170,29 @@ export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
     }
   };
 
+  const appliedPresetNonce = useRef<number | null>(null);
+  useEffect(() => {
+    if (!stressPresetRequest) return;
+    if (appliedPresetNonce.current === stressPresetRequest.nonce) return;
+    appliedPresetNonce.current = stressPresetRequest.nonce;
+    const { preset } = stressPresetRequest;
+    setWorkspaceMode('stress');
+    onModeChange?.('stress');
+    setRainMm(preset.rainMmPerDay);
+    setTempDelta(preset.tempDeltaC);
+    setDurationDays(preset.durationDays);
+    setHorizonDays(preset.horizonDays);
+    setDestineNotice(`Applied ${preset.name} from ${stressPresetRequest.source}.`);
+    void executeSimulation({
+      name: preset.name,
+      rainMm: preset.rainMmPerDay,
+      tempDelta: preset.tempDeltaC,
+      durationDays: preset.durationDays,
+      horizonDays: preset.horizonDays,
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stressPresetRequest]);
+
   const activeHorizon = activeRun?.params.horizonDays ?? horizonDays;
   const clampedDay = Math.min(dayIndex, Math.max(0, activeHorizon - 1));
 
@@ -195,7 +236,7 @@ export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
                 ? docked
                   ? 'Persisted water-balance and thermal stress runs animate live on the CesiumJS globe.'
                   : 'Persisted hydrological water-balance and thermal stress engine. Saved runs sync across the portfolio and 3D globe.'
-                : 'Current-tier DestinE Earth Data Hub sector modules · Historical ERA5-Land, CMIP6 projections & Copernicus GLO-90 DSM.'}
+                : 'GCDTP sector intelligence modules · Historical climate reanalysis, multi-model projections & terrain elevation models.'}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-1 bg-slate-900/90 border border-slate-800 rounded-lg p-1">
@@ -205,7 +246,7 @@ export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
                 { id: 'mining', label: 'Mining' },
                 { id: 'agriculture', label: 'Agriculture' },
                 { id: 'energy', label: 'Renewable Energy' },
-                { id: 'water', label: 'Water & Hydrology' },
+                { id: 'water', label: 'Climate Intelligence' },
               ] as const
             ).map((m) => (
               <button
@@ -266,7 +307,7 @@ export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
                     | (DestineEra5ClimatePayload & { error?: string })
                     | null;
                   if (!res.ok || !data?.recommendedScenario) {
-                    throw new Error(data?.error || `DestinE climate fetch failed (HTTP ${res.status})`);
+                    throw new Error(data?.error || `Climate anomaly fetch failed (HTTP ${res.status})`);
                   }
                   const s = data.recommendedScenario;
                   setRainMm(s.rainMmPerDay);
@@ -274,7 +315,7 @@ export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
                   setDurationDays(s.durationDays);
                   setHorizonDays(s.horizonDays);
                   setDestineNotice(
-                    `DestinE ERA5-Land (${data.assetId}): ${data.latest12MeanTempC} °C mean (${
+                    `GCDTP Climate Anomaly (${data.assetId}): ${data.latest12MeanTempC} °C mean (${
                       data.tempAnomalyC !== null
                         ? `${data.tempAnomalyC >= 0 ? '+' : ''}${data.tempAnomalyC} °C anomaly`
                         : 'baseline'
@@ -293,7 +334,7 @@ export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
                   });
                 } catch (err) {
                   setError(
-                    err instanceof Error ? err.message : 'DestinE climate preset failed.'
+                    err instanceof Error ? err.message : 'Climate anomaly preset failed.'
                   );
                 } finally {
                   setDestineLoading(false);
@@ -302,7 +343,7 @@ export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
               className="px-2.5 py-1.5 rounded-lg bg-sky-950/70 border border-sky-500/40 hover:border-sky-400 text-xs font-medium text-sky-100 hover:text-white cursor-pointer transition disabled:opacity-50 flex items-center gap-1.5"
             >
               <Globe className="w-3.5 h-3.5 text-sky-400" />
-              <span>{destineLoading ? 'Loading DestinE...' : 'DestinE ERA5-Land Anomaly'}</span>
+              <span>{destineLoading ? 'Loading Climate...' : 'Climate Anomaly Preset'}</span>
             </button>
           </div>
           )}
@@ -318,6 +359,7 @@ export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
             sector={workspaceMode}
             assets={assets}
             selectedAssetId={selectedAsset?.asset.id ?? null}
+            onAssetChange={onAssetChange}
             onFocusAssetOnGlobe={onFocusAssetOnGlobe}
             onHighlightNativeGridCell={(bounds, label, subtitle) =>
               onHighlightNativeGridCell?.(bounds, label, subtitle)

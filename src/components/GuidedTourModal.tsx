@@ -22,6 +22,7 @@ const SECTION_ORDER: SectionGuideId[] = [
   'context',
   'legend',
   'timeline',
+  'sector-intelligence',
   'simulation-lab',
   'data-integration',
   'platform-audit',
@@ -50,23 +51,23 @@ export const GuidedTourModal: React.FC<GuidedTourModalProps> = ({
   const archBlocks = [
     {
       id: 'reality',
-      name: 'Live reality sources',
-      desc: 'Open-Meteo weather/ERA5/GloFAS/ensemble feeds, Planetary Computer Sentinel-2 L2A, Digital Earth Africa WOfS, UCSB CHIRPS v3, NASA FIRMS / EONET active fires, HydroSHEDS, and OpenStreetMap Overpass.',
+      name: 'GCDTP data & modelling infrastructure',
+      desc: 'Unified spatial pipelines spanning climate and atmospheric data, climate projections, satellite observations, water and hydrology, terrain and elevation, vegetation and land cover, and infrastructure data.',
     },
     {
       id: 'globe',
-      name: 'CesiumJS 3D spatial engine',
-      desc: 'CesiumJS globe powered by Cesium ion (Cesium World Terrain with vertex normals & water masks, Bing Maps Aerial imagery, optional OSM 3D Buildings, and geocoding) with zero-key fallbacks.',
+      name: '3D spatial twin engine',
+      desc: 'Interactive 3D globe and 2D map engine with high-resolution elevation meshes, aerial imagery, optional 3D structures, and place geocoding.',
     },
     {
       id: 'simulation',
-      name: 'Simulation & risk engine',
-      desc: 'Persisted water-balance and thermal stress scenarios across Botswana’s H3 hex grid, catchments, and critical assets — animated day-by-day on the Timeline.',
+      name: 'Sector Intelligence & stress engine',
+      desc: 'Domain analytical workspaces alongside persisted water-balance and thermal stress scenarios across Botswana’s H3 hex grid, catchments, and critical assets.',
     },
     {
       id: 'advisor',
-      name: 'Decision advisor & audit',
-      desc: 'Server-side GeoAI advisory panel grounded strictly on database telemetry, paired with automated Platform Audit checks for source health and parity.',
+      name: 'Decision advisor & Platform Audit',
+      desc: 'Server-side advisory panel grounded strictly on persisted telemetry, paired with automated Platform Audit checks for integrity, provenance, and layer parity.',
     },
   ];
 

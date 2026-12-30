@@ -35,11 +35,20 @@ import type {
   SectorId,
   TwinAsset,
 } from '../types/gcdtp';
+import {
+  DEFAULT_SECTOR_SECTION,
+  applyAssetSelection,
+  isSectionVisible,
+  type SectorWorkspaceSection,
+} from '../utils/sectorIntelligence';
 
 interface SectorIntelligenceWorkspaceProps {
   sector: SectorId;
+  /** Active sub-workspace for consolidated sectors; 'overview' renders every module. */
+  section?: SectorWorkspaceSection;
   assets: TwinAsset[];
   selectedAssetId?: string | null;
+  onAssetChange?: (assetId: string) => void;
   onFocusAssetOnGlobe: (assetId: string) => void;
   onHighlightNativeGridCell: (
     bounds: [number, number, number, number],
@@ -110,12 +119,18 @@ function toneClass(tone?: 'neutral' | 'good' | 'warn' | 'alert'): string {
 
 export const SectorIntelligenceWorkspace: React.FC<SectorIntelligenceWorkspaceProps> = ({
   sector,
+  section = DEFAULT_SECTOR_SECTION,
   assets,
   selectedAssetId,
+  onAssetChange,
   onFocusAssetOnGlobe,
   onHighlightNativeGridCell,
   onApplyStressPreset,
 }) => {
+  const showSection = useCallback(
+    (candidate: SectorWorkspaceSection) => isSectionVisible(section, candidate),
+    [section]
+  );
   const defaultAssetId = useMemo(() => {
     if (selectedAssetId && assets.some((a) => a.id === selectedAssetId)) {
       return selectedAssetId;
@@ -141,6 +156,16 @@ export const SectorIntelligenceWorkspace: React.FC<SectorIntelligenceWorkspacePr
   useEffect(() => {
     setAssetId(defaultAssetId);
   }, [sector, defaultAssetId]);
+
+  const handleAssetSelection = useCallback(
+    (nextAssetId: string) => {
+      applyAssetSelection(nextAssetId, {
+        updateLocalAsset: setAssetId,
+        notifyParent: onAssetChange,
+      });
+    },
+    [onAssetChange]
+  );
 
   useEffect(() => {
     let active = true;
@@ -294,7 +319,7 @@ export const SectorIntelligenceWorkspace: React.FC<SectorIntelligenceWorkspacePr
     if (!data || !data.licenceControl.externalPublicationAllowed) return;
     const report = {
       exportedAt: new Date().toISOString(),
-      platform: 'DigiTwin XR — GCDTP (Botswana DestinE Phase 2)',
+      platform: 'DigiTwin XR — GCDTP Sector Intelligence',
       sector: data.sectorTitle,
       targetAsset: data.targetAsset,
       disclaimers: {
@@ -344,7 +369,7 @@ export const SectorIntelligenceWorkspace: React.FC<SectorIntelligenceWorkspacePr
                 {data?.sectorTitle ?? `${sector.charAt(0).toUpperCase() + sector.slice(1)} Intelligence`}
               </h2>
               <p className="text-[11px] text-slate-400 truncate">
-                DestinE EDH · ERA5-Land (~11 km) · CMIP6 (~78–185 km) · Copernicus GLO-90 DSM (~90 m)
+                GCDTP Sector Analytics · Reanalysis (~11 km) · Climate Projections (~78–185 km) · Terrain Surface (~90 m)
               </p>
             </div>
           </div>
@@ -376,7 +401,7 @@ export const SectorIntelligenceWorkspace: React.FC<SectorIntelligenceWorkspacePr
             <select
               id="sector-asset-select"
               value={assetId}
-              onChange={(e) => setAssetId(e.target.value)}
+              onChange={(e) => handleAssetSelection(e.target.value)}
               className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-100 cursor-pointer"
             >
               {assets.map((a) => (
@@ -521,7 +546,7 @@ export const SectorIntelligenceWorkspace: React.FC<SectorIntelligenceWorkspacePr
         <div className="bg-[#040e1a] border border-slate-800 rounded-xl p-8 flex flex-col items-center justify-center gap-2 text-slate-300">
           <RefreshCw className="w-5 h-5 animate-spin text-sky-400" />
           <div className="font-medium text-white">
-            Streaming live DestinE Zarr intelligence for {assetId}...
+            Loading GCDTP climate &amp; terrain intelligence for {assetId}...
           </div>
           <div className="text-[11px] text-slate-400 text-center max-w-md">
             Extracting 9-variable ERA5-Land climatology, Copernicus GLO-90 DSM patch + D8 drainage, and CMIP6 {modelId} ({ssp.toUpperCase()}) Zarr cubes.
@@ -623,7 +648,7 @@ export const SectorIntelligenceWorkspace: React.FC<SectorIntelligenceWorkspacePr
           )}
 
           {/* Water & Hydrology Context */}
-          {data.sector === 'water' && data.hydroContext && (
+          {showSection('water') && data.sector === 'water' && data.hydroContext && (
             <div className="bg-[#040e1a] border border-slate-800 rounded-xl p-3.5 space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2">
                 <span className="font-display font-semibold text-white">
@@ -700,7 +725,7 @@ export const SectorIntelligenceWorkspace: React.FC<SectorIntelligenceWorkspacePr
                       return (
                         <tr
                           key={row.assetId}
-                          onClick={() => setAssetId(row.assetId)}
+                          onClick={() => handleAssetSelection(row.assetId)}
                           className={`cursor-pointer transition ${
                             activeRow ? 'bg-[#1B7F79]/20 text-white' : 'hover:bg-slate-900/50 text-slate-200'
                           }`}
@@ -737,6 +762,7 @@ export const SectorIntelligenceWorkspace: React.FC<SectorIntelligenceWorkspacePr
           )}
 
           {/* Chart 1: CMIP6 Historical vs SSP Trajectory + Scenario & Ensemble Comparison */}
+          {showSection('projections') && (
           <div className="bg-[#040e1a] border border-slate-800 rounded-xl p-3.5 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2">
               <div>
@@ -744,7 +770,7 @@ export const SectorIntelligenceWorkspace: React.FC<SectorIntelligenceWorkspacePr
                   CMIP6 {data.cmip6.modelId} · Historical Baseline (1995–2014) vs {data.cmip6.ssp.toUpperCase()} Projections
                 </h3>
                 <p className="text-[11px] text-slate-400">
-                  Native grid {data.cmip6.nativeResolution} ({data.cmip6.gridLat}°, {data.cmip6.gridLon}°) · Not Climate DT · Not bias-adjusted to ERA5-Land
+                  Native grid {data.cmip6.nativeResolution} ({data.cmip6.gridLat}°, {data.cmip6.gridLon}°) · Coarse-grid projection · Not bias-adjusted to ERA5-Land
                 </p>
               </div>
               <div className="font-mono text-[11px] text-amber-300 tabular-nums">
@@ -908,8 +934,10 @@ export const SectorIntelligenceWorkspace: React.FC<SectorIntelligenceWorkspacePr
               </div>
             )}
           </div>
+          )}
 
           {/* Chart 2: ERA5-Land 12-Month Multi-Variable Reanalysis */}
+          {showSection('climate') && (
           <div className="bg-[#040e1a] border border-slate-800 rounded-xl p-3.5 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2">
               <div>
@@ -1013,8 +1041,10 @@ export const SectorIntelligenceWorkspace: React.FC<SectorIntelligenceWorkspacePr
               </div>
             )}
           </div>
+          )}
 
           {/* Shared Copernicus DEM GLO-90 Terrain Intelligence */}
+          {showSection('terrain') && (
           <div className="bg-[#040e1a] border border-slate-800 rounded-xl p-3.5 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2">
               <div className="flex items-center gap-2">
@@ -1152,6 +1182,7 @@ export const SectorIntelligenceWorkspace: React.FC<SectorIntelligenceWorkspacePr
               </div>
             </div>
           </div>
+          )}
 
           {/* Data Quality & Licence Publication Footer */}
           <div className="bg-[#040e1a] border border-slate-800 rounded-xl p-3.5 space-y-3">

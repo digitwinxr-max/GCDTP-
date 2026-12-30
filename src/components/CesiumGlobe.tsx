@@ -566,8 +566,8 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
               updateInspectedRef.current({
                 polygonId: destineCell.cellId,
                 layer: 'destine-era5-grid',
-                title: `DestinE ERA5-Land (${destineCell.lat.toFixed(1)}°, ${destineCell.lon.toFixed(1)}°)`,
-                subtitle: `DestinE 0.5° cell · Latest ${destineLatestMonthRef.current || 'ERA5-Land'}`,
+                title: `Climate Reanalysis Cell (${destineCell.lat.toFixed(1)}°, ${destineCell.lon.toFixed(1)}°)`,
+                subtitle: `0.5° climate grid · Latest ${destineLatestMonthRef.current || 'ERA5-Land'}`,
                 record: null,
                 destineCell,
               });
@@ -1063,7 +1063,7 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
           | (DestineEra5GridPayload & { error?: string })
           | null;
         if (!res.ok || !json?.cells) {
-          throw new Error(json?.error || `DestinE grid returned HTTP ${res.status}.`);
+          throw new Error(json?.error || `Climate grid returned HTTP ${res.status}.`);
         }
         if (!cancelled) {
           setDestineGrid(json);
@@ -1071,7 +1071,7 @@ export const CesiumGlobe: React.FC<CesiumGlobeProps> = (props) => {
       })
       .catch((err) => {
         if (!cancelled) {
-          setDestineGridError(err instanceof Error ? err.message : 'Unable to stream DestinE grid.');
+          setDestineGridError(err instanceof Error ? err.message : 'Unable to load climate grid.');
         }
       })
       .finally(() => {

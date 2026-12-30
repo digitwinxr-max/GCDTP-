@@ -436,7 +436,7 @@ export const RightTelemetryPanel: React.FC<RightTelemetryPanelProps> = ({
           )}
         </div>
 
-        {/* DestinE Earth Data Hub 12-Month ERA5-Land Zarr Climatology */}
+        {/* GCDTP 12-Month Climate Reanalysis */}
         <DestineClimateChartCard assetId={chartAssetId} compact />
 
         {/* Asset x 21-Day Risk Matrix Heatmap */}

@@ -13,6 +13,7 @@ export type SectionGuideId =
   | 'context'
   | 'legend'
   | 'timeline'
+  | 'sector-intelligence'
   | 'simulation-lab'
   | 'data-integration'
   | 'platform-audit';
@@ -27,22 +28,22 @@ export interface SectionGuide {
 
 export const SECTION_GUIDES: Record<SectionGuideId, SectionGuide> = {
   'command-centre': {
-    title: 'Command Centre (Cesium 3D Globe)',
+    title: 'Command Centre (3D Spatial Canvas)',
     summary:
-      'The primary spatial canvas for monitoring Botswana & SADC infrastructure, terrain relief, climate hazard grids, and active fires.',
+      'The primary GCDTP spatial workspace for monitoring Botswana & SADC infrastructure, terrain relief, climate hazard grids, and active thermal anomalies.',
     connectsTo:
-      'Cesium ion (World Terrain, Bing Maps Aerial, OSM 3D Buildings, Geocoder), DestinE Earth Data Hub (ERA5-Land Zarr spatial heatmaps), Open-Meteo telemetry, NASA FIRMS, Planetary Computer Sentinel-2, and DE Africa WOfS.',
+      'GCDTP terrain elevation, aerial imagery, 3D structures, climate and atmospheric grids, hydrological layers, satellite observations, and active thermal feeds.',
     howToUse:
-      'Orbit, zoom, or click any asset marker, fire detection, DestinE climate cell, or risk hexagon to inspect details. Use the left icon rail to open tools on demand.',
+      'Orbit, zoom, or click any asset marker, thermal hotspot, climate reanalysis cell, or risk hexagon to inspect details. Use the left icon rail to open tools on demand.',
     outputs:
-      'Live 3D/2D situational picture with ground elevation readouts, Botswana DestinE climate polygons, risk-colored infrastructure markers, and clickable spatial diagnostics.',
+      'Live 3D/2D situational picture with ground elevation readouts, Botswana climate reanalysis polygons, risk-colored infrastructure markers, and clickable spatial diagnostics.',
   },
   toolbar: {
     title: 'Globe Controls Toolbar',
     summary:
       'Compact quick-actions bar for searching locations, switching basemaps, toggling 3D/2D view, terrain, lighting, measurements, and exports.',
     connectsTo:
-      'Cesium ion Geocoder (with Nominatim fallback), Cesium World Terrain, Bing Aerial / OpenTopoMap / CARTO basemaps, and OSM 3D Buildings.',
+      'Place geocoding, 3D terrain elevation, aerial and topographic basemaps, and 3D building geometry layers.',
     howToUse:
       'Click any icon to toggle a control or open its popover. All popovers automatically close when clicking outside or pressing Escape.',
     outputs:
@@ -53,20 +54,20 @@ export const SECTION_GUIDES: Record<SectionGuideId, SectionGuide> = {
     summary:
       'One-click hazard presets that configure the globe layers, camera framing, and summary metrics for rapid briefings.',
     connectsTo:
-      'SQLite polygon risk series (H3 drought/heat grids, HydroBASINS catchments, ADM1 districts) and Open-Meteo ERA5 baselines.',
+      'Persisted polygon risk series (H3 drought/heat grids, catchment basins, ADM1 districts) and climate reanalysis baselines.',
     howToUse:
       'Select Drought hex map, Catchment flood, Heat anomaly, or Custom view to jump straight to that operational lens.',
     outputs:
       'Pre-styled thematic globe view alongside ADM1 rankings, catchment inflow summaries, and thermal derating advisories.',
   },
   layers: {
-    title: 'Layers & EO Overlays',
+    title: 'Layers & Spatial Overlays',
     summary:
-      'Controls every active geospatial layer on the Cesium globe — risk polygons, satellite imagery, observed water, rainfall, OSM context, and active fires.',
+      'Controls every active geospatial layer on the GCDTP globe — climate grids, risk polygons, satellite observations, observed surface water, rainfall, infrastructure context, and active fires.',
     connectsTo:
-      'DestinE Earth Data Hub (ERA5-Land Zarr heatmaps), Planetary Computer Sentinel-2 L2A, Digital Earth Africa WOfS, UCSB CHIRPS v3, HydroSHEDS, OpenStreetMap Overpass, and NASA FIRMS / EONET.',
+      'GCDTP climate reanalysis heatmaps, optical satellite imagery, observed water extent, preliminary rainfall, river networks, mapped infrastructure, and thermal fire feeds.',
     howToUse:
-      'Toggle layers on/off, switch DestinE heatmap metrics (Temp Anomaly °C, Precip Anomaly %, 2m Temp °C), adjust overlay opacity, or filter NASA FIRMS detections.',
+      'Toggle layers on/off, switch climate heatmap metrics (Temp Anomaly °C, Precip Anomaly %, 2m Temp °C), adjust overlay opacity, or filter thermal detections.',
     outputs:
       'Real-time layered overlays on the globe plus automatic Legend entries reflecting every active source.',
   },
@@ -75,18 +76,18 @@ export const SECTION_GUIDES: Record<SectionGuideId, SectionGuide> = {
     summary:
       'Workspace for uploading, managing, and flying to georeferenced GLB/glTF engineering meshes and Gaussian splat scenes.',
     connectsTo:
-      'Local /api/models file storage and the CesiumJS 3D scene primitive layer (plus dedicated WebGL splat viewer).',
+      'Server-side /api/models file storage and the 3D scene primitive layer (plus dedicated WebGL splat viewer).',
     howToUse:
       'Upload a 3D mesh or splat file, assign coordinates, then click Fly to place it on the globe or open the splat inspector.',
     outputs:
       'Site-scale 3D twin geometry anchored directly onto real terrain for asset inspection.',
   },
   advisor: {
-    title: 'AI Decision Advisor',
+    title: 'Decision Advisor',
     summary:
       'Generates structured climate-risk briefings grounded strictly in stored database telemetry for the selected asset, polygon, or portfolio.',
     connectsTo:
-      'Server-side /api/briefing (Gemini API via GEMINI_API_KEY) backed by live SQLite observations, risk scores, and active layers.',
+      'Server-side /api/briefing service backed by live persisted observations, risk scores, and active layers.',
     howToUse:
       'Select an asset or polygon (or leave unselected for a portfolio briefing), then run the briefing. Suggested map actions execute automatically.',
     outputs:
@@ -97,7 +98,7 @@ export const SECTION_GUIDES: Record<SectionGuideId, SectionGuide> = {
     summary:
       'Curated multi-stop briefing across Botswana’s signature climate risks — drought grids, catchment flooding, thermal stress, and seasonal flood pulses.',
     connectsTo:
-      'Operational view presets, Cesium camera flights, and live polygon risk summaries.',
+      'Operational view presets, 3D camera flights, and live polygon risk summaries.',
     howToUse:
       'Step forward or backward through the tour stops to fly the globe and switch hazard overlays in narrative sequence.',
     outputs:
@@ -106,13 +107,13 @@ export const SECTION_GUIDES: Record<SectionGuideId, SectionGuide> = {
   context: {
     title: 'Context & Asset Telemetry Panel',
     summary:
-      'Right-hand detail drawer displaying live metrics, historical series, risk drivers, and alerts for the selected asset, fire hotspot, or polygon.',
+      'Right-hand detail drawer displaying live metrics, historical series, risk drivers, and alerts for the selected asset, thermal hotspot, or polygon.',
     connectsTo:
-      'DestinE Earth Data Hub (ERA5-Land 12-month climatology & anomalies), Open-Meteo forecasts/ERA5/GloFAS, NASA FIRMS detections, polygon_risk records, and the platform alert log.',
+      'GCDTP 12-month climate reanalysis, meteorological forecasts and discharge telemetry, active thermal detections, polygon risk records, and the platform alert log.',
     howToUse:
-      'Stays hidden until you click an asset, fire marker, DestinE climate polygon, or the Context button. Close it anytime or press Escape to keep the globe unobstructed.',
+      'Stays hidden until you click an asset, thermal marker, climate reanalysis polygon, or the Context button. Close it anytime or press Escape to keep the globe unobstructed.',
     outputs:
-      'Asset risk breakdown, DestinE 12-month temperature & precipitation charts, fire telemetry (FRP, satellite, confidence), polygon provenance, and alert actions.',
+      'Asset risk breakdown, 12-month temperature & precipitation charts, fire telemetry (FRP, satellite, confidence), polygon provenance, and alert actions.',
   },
   legend: {
     title: 'Active Layer Legend',
@@ -130,40 +131,51 @@ export const SECTION_GUIDES: Record<SectionGuideId, SectionGuide> = {
     summary:
       'Scrubs between historical observations, live forecasts, and multi-day simulation scenario runs across the globe.',
     connectsTo:
-      'Daily polygon_risk series and persisted /api/simulate scenario trajectories.',
+      'Daily polygon risk series and persisted /api/simulate scenario trajectories.',
     howToUse:
       'Drag the slider, press Play, or use Left/Right arrow keys to animate risk evolution. Click Exit scenario to return to live observations.',
     outputs:
       'Time-synchronized H3 hexagons, catchment risk shading, and asset scores across past, present, and scenario days.',
   },
-  'simulation-lab': {
-    title: 'Simulation Lab & DestinE Sector Intelligence',
+  'sector-intelligence': {
+    title: 'Sector Intelligence',
     summary:
-      'Run portfolio water-balance/thermal stress simulations or switch into Mining, Agriculture, Renewable Energy, and Water & Hydrology analytical modules.',
+      'GCDTP operational workspace for four domain modules: Climate Intelligence, Mining & Infrastructure, Renewable Energy, and Agriculture & Food Security.',
     connectsTo:
-      'Server-side /api/simulate engine plus DestinE Earth Data Hub (ERA5-Land 9-variable Zarr, CMIP6 multi-model SSP projections, Copernicus GLO-90 DSM Horn slope & D8 drainage, and Sentinel-1 ARD coverage checks).',
+      'GCDTP sector analytical service (climate reanalysis, multi-model projections, and 90 m terrain elevation), the shared 3D globe, and the Simulation Lab stress engine.',
     howToUse:
-      'Use Stress Sim for hydrological scenarios, or select a sector module to inspect historical vs future SSP trends, DSM hillshades, native CMIP6 grid cells on the globe, and licence-aware exports.',
+      'Pick a sector card to open its workspace. The geographic asset selected in the Command Centre is carried in as context and can be changed inside the workspace; Climate Intelligence exposes sub-workspaces for climate, CMIP6 projections, water and hydrology, and terrain.',
     outputs:
-      'Projected portfolio risk scores alongside sector KPIs, ensemble spread tables, terrain profiles, and explicit missing-data / resolution guardrails.',
+      'Sector KPIs, screening risk indicators, projection summaries, terrain and hydrology context, plus exportable attributed reports.',
+  },
+  'simulation-lab': {
+    title: 'Simulation Lab & Stress Testing',
+    summary:
+      'Run portfolio water-balance and thermal stress simulations or pivot into GCDTP Sector Intelligence modules using verified local baselines.',
+    connectsTo:
+      'Server-side /api/simulate hydrological & thermal engine paired with GCDTP climate anomaly presets, multi-model projections, and terrain elevation analysis.',
+    howToUse:
+      'Configure rainfall, temperature delta, and duration parameters — or apply the Climate Anomaly Preset — then run and inspect the projected risk trajectory.',
+    outputs:
+      'Projected portfolio risk scores, timeline scenario runs, and sector analytics with explicit resolution and missing-data guardrails.',
   },
   'data-integration': {
     title: 'Data Integration',
     summary:
-      'Live connector control room showing only active, connected data feeds — DestinE Earth Data Hub, weather, satellite EO, hydrology, Cesium ion, NASA FIRMS, and 3D models.',
+      'GCDTP capability control room organized by functional domain — climate and atmospheric data, climate projections, satellite observations, water and hydrology, terrain and elevation, vegetation and land cover, and infrastructure data.',
     connectsTo:
-      'All live/on-demand backend connectors in /api/overview, /api/destine/capabilities, /api/destine/*, /api/firms/*, and /api/models.',
+      'All live/on-demand backend pipelines, asset observations, dataset validation, 3D assets, and the Technical Provenance & Registry.',
     howToUse:
-      'Inspect collection entitlements and dataset-level STAC capabilities (including EDEN/HDA probe & Botswana coverage), view ERA5-Land Zarr charts, ingest NASA FIRMS fires, or launch heatmaps onto the globe.',
+      'Review functional GCDTP capabilities, inspect 12-month climate reanalysis charts or launch globe heatmaps, run thermal monitoring ingests, or open Provenance & Registry and Sources & Licences for full technical metadata and legal attribution.',
     outputs:
-      'Transparent sync status, dataset-level variable/licence/resolution metadata, interactive DestinE climatology graphs, and dataset validation checks.',
+      'Domain-organized capability readiness, interactive climate reanalysis graphs, validated datasets, and auditable provenance records.',
   },
   'platform-audit': {
     title: 'Platform Audit',
     summary:
       'Automated integrity and honesty checks verifying database health, schema consistency, upstream connectivity, and layer-to-legend parity.',
     connectsTo:
-      'Server-side /api/audit diagnostic suite covering SQLite storage, Open-Meteo ensemble reachability, and Cesium terrain disclosures.',
+      'Server-side /api/audit diagnostic suite covering persisted storage, upstream feed reachability, and terrain disclosures.',
     howToUse:
       'Open this tab or re-run the audit after syncing data or changing configuration to confirm every subsystem passes.',
     outputs:

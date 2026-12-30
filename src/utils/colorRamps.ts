@@ -67,7 +67,7 @@ const DIVERGING_HEAT_STOPS = [
   { pos: 1.0, rgb: hexToRgb('#dc2626') }, // +8 C extreme heatwave
 ];
 
-// Diverging dry amber -> neutral -> wet teal/blue ramp for DestinE precipitation anomaly (-60% .. +80%)
+// Diverging dry amber -> neutral -> wet teal/blue ramp for climate precipitation anomaly (-60% .. +80%)
 const PRECIP_ANOMALY_STOPS = [
   { pos: 0.0, rgb: hexToRgb('#b45309') }, // -60% severe deficit
   { pos: 0.25, rgb: hexToRgb('#f59e0b') }, // -25% dry
@@ -76,7 +76,7 @@ const PRECIP_ANOMALY_STOPS = [
   { pos: 1.0, rgb: hexToRgb('#0284c7') }, // +80% very wet
 ];
 
-// Absolute 2m air temperature ramp for DestinE ERA5-Land (12 C .. 32 C)
+// Absolute 2m air temperature ramp for ERA5-Land climatology (12 C .. 32 C)
 const ABS_TEMP_STOPS = [
   { pos: 0.0, rgb: hexToRgb('#0284c7') }, // 12 C cool
   { pos: 0.35, rgb: hexToRgb('#14b8a6') }, // 19 C mild
@@ -133,12 +133,12 @@ export function getPolygonRampMeta(metric: PolygonColorMetric): RampLegendMeta {
       gradientCss:
         'linear-gradient(90deg, #1d4ed8 0%, #60a5fa 25%, #f8fafc 43%, #f97316 72%, #dc2626 100%)',
       stops: ['-6°C', '-2°C', '0°C', '+4°C', '+8°C'],
-      note: '12-month DestinE / ERA5 departure from baseline; 3D extrusion highlights positive warming.',
+      note: '12-month climate departure from ERA5-Land baseline; 3D extrusion highlights positive warming.',
     };
   }
   if (metric === 'precipAnomaly') {
     return {
-      title: 'DestinE Precip Anomaly',
+      title: 'Rainfall Anomaly',
       units: '% vs multi-year baseline',
       gradientCss:
         'linear-gradient(90deg, #b45309 0%, #f59e0b 25%, #f8fafc 43%, #14b8a6 72%, #0284c7 100%)',
@@ -148,12 +148,12 @@ export function getPolygonRampMeta(metric: PolygonColorMetric): RampLegendMeta {
   }
   if (metric === 'tempC') {
     return {
-      title: 'DestinE 2m Mean Temp',
+      title: '2m Mean Air Temperature',
       units: '°C (12-mo mean)',
       gradientCss:
         'linear-gradient(90deg, #0284c7 0%, #14b8a6 35%, #f59e0b 65%, #ea580c 85%, #dc2626 100%)',
       stops: ['12°C', '19°C', '25°C', '29°C', '32°C+'],
-      note: 'Annualized 2m air temperature streamed live from DestinE era5-land-monthly-v0.zarr.',
+      note: 'Annualized 2m air temperature computed from the ERA5-Land monthly grid (era5-land-monthly-v0).',
     };
   }
   if (metric === 'flood') {

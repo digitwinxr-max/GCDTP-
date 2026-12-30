@@ -147,18 +147,18 @@ export function buildRenderedLayersList(params: {
     items.push({
       id: 'destine-era5-grid',
       kind: 'destine-grid',
-      name: 'DestinE ERA5-Land',
-      category: 'DestinE Earth Data Hub',
+      name: 'Climate Reanalysis Heatmap',
+      category: 'Climate & Atmospheric Data',
       statusLabel: params.destineLoading
-        ? 'Streaming Zarr...'
+        ? 'Loading grid...'
         : params.destineError
         ? 'Unavailable'
         : params.destineCellCount
-        ? `${params.destineCellCount} cells · ${params.destineLatestMonth ?? 'ERA5'}`
-        : 'ERA5-Land Zarr',
+        ? `${params.destineCellCount} cells · ${params.destineLatestMonth ?? 'ERA5-Land'}`
+        : 'ERA5-Land 0.5°',
       metricMode,
       destineMetric: metric,
-      sourceNote: 'DestinE Earth Data Hub · era5-land-monthly-v0.zarr (0.5° Botswana grid)',
+      sourceNote: 'GCDTP Climate Reanalysis · era5-land-monthly-v0 (0.5° Botswana grid)',
     });
   }
 

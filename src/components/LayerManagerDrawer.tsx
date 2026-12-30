@@ -157,7 +157,7 @@ export interface LayerManagerDrawerProps {
 }
 
 export const DB_POLYGON_LAYERS = [
-  { id: 'destine-era5-grid', name: 'DestinE ERA5-Land Climate Heatmap', badge: 'DestinE Zarr' },
+  { id: 'destine-era5-grid', name: 'Climate & Atmospheric Heatmap', badge: 'Reanalysis' },
   { id: 'h3-drought', name: 'H3 Drought Hex Grid', badge: 'DB · H3' },
   { id: 'catchments-flood', name: 'Catchments Flash-Flood & Inflow', badge: 'HydroBASINS L7' },
   { id: 'rivers-hydrorivers', name: 'HydroRIVERS Stream Network', badge: '3,000 reaches' },
@@ -424,7 +424,7 @@ export const LayerManagerDrawer: React.FC<LayerManagerDrawerProps> = ({
                                   onClick={onRefreshDestineGrid}
                                   disabled={destineGridLoading}
                                   className="text-sky-300 hover:text-white cursor-pointer shrink-0"
-                                  title="Refresh DestinE grid"
+                                  title="Refresh climate grid"
                                 >
                                   <RefreshCw className={`w-3 h-3 ${destineGridLoading ? 'animate-spin' : ''}`} />
                                 </button>
@@ -448,7 +448,7 @@ export const LayerManagerDrawer: React.FC<LayerManagerDrawerProps> = ({
                   )}
                 </div>
                 <p className="text-xs text-slate-300 leading-snug">
-                  Rendered on the CesiumJS globe (<span className="font-mono tabular-nums">{polygonCountLoaded}</span> geometries cached + live DestinE Zarr tiles). Click any cell to inspect telemetry &amp; 12-month graphs.
+                  Rendered on the CesiumJS globe (<span className="font-mono tabular-nums">{polygonCountLoaded}</span> geometries cached + live climate grid tiles). Click any cell to inspect telemetry &amp; 12-month graphs.
                 </p>
               </div>
             </div>

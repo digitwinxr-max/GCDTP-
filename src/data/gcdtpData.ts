@@ -5,13 +5,13 @@ export const DIGITWIN_LOGO_URL = '/assets/digitwin_xr_logo.png';
 export const GUIDED_TOUR_STEPS: TourStep[] = [
   {
     title: 'DigiTwin XR — GCDTP Workspace',
-    text: 'Navigate across four primary sections: Command Centre for the 3D globe, Simulation Lab for stress testing, Data Integration for live connectors, and Platform Audit for verification checks.',
+    text: 'Navigate across five primary workspaces: Command Centre for the 3D globe, Sector Intelligence for domain analytics, Simulation Lab for stress testing, Data Integration for platform capabilities, and Platform Audit for verification checks.',
     targetId: 'gcdtp-top-nav',
     position: 'bottom',
   },
   {
     title: 'Unified Layer Manager & Legend',
-    text: 'Open Layers inside Command Centre to toggle Sentinel-2 L2A imagery, DE Africa WOfS observed water, CHIRPS rainfall, Open-Meteo nodes, and OSM context. The counter and legend always reflect the exact same rendered layers.',
+    text: 'Open Layers inside Command Centre to toggle climate reanalysis heatmaps, optical satellite imagery, observed water extent, rainfall grids, weather nodes, and infrastructure context. The counter and legend always reflect the exact same rendered layers.',
     targetId: 'layers-drawer-btn',
     position: 'right',
   },

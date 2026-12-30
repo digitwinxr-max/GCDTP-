@@ -480,7 +480,7 @@ export const ContextPanel: React.FC<ContextPanelProps> = ({
                         </div>
                       </div>
                       <div className="text-xs text-slate-400 font-sans">
-                        Source: DestinE Earth Data Hub · era5-land-monthly-v0.zarr (0.5° Botswana tile)
+                        Source: GCDTP Climate Reanalysis · era5-land-monthly-v0 (0.5° Botswana tile)
                       </div>
                     </div>
                   ) : inspectedPolygon.record ? (
