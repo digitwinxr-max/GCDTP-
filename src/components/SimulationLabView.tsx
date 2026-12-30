@@ -26,8 +26,10 @@ import {
   SCENARIO_CATEGORIES,
   buildScenarioCsv,
   computeScenarioAbDelta,
+  computeStressPreviewScore,
   getScenarioCategory,
   haversineKm,
+  resolveScenarioOutputClassification,
   type ColorRampId,
   type ScenarioAssetImpactRow,
   type ScenarioCategoryDefinition,
@@ -306,7 +308,7 @@ export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
           if (!res.ok) throw new Error(`CHIRPS endpoint returned HTTP ${res.status}`);
           const json = (await res.json()) as ChirpsRainfallAnalyticsPayload;
           setChirpsData(json);
-          setStatusNotice(`Loaded live CHIRPS v2.0 observations (${json.latestDailyDate || json.latestMonth || 'latest'}).`);
+          setStatusNotice(`Loaded live CHIRPS ${json.datasetVersion ?? 'v2.0'} observations (${json.latestDailyDate || json.latestMonth || 'latest'}).`);
         } else if (categoryId === 'hydrology') {
           const res = await fetch('/api/hydro/gaborone-notwane', {
             method: 'POST',
@@ -408,18 +410,18 @@ export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
                 assetName: a.name,
                 days: (j.days ?? []).map((d) => ({
                   date: d.date,
-                  p10Mm: d.precipP10 ?? 0,
-                  p50Mm: d.precipP50 ?? 0,
-                  p90Mm: d.precipP90 ?? 0,
-                  tempP50C: d.tempP50 ?? 25,
-                  tempP90C: d.tempP90 ?? 30,
+                  p10Mm: d.precipP10,
+                  p50Mm: d.precipP50,
+                  p90Mm: d.precipP90,
+                  tempP50C: d.tempP50,
+                  tempP90C: d.tempP90,
                 })),
               };
             })
           );
           const valid = results.filter((x): x is NonNullable<typeof x> => Boolean(x));
           setEnsemblePayload(valid);
-          setStatusNotice(`Loaded 40-member Open-Meteo ensemble spread across ${valid.length} asset(s).`);
+          setStatusNotice(`Loaded 40-member weather ensemble spread across ${valid.length} asset(s).`);
         }
       } catch (err) {
         if (err instanceof Error && err.name === 'AbortError') return;
@@ -556,6 +558,83 @@ export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [playing, timelineMeta.index, timelineMeta.length, categoryId]);
 
+  // Dynamically resolve scientific output classification from active user parameters
+  const outputClassification = useMemo(
+    () =>
+      resolveScenarioOutputClassification(categoryId, {
+        precipScalePct,
+        hydroMultiplier,
+        era5TempOffset,
+        solarDeratePct,
+        agriDrySpellDays,
+        fireBufferKm,
+        slopeThresholdDeg,
+      }),
+    [
+      categoryId,
+      precipScalePct,
+      hydroMultiplier,
+      era5TempOffset,
+      solarDeratePct,
+      agriDrySpellDays,
+      fireBufferKm,
+      slopeThresholdDeg,
+    ]
+  );
+
+  // Explicit scenario assumption summary shared across UI, CSV, and JSON exports
+  const scenarioAssumptions = useMemo(() => {
+    switch (categoryId) {
+      case 'stress-sim':
+        return `Scenario A: rain=${rainMm} mm/d, tempDelta=${tempDelta >= 0 ? '+' : ''}${tempDelta}°C, duration=${durationDays}d, horizon=${horizonDays}d`;
+      case 'infrastructure':
+        return `Scenario A: rain=${rainMm} mm/d, tempDelta=${tempDelta >= 0 ? '+' : ''}${tempDelta}°C, dur=${durationDays}d | Scenario B: rain=${rainMmB} mm/d, tempDelta=${tempDeltaB >= 0 ? '+' : ''}${tempDeltaB}°C, dur=${durationDays}d`;
+      case 'precipitation':
+        return `CHIRPS ${chirpsData?.datasetVersion ?? 'v2.0'} ${chirpsDays}d window; rainfall scaling=${precipScalePct >= 0 ? '+' : ''}${precipScalePct}%`;
+      case 'hydrology':
+        return `Catchment runoff multiplier=${hydroMultiplier.toFixed(1)}x applied to site flood index (B reference=2.2x)`;
+      case 'climate-reanalysis':
+        return `ERA5-Land anomaly vs baseline; diagnostic ΔT offset=${era5TempOffset >= 0 ? '+' : ''}${era5TempOffset}°C (B=+1.5°C above A)`;
+      case 'wildfire':
+        return `Active thermal anomaly proximity buffer=${fireBufferKm} km (baseline=25 km, B=${Math.min(150, Math.round(fireBufferKm * 1.5))} km)`;
+      case 'terrain':
+        return `GLO-90 DSM Horn slope vs screening threshold=${slopeThresholdDeg}° (delta = site slope − threshold)`;
+      case 'solar-wind':
+        return `Reanalysis GHI screening with thermal/cloud derating=${solarDeratePct >= 0 ? '+' : ''}${solarDeratePct}% (B=-4%)`;
+      case 'agriculture':
+        return `Drought baseline + dry-spell extension=+${agriDrySpellDays}d adjusted by CHIRPS rainfall (B=+12 stress pts)`;
+      case 'cmip6-projections':
+        return `CMIP6 model=${cmip6Model}, SSP A=${cmip6SspA.toUpperCase()}, SSP B=${cmip6SspB.toUpperCase()}, horizon=${cmip6Horizon} (°C Δ vs historical)`;
+      case 'ensemble-forecast':
+        return `40-member ensemble forecast percentile=${ensemblePercentile.toUpperCase()} vs P50 median baseline (B=P90)`;
+      default:
+        return category.honestyBanner;
+    }
+  }, [
+    categoryId,
+    category.honestyBanner,
+    rainMm,
+    tempDelta,
+    durationDays,
+    horizonDays,
+    rainMmB,
+    tempDeltaB,
+    chirpsData?.datasetVersion,
+    chirpsDays,
+    precipScalePct,
+    hydroMultiplier,
+    era5TempOffset,
+    fireBufferKm,
+    slopeThresholdDeg,
+    solarDeratePct,
+    agriDrySpellDays,
+    cmip6Model,
+    cmip6SspA,
+    cmip6SspB,
+    cmip6Horizon,
+    ensemblePercentile,
+  ]);
+
   // Build normalized Impact Table rows, Chart series, and 2D Spatial Cells for the selected category
   const scenarioAnalytics = useMemo(() => {
     const filteredAssets =
@@ -568,174 +647,267 @@ export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
     let minVal = 0;
     let maxVal = 100;
     let unit = category.defaultUnit;
+    let dataUnavailableMessage: string | null = null;
 
     if (categoryId === 'stress-sim' || categoryId === 'infrastructure') {
-      const dayPts = (activeRun?.results ?? []).filter((pt) => pt.day === timelineMeta.index);
-      const dayMap = new Map(dayPts.map((pt) => [pt.assetId, pt]));
-      rows = filteredAssets.map((a) => {
-        const baseScore = overview?.latestScores?.[a.id]?.compositeRisk ?? 32;
-        const pt = dayMap.get(a.id);
-        const scenA = pt
-          ? pt.compositeRisk
-          : Math.min(100, Math.max(5, Math.round(baseScore + rainMm * 0.25 * a.floodSensitivity + tempDelta * 3.2 * a.heatSensitivity)));
-        const scenB = Math.min(
-          100,
-          Math.max(5, Math.round(baseScore + rainMmB * 0.28 * a.floodSensitivity + tempDeltaB * 3.4 * a.heatSensitivity))
+      const hasScores = filteredAssets.some((a) => overview?.latestScores?.[a.id]?.compositeRisk !== undefined);
+      if (!hasScores && !activeRun?.results?.length) {
+        dataUnavailableMessage = 'Live baseline risk scores are not loaded yet. Run /api/simulate or wait for overview sync.';
+      } else {
+        // Use persisted activeRun results for Scenario A ONLY when sliders match persisted run params
+        const paramsMatchActiveRun = Boolean(
+          activeRun &&
+            activeRun.params.rainMmPerDay === rainMm &&
+            activeRun.params.tempDeltaC === tempDelta &&
+            activeRun.params.durationDays === durationDays &&
+            activeRun.params.horizonDays === horizonDays
         );
-        return {
-          assetId: a.id,
-          assetName: a.name,
-          sector: a.sector,
-          baselineValue: Number(baseScore.toFixed(1)),
-          scenarioValue: Number(scenA.toFixed(1)),
-          scenarioBValue: Number(scenB.toFixed(1)),
-          delta: Number((scenA - baseScore).toFixed(1)),
-          unit: 'risk/100',
-          status: classifyRiskStatus(scenA, 55, 75),
-        };
-      });
+        const dayPts = paramsMatchActiveRun
+          ? (activeRun?.results ?? []).filter((pt) => pt.day === timelineMeta.index)
+          : [];
+        const dayMap = new Map(dayPts.map((pt) => [pt.assetId, pt]));
 
-      const days = activeRun ? Array.from({ length: activeRun.params.horizonDays }, (_, i) => i) : Array.from({ length: horizonDays }, (_, i) => i);
-      chartSeries = days.map((d) => {
-        const pts = (activeRun?.results ?? []).filter((p) => p.day === d && (targetScope === 'portfolio' || p.assetId === targetAssetId));
-        const meanA =
-          pts.length > 0
-            ? Number((pts.reduce((s, p) => s + p.compositeRisk, 0) / pts.length).toFixed(1))
-            : rows.length > 0
-            ? rows[0].scenarioValue
-            : 40;
+        rows = filteredAssets
+          .filter((a) => overview?.latestScores?.[a.id]?.compositeRisk !== undefined || dayMap.has(a.id))
+          .map((a) => {
+            const baseScore = overview?.latestScores?.[a.id]?.compositeRisk ?? dayMap.get(a.id)?.compositeRisk;
+            if (baseScore === undefined) return null;
+            const pt = dayMap.get(a.id);
+            const scenA = pt
+              ? Number(pt.compositeRisk.toFixed(1))
+              : computeStressPreviewScore(baseScore, a.floodSensitivity, a.heatSensitivity, rainMm, tempDelta, durationDays);
+            const scenB = computeStressPreviewScore(
+              baseScore,
+              a.floodSensitivity,
+              a.heatSensitivity,
+              rainMmB,
+              tempDeltaB,
+              durationDays
+            );
+            return {
+              assetId: a.id,
+              assetName: a.name,
+              sector: a.sector,
+              baselineValue: Number(baseScore.toFixed(1)),
+              scenarioValue: scenA,
+              scenarioBValue: scenB,
+              delta: Number((scenA - baseScore).toFixed(1)),
+              unit: 'risk/100',
+              status: classifyRiskStatus(scenA, 55, 75),
+            };
+          })
+          .filter((r): r is NonNullable<typeof r> => r !== null);
+
+        const lenDays = paramsMatchActiveRun && activeRun ? activeRun.params.horizonDays : horizonDays;
         const meanBase =
-          rows.length > 0
-            ? Number((rows.reduce((s, r) => s + r.baselineValue, 0) / rows.length).toFixed(1))
-            : 32;
+          rows.length > 0 ? Number((rows.reduce((s, r) => s + r.baselineValue, 0) / rows.length).toFixed(1)) : 0;
+        const meanAPreview =
+          rows.length > 0 ? Number((rows.reduce((s, r) => s + r.scenarioValue, 0) / rows.length).toFixed(1)) : 0;
         const meanB =
           rows.length > 0
             ? Number((rows.reduce((s, r) => s + (r.scenarioBValue ?? r.baselineValue), 0) / rows.length).toFixed(1))
-            : 45;
-        return { label: `D${d + 1}`, baseline: meanBase, scenarioA: meanA, scenarioB: meanB };
-      });
+            : 0;
+
+        chartSeries = Array.from({ length: lenDays }, (_, d) => {
+          if (paramsMatchActiveRun && activeRun) {
+            const pts = activeRun.results.filter(
+              (p) => p.day === d && (targetScope === 'portfolio' || p.assetId === targetAssetId)
+            );
+            const meanA =
+              pts.length > 0
+                ? Number((pts.reduce((s, p) => s + p.compositeRisk, 0) / pts.length).toFixed(1))
+                : meanAPreview;
+            return { label: `D${d + 1}`, baseline: meanBase, scenarioA: meanA, scenarioB: meanB };
+          }
+          // Live symmetric preview curve before persisting via Run / Rerun
+          const ramp = d < durationDays ? (d + 1) / Math.max(1, durationDays) : Math.max(0.25, 1 - (d + 1 - durationDays) * 0.06);
+          const previewA = Number((meanBase + (meanAPreview - meanBase) * ramp).toFixed(1));
+          const previewB = Number((meanBase + (meanB - meanBase) * ramp).toFixed(1));
+          return { label: `D${d + 1}`, baseline: meanBase, scenarioA: previewA, scenarioB: previewB };
+        });
+      }
       minVal = compareMode === 'ab' ? -40 : 0;
       maxVal = compareMode === 'ab' ? 40 : 100;
       unit = 'risk/100';
     } else if (categoryId === 'precipitation') {
       const exp = chirpsData?.assetExposure ?? [];
-      const expMap = new Map(exp.map((e) => [e.assetId, e]));
-      const factor = 1 + precipScalePct / 100;
-      rows = filteredAssets.map((a) => {
-        const e = expMap.get(a.id);
-        const base = e?.accumulationDailyMm ?? e?.latestDailyMm ?? 0;
-        const scenA = Number((base * factor).toFixed(1));
-        const scenB = Number((base * 1.4).toFixed(1));
-        return {
-          assetId: a.id,
-          assetName: a.name,
-          sector: a.sector,
-          baselineValue: Number(base.toFixed(1)),
-          scenarioValue: scenA,
-          scenarioBValue: scenB,
-          delta: Number((scenA - base).toFixed(1)),
-          unit: 'mm',
-          status: classifyRiskStatus(Math.abs(scenA - base) + (scenA > 120 ? 60 : 20), 60, 95),
-        };
-      });
-      chartSeries = (chirpsData?.dailySeries ?? []).map((pt) => {
-        const mm = pt.assetMm ?? pt.botswanaMeanMm ?? 0;
-        return {
-          label: pt.date.slice(5),
-          baseline: mm,
-          scenarioA: Number((mm * factor).toFixed(2)),
-          scenarioB: Number((mm * 1.4).toFixed(2)),
-        };
-      });
-      spatialCells = (chirpsData?.regionalCells ?? []).map((c) => ({
-        west: c.west,
-        south: c.south,
-        east: c.east,
-        north: c.north,
-        baselineValue: c.valueMm,
-        value: Number((c.valueMm * factor).toFixed(2)),
-      }));
-      minVal = 0;
-      maxVal = Math.max(25, ...spatialCells.map((c) => c.value), 50);
+      if (!exp.length && !chirpsData?.dailySeries?.length) {
+        dataUnavailableMessage = 'No live CHIRPS precipitation observations loaded yet. Click Run / Rerun to fetch.';
+      } else {
+        const expMap = new Map(exp.map((e) => [e.assetId, e]));
+        const factor = 1 + precipScalePct / 100;
+        rows = filteredAssets
+          .map((a) => {
+            const e = expMap.get(a.id);
+            const base = e?.accumulationDailyMm ?? e?.latestDailyMm ?? null;
+            if (base === null || base === undefined) return null;
+            const scenA = Number((base * factor).toFixed(1));
+            const scenB = Number((base * 1.4).toFixed(1));
+            return {
+              assetId: a.id,
+              assetName: a.name,
+              sector: a.sector,
+              baselineValue: Number(base.toFixed(1)),
+              scenarioValue: scenA,
+              scenarioBValue: scenB,
+              delta: Number((scenA - base).toFixed(1)),
+              unit: 'mm',
+              status: classifyRiskStatus(Math.abs(scenA - base) + (scenA > 120 ? 60 : 20), 60, 95),
+            };
+          })
+          .filter((r): r is NonNullable<typeof r> => r !== null);
+        chartSeries = (chirpsData?.dailySeries ?? [])
+          .filter((pt) => pt.assetMm !== null || pt.botswanaMeanMm !== null)
+          .map((pt) => {
+            const mm = (pt.assetMm ?? pt.botswanaMeanMm) as number;
+            return {
+              label: pt.date.slice(5),
+              baseline: Number(mm.toFixed(2)),
+              scenarioA: Number((mm * factor).toFixed(2)),
+              scenarioB: Number((mm * 1.4).toFixed(2)),
+            };
+          });
+        spatialCells = (chirpsData?.regionalCells ?? []).map((c) => ({
+          west: c.west,
+          south: c.south,
+          east: c.east,
+          north: c.north,
+          baselineValue: c.valueMm,
+          value: Number((c.valueMm * factor).toFixed(2)),
+        }));
+        minVal = 0;
+        maxVal = Math.max(25, ...spatialCells.map((c) => c.value), 50);
+      }
       unit = 'mm';
     } else if (categoryId === 'hydrology') {
-      const watObs = overview?.observationsByAsset?.[targetAssetId] ?? overview?.observationsByAsset?.['WAT-002'] ?? [];
-      const latestHydroObs = watObs[watObs.length - 1];
-      const dischargeBase =
-        latestHydroObs?.riverDischargeM3s ??
-        (hydroStatus?.chirpsRamp?.summary?.meanMm
-          ? Number((hydroStatus.chirpsRamp.summary.meanMm * 0.35 + 1.8).toFixed(2))
-          : 2.8);
-      rows = filteredAssets.map((a) => {
-        const baseFlood = overview?.latestScores?.[a.id]?.floodIndex ?? 22;
-        const scenA = Math.min(100, Number((baseFlood * hydroMultiplier * a.floodSensitivity).toFixed(1)));
-        const scenB = Math.min(100, Number((baseFlood * 2.2 * a.floodSensitivity).toFixed(1)));
-        return {
-          assetId: a.id,
-          assetName: a.name,
-          sector: a.sector,
-          baselineValue: baseFlood,
-          scenarioValue: scenA,
-          scenarioBValue: scenB,
-          delta: Number((scenA - baseFlood).toFixed(1)),
-          unit: 'flood/100',
-          status: classifyRiskStatus(scenA, 55, 78),
-        };
-      });
-      chartSeries = Array.from({ length: 14 }, (_, i) => ({
-        label: `D${i + 1}`,
-        baseline: Number((dischargeBase * (1 + 0.08 * Math.sin(i / 2))).toFixed(2)),
-        scenarioA: Number((dischargeBase * hydroMultiplier * (1 + 0.14 * Math.sin(i / 2))).toFixed(2)),
-        scenarioB: Number((dischargeBase * 2.2 * (1 + 0.14 * Math.sin(i / 2))).toFixed(2)),
-      }));
-      spatialCells = (hydroStatus?.chirpsRamp?.regionalCells ?? []).map((c) => ({
-        west: c.west,
-        south: c.south,
-        east: c.east,
-        north: c.north,
-        baselineValue: c.valueMm,
-        value: Number((c.valueMm * hydroMultiplier).toFixed(2)),
-      }));
+      const hasFloodScores = filteredAssets.some((a) => overview?.latestScores?.[a.id]?.floodIndex !== undefined);
+      if (!hasFloodScores) {
+        dataUnavailableMessage = 'Live site flood index scores are unavailable. Wait for overview sync or click Run / Rerun.';
+      } else {
+        rows = filteredAssets
+          .map((a) => {
+            const baseFlood = overview?.latestScores?.[a.id]?.floodIndex;
+            if (baseFlood === undefined) return null;
+            const scenA = Math.min(100, Number((baseFlood * hydroMultiplier * a.floodSensitivity).toFixed(1)));
+            const scenB = Math.min(100, Number((baseFlood * 2.2 * a.floodSensitivity).toFixed(1)));
+            return {
+              assetId: a.id,
+              assetName: a.name,
+              sector: a.sector,
+              baselineValue: Number(baseFlood.toFixed(1)),
+              scenarioValue: scenA,
+              scenarioBValue: scenB,
+              delta: Number((scenA - baseFlood).toFixed(1)),
+              unit: 'flood/100',
+              status: classifyRiskStatus(scenA, 55, 78),
+            };
+          })
+          .filter((r): r is NonNullable<typeof r> => r !== null);
+
+        // Keep chartSeries strictly in flood/100 matching rows, KPIs, and legend
+        const meanBaseFlood =
+          rows.length > 0 ? Number((rows.reduce((s, r) => s + r.baselineValue, 0) / rows.length).toFixed(1)) : 0;
+        const meanAFlood =
+          rows.length > 0 ? Number((rows.reduce((s, r) => s + r.scenarioValue, 0) / rows.length).toFixed(1)) : 0;
+        const meanBFlood =
+          rows.length > 0
+            ? Number((rows.reduce((s, r) => s + (r.scenarioBValue ?? r.baselineValue), 0) / rows.length).toFixed(1))
+            : 0;
+        chartSeries = Array.from({ length: 14 }, (_, i) => {
+          const wave = 1 + 0.08 * Math.sin(i / 2);
+          return {
+            label: `D${i + 1}`,
+            baseline: Number(Math.min(100, meanBaseFlood * wave).toFixed(1)),
+            scenarioA: Number(Math.min(100, meanAFlood * wave).toFixed(1)),
+            scenarioB: Number(Math.min(100, meanBFlood * wave).toFixed(1)),
+          };
+        });
+
+        const rawCells = hydroStatus?.chirpsRamp?.regionalCells ?? [];
+        const maxCellMm = Math.max(1, ...rawCells.map((c) => c.valueMm));
+        spatialCells = rawCells.map((c) => {
+          const baseIdx = Number(((c.valueMm / maxCellMm) * 50).toFixed(1));
+          return {
+            west: c.west,
+            south: c.south,
+            east: c.east,
+            north: c.north,
+            baselineValue: baseIdx,
+            value: Math.min(100, Number((baseIdx * hydroMultiplier).toFixed(1))),
+          };
+        });
+      }
       minVal = 0;
       maxVal = 100;
       unit = 'flood/100';
     } else if (categoryId === 'climate-reanalysis') {
-      rows = filteredAssets.map((a) => {
-        const obsList = overview?.observationsByAsset?.[a.id] ?? [];
-        const latestObs = obsList[obsList.length - 1];
-        const baseTemp = latestObs?.tempMaxC ?? era5Site?.latest12MeanTempC ?? 27.5;
-        const scenA = Number((baseTemp + era5TempOffset).toFixed(1));
-        const scenB = Number((baseTemp + era5TempOffset + 1.5).toFixed(1));
-        return {
-          assetId: a.id,
-          assetName: a.name,
-          sector: a.sector,
-          baselineValue: Number(baseTemp.toFixed(1)),
-          scenarioValue: scenA,
-          scenarioBValue: scenB,
-          delta: Number(era5TempOffset.toFixed(1)),
-          unit: '°C',
-          status: classifyRiskStatus(scenA * 2.1, 65, 78),
-        };
-      });
-      chartSeries = (era5Site?.months ?? []).map((m) => ({
-        label: m.month.slice(2),
-        baseline: m.tempC,
-        scenarioA: Number((m.tempC + era5TempOffset).toFixed(2)),
-        scenarioB: Number((m.tempC + era5TempOffset + 1.5).toFixed(2)),
-      }));
-      spatialCells = (era5Grid?.cells ?? []).map((c) => {
-        const baseAnom = c.tempAnomalyC ?? 0;
-        return {
-          west: c.lon - 0.25,
-          south: c.lat - 0.25,
-          east: c.lon + 0.25,
-          north: c.lat + 0.25,
-          baselineValue: baseAnom,
-          value: Number((baseAnom + era5TempOffset).toFixed(2)),
-        };
-      });
-      minVal = -2;
+      const siteMonths = era5Site?.months ?? [];
+      const gridCells = era5Grid?.cells ?? [];
+      if (!siteMonths.length && !gridCells.length) {
+        dataUnavailableMessage = 'Live ERA5-Land reanalysis series not loaded yet. Click Run / Rerun to fetch.';
+      } else {
+        // Compute real baseline monthly anomaly relative to the mean across loaded site months when no explicit anomaly field exists
+        const validTemps = siteMonths.map((m) => m.tempC).filter((t): t is number => typeof t === 'number' && Number.isFinite(t));
+        const siteMeanTemp =
+          validTemps.length > 0 ? validTemps.reduce((s, v) => s + v, 0) / validTemps.length : null;
+        const meanGridAnom = (() => {
+          const vals = gridCells
+            .map((c) => c.tempAnomalyC)
+            .filter((v): v is number => v !== null && v !== undefined && Number.isFinite(v));
+          return vals.length > 0 ? Number((vals.reduce((s, v) => s + v, 0) / vals.length).toFixed(2)) : 0;
+        })();
+
+        // Express rows, chartSeries, and spatialCells consistently in °C Δ
+        rows = filteredAssets.map((a) => {
+          const nearest = gridCells.reduce<{ dist: number; anom: number } | null>((best, c) => {
+            if (c.tempAnomalyC === null || c.tempAnomalyC === undefined) return best;
+            const d = haversineKm(a.lat, a.lon, c.lat, c.lon);
+            if (!best || d < best.dist) return { dist: d, anom: c.tempAnomalyC };
+            return best;
+          }, null);
+          const baseAnom = nearest ? Number(nearest.anom.toFixed(2)) : meanGridAnom;
+          const scenA = Number((baseAnom + era5TempOffset).toFixed(2));
+          const scenB = Number((baseAnom + era5TempOffset + 1.5).toFixed(2));
+          return {
+            assetId: a.id,
+            assetName: a.name,
+            sector: a.sector,
+            baselineValue: baseAnom,
+            scenarioValue: scenA,
+            scenarioBValue: scenB,
+            delta: Number((scenA - baseAnom).toFixed(2)),
+            unit: '°C Δ',
+            status: classifyRiskStatus(Math.abs(scenA) * 20, 45, 75),
+          };
+        });
+        if (siteMeanTemp !== null) {
+          chartSeries = siteMonths
+            .filter((m) => typeof m.tempC === 'number' && Number.isFinite(m.tempC))
+            .map((m) => {
+              const anom = Number((m.tempC - siteMeanTemp).toFixed(2));
+              return {
+                label: m.month.slice(2),
+                baseline: anom,
+                scenarioA: Number((anom + era5TempOffset).toFixed(2)),
+                scenarioB: Number((anom + era5TempOffset + 1.5).toFixed(2)),
+              };
+            });
+        }
+        spatialCells = gridCells
+          .filter((c) => c.tempAnomalyC !== null && c.tempAnomalyC !== undefined)
+          .map((c) => {
+            const baseAnom = c.tempAnomalyC as number;
+            return {
+              west: c.lon - 0.25,
+              south: c.lat - 0.25,
+              east: c.lon + 0.25,
+              north: c.lat + 0.25,
+              baselineValue: baseAnom,
+              value: Number((baseAnom + era5TempOffset).toFixed(2)),
+            };
+          });
+      }
+      minVal = -4;
       maxVal = 6;
       unit = '°C Δ';
     } else if (categoryId === 'wildfire') {
@@ -749,171 +921,248 @@ export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
           sector: a.sector,
           baselineValue: base25,
           scenarioValue: nearCount,
-          scenarioBValue: fires.filter((f) => haversineKm(a.lat, a.lon, f.lat, f.lon) <= Math.min(150, fireBufferKm * 1.5)).length,
+          scenarioBValue: fires.filter(
+            (f) => haversineKm(a.lat, a.lon, f.lat, f.lon) <= Math.min(150, fireBufferKm * 1.5)
+          ).length,
           delta: nearCount - base25,
           unit: 'fires',
-          status: nearCount >= 10 ? 'critical' : nearCount >= 4 ? 'high' : nearCount >= 1 ? 'moderate' : 'low',
+          status: (nearCount >= 10
+            ? 'critical'
+            : nearCount >= 4
+            ? 'high'
+            : nearCount >= 1
+            ? 'moderate'
+            : 'low') as ScenarioAssetImpactRow['status'],
         };
       });
+      // Consistent scope: use filteredAssets for BOTH baseline and scenarioA
+      const base25Count = fires.filter((f) =>
+        filteredAssets.some((a) => haversineKm(a.lat, a.lon, f.lat, f.lon) <= 25)
+      ).length;
       chartSeries = [15, 30, 50, 75, 100, 125, 150].map((km) => ({
         label: `${km}km`,
-        baseline: fires.filter((f) => assets.some((a) => haversineKm(a.lat, a.lon, f.lat, f.lon) <= 25)).length,
-        scenarioA: fires.filter((f) =>
-          filteredAssets.some((a) => haversineKm(a.lat, a.lon, f.lat, f.lon) <= km)
-        ).length,
+        baseline: base25Count,
+        scenarioA: fires.filter((f) => filteredAssets.some((a) => haversineKm(a.lat, a.lon, f.lat, f.lon) <= km)).length,
       }));
       minVal = 0;
       maxVal = Math.max(5, ...rows.map((r) => r.scenarioValue));
       unit = 'fires';
     } else if (categoryId === 'terrain') {
-      const meanSlope = terrainData?.stats?.meanSlopeDeg ?? 1.2;
-      const maxSlope = terrainData?.stats?.maxSlopeDeg ?? 6.5;
-      rows = filteredAssets.map((a) => {
-        const val = a.id === targetAssetId ? meanSlope : Number((meanSlope * a.floodSensitivity).toFixed(2));
-        return {
-          assetId: a.id,
-          assetName: a.name,
-          sector: a.sector,
-          baselineValue: val,
-          scenarioValue: val,
-          delta: Number((val - slopeThresholdDeg).toFixed(2)),
-          unit: 'deg',
-          status: val >= slopeThresholdDeg * 1.6 ? 'critical' : val >= slopeThresholdDeg ? 'high' : 'low',
-        };
-      });
-      chartSeries = (terrainData?.westEastProfile ?? []).map((p) => ({
-        label: `${(p.distanceM / 1000).toFixed(1)}km`,
-        baseline: slopeThresholdDeg,
-        scenarioA: p.slopeDeg,
-      }));
-      minVal = 0;
-      maxVal = Math.max(8, maxSlope);
+      if (!terrainData?.stats) {
+        dataUnavailableMessage = 'Copernicus DEM GLO-90 terrain patch not loaded yet. Click Run / Rerun to retrieve.';
+      } else {
+        const meanSlope = terrainData.stats.meanSlopeDeg;
+        const maxSlope = terrainData.stats.maxSlopeDeg;
+        // Baseline = screening threshold so delta === scenarioValue - baselineValue (exceedance above threshold)
+        rows = filteredAssets.map((a) => {
+          const val = a.id === targetAssetId ? meanSlope : Number((meanSlope * a.floodSensitivity).toFixed(2));
+          return {
+            assetId: a.id,
+            assetName: a.name,
+            sector: a.sector,
+            baselineValue: slopeThresholdDeg,
+            scenarioValue: Number(val.toFixed(2)),
+            delta: Number((val - slopeThresholdDeg).toFixed(2)),
+            unit: 'deg',
+            status: val >= slopeThresholdDeg * 1.6 ? 'critical' : val >= slopeThresholdDeg ? 'high' : 'low',
+          };
+        });
+        chartSeries = (terrainData.westEastProfile ?? []).map((p) => ({
+          label: `${(p.distanceM / 1000).toFixed(1)}km`,
+          baseline: slopeThresholdDeg,
+          scenarioA: p.slopeDeg,
+        }));
+        minVal = 0;
+        maxVal = Math.max(8, maxSlope);
+      }
       unit = 'deg';
     } else if (categoryId === 'solar-wind') {
       const sites = sectorPayload?.siteComparison ?? [];
-      const siteMap = new Map(sites.map((s) => [s.assetId, s]));
-      const factor = 1 + solarDeratePct / 100;
-      rows = filteredAssets.map((a) => {
-        const s = siteMap.get(a.id);
-        const baseSolar = s?.meanSolarKwhM2Day ?? 6.1;
-        const scenA = Number((baseSolar * factor).toFixed(2));
-        const scenB = Number((baseSolar * 0.96).toFixed(2));
-        return {
-          assetId: a.id,
-          assetName: a.name,
-          sector: a.sector,
-          baselineValue: baseSolar,
-          scenarioValue: scenA,
-          scenarioBValue: scenB,
-          delta: Number((scenA - baseSolar).toFixed(2)),
-          unit: 'kWh/m²/d',
-          status: scenA < 5.2 ? 'high' : 'low',
-        };
-      });
-      chartSeries = (sectorPayload?.era5?.months ?? []).map((m) => ({
-        label: m.month.slice(2),
-        baseline: m.solarKwhM2Day ?? 6.0,
-        scenarioA: Number(((m.solarKwhM2Day ?? 6.0) * factor).toFixed(2)),
-        scenarioB: Number(((m.solarKwhM2Day ?? 6.0) * 0.96).toFixed(2)),
-      }));
+      const era5Months = sectorPayload?.era5?.months ?? [];
+      if (!sites.length && !era5Months.some((m) => m.solarKwhM2Day !== null)) {
+        dataUnavailableMessage = 'Live solar irradiance reanalysis not loaded yet. Click Run / Rerun to retrieve.';
+      } else {
+        const siteMap = new Map(sites.map((s) => [s.assetId, s]));
+        const factor = 1 + solarDeratePct / 100;
+        rows = filteredAssets
+          .map((a) => {
+            const s = siteMap.get(a.id);
+            const baseSolar = s?.meanSolarKwhM2Day ?? null;
+            if (baseSolar === null || baseSolar === undefined) return null;
+            const scenA = Number((baseSolar * factor).toFixed(2));
+            const scenB = Number((baseSolar * 0.96).toFixed(2));
+            return {
+              assetId: a.id,
+              assetName: a.name,
+              sector: a.sector,
+              baselineValue: Number(baseSolar.toFixed(2)),
+              scenarioValue: scenA,
+              scenarioBValue: scenB,
+              delta: Number((scenA - baseSolar).toFixed(2)),
+              unit: 'kWh/m²/d',
+              status: (scenA < 5.2 ? 'high' : 'low') as ScenarioAssetImpactRow['status'],
+            };
+          })
+          .filter((r): r is NonNullable<typeof r> => r !== null);
+        chartSeries = era5Months
+          .filter((m) => m.solarKwhM2Day !== null && m.solarKwhM2Day !== undefined)
+          .map((m) => {
+            const sVal = m.solarKwhM2Day as number;
+            return {
+              label: m.month.slice(2),
+              baseline: Number(sVal.toFixed(2)),
+              scenarioA: Number((sVal * factor).toFixed(2)),
+              scenarioB: Number((sVal * 0.96).toFixed(2)),
+            };
+          });
+      }
       minVal = 3;
       maxVal = 8;
       unit = 'kWh/m²/d';
     } else if (categoryId === 'agriculture') {
-      const expMap = new Map((chirpsData?.assetExposure ?? []).map((e) => [e.assetId, e]));
-      rows = filteredAssets.map((a) => {
-        const expRow = expMap.get(a.id);
-        const baseRain = expRow?.accumulationDailyMm ?? expRow?.latestDailyMm ?? 12;
-        const stressPenalty = Math.min(95, Number((agriDrySpellDays * 2.1 * a.droughtSensitivity).toFixed(1)));
-        const baseRisk = overview?.latestScores?.[a.id]?.droughtIndex ?? 45;
-        const scenA = Math.min(100, Number((baseRisk + stressPenalty * 0.35 - Math.min(15, baseRain * 0.15)).toFixed(1)));
-        return {
-          assetId: a.id,
-          assetName: a.name,
-          sector: a.sector,
-          baselineValue: baseRisk,
-          scenarioValue: scenA,
-          scenarioBValue: Math.min(100, Number((scenA + 12).toFixed(1))),
-          delta: Number((scenA - baseRisk).toFixed(1)),
-          unit: 'stress/100',
-          status: classifyRiskStatus(scenA, 55, 78),
-        };
-      });
-      chartSeries = (sectorPayload?.era5?.months ?? []).map((m) => ({
-        label: m.month.slice(2),
-        baseline: m.soilMoistureM3m3 !== null ? Number((m.soilMoistureM3m3 * 100).toFixed(1)) : 18,
-        scenarioA: m.soilMoistureM3m3 !== null ? Math.max(4, Number((m.soilMoistureM3m3 * 100 - agriDrySpellDays * 0.28).toFixed(1))) : 12,
-      }));
+      const hasDroughtScores = filteredAssets.some((a) => overview?.latestScores?.[a.id]?.droughtIndex !== undefined);
+      const era5Months = sectorPayload?.era5?.months ?? [];
+      if (!hasDroughtScores && !era5Months.some((m) => m.soilMoistureM3m3 !== null)) {
+        dataUnavailableMessage = 'Live soil moisture or drought baseline data is unavailable. Click Run / Rerun to fetch.';
+      } else {
+        const expMap = new Map((chirpsData?.assetExposure ?? []).map((e) => [e.assetId, e]));
+        rows = filteredAssets
+          .map((a) => {
+            const baseRisk = overview?.latestScores?.[a.id]?.droughtIndex;
+            if (baseRisk === undefined) return null;
+            const expRow = expMap.get(a.id);
+            const observedRain = expRow?.accumulationDailyMm ?? expRow?.latestDailyMm ?? 0;
+            const stressPenalty = Math.min(95, Number((agriDrySpellDays * 2.1 * a.droughtSensitivity).toFixed(1)));
+            const scenA = Math.min(
+              100,
+              Math.max(0, Number((baseRisk + stressPenalty * 0.35 - Math.min(15, observedRain * 0.15)).toFixed(1)))
+            );
+            return {
+              assetId: a.id,
+              assetName: a.name,
+              sector: a.sector,
+              baselineValue: Number(baseRisk.toFixed(1)),
+              scenarioValue: scenA,
+              scenarioBValue: Math.min(100, Number((scenA + 12).toFixed(1))),
+              delta: Number((scenA - baseRisk).toFixed(1)),
+              unit: 'stress/100',
+              status: classifyRiskStatus(scenA, 55, 78),
+            };
+          })
+          .filter((r): r is NonNullable<typeof r> => r !== null);
+        // Express soil-moisture proxy strictly in stress/100 (1 - theta) * 100 matching rows & KPIs
+        chartSeries = era5Months
+          .filter((m) => m.soilMoistureM3m3 !== null && m.soilMoistureM3m3 !== undefined)
+          .map((m) => {
+            const baseStress = Math.min(100, Math.max(0, Number(((1 - (m.soilMoistureM3m3 as number) * 2) * 100).toFixed(1))));
+            const scenStress = Math.min(100, Number((baseStress + agriDrySpellDays * 0.65).toFixed(1)));
+            return {
+              label: m.month.slice(2),
+              baseline: baseStress,
+              scenarioA: scenStress,
+              scenarioB: Math.min(100, Number((scenStress + 12).toFixed(1))),
+            };
+          });
+      }
       minVal = 0;
       maxVal = 100;
       unit = 'stress/100';
     } else if (categoryId === 'cmip6-projections') {
-      const periodIdx = cmip6Horizon === 'near' ? 0 : cmip6Horizon === 'mid' ? 1 : 2;
-      const scA = sectorPayload?.cmip6?.scenarioComparison?.find((s) => s.ssp === cmip6SspA);
-      const scB = sectorPayload?.cmip6?.scenarioComparison?.find((s) => s.ssp === cmip6SspB);
-      const dTa =
-        periodIdx === 2
-          ? scA?.lateCenturyTempDeltaC ?? sectorPayload?.cmip6?.futurePeriods?.[2]?.tempDeltaVsHistC ?? 2.4
-          : scA?.midCenturyTempDeltaC ?? sectorPayload?.cmip6?.futurePeriods?.[periodIdx]?.tempDeltaVsHistC ?? 1.7;
-      const dTb =
-        periodIdx === 2
-          ? scB?.lateCenturyTempDeltaC ?? 3.9
-          : scB?.midCenturyTempDeltaC ?? 2.3;
-      rows = filteredAssets.map((a) => ({
-        assetId: a.id,
-        assetName: a.name,
-        sector: a.sector,
-        baselineValue: 0,
-        scenarioValue: Number((dTa * (0.92 + 0.08 * a.heatSensitivity)).toFixed(2)),
-        scenarioBValue: Number((dTb * (0.92 + 0.08 * a.heatSensitivity)).toFixed(2)),
-        delta: Number(dTa.toFixed(2)),
-        unit: '°C Δ',
-        status: dTa >= 3.0 ? 'critical' : dTa >= 2.0 ? 'high' : 'moderate',
-      }));
-      const series = sectorPayload?.cmip6?.annualSeries ?? [];
-      chartSeries = series
-        .filter((pt, idx) => pt.tasC !== null && (idx % 3 === 0 || idx === series.length - 1))
-        .map((pt) => {
-          const tas = pt.tasC ?? 21.5;
-          return {
-            label: String(pt.year),
-            baseline: sectorPayload?.cmip6?.historicalPeriod?.meanTasC ?? 21.5,
-            scenarioA: tas,
-            scenarioB: pt.periodType === 'projection' ? Number((tas + (dTb - dTa)).toFixed(2)) : tas,
-          };
-        });
-      nativeBounds = sectorPayload?.cmip6?.nativeGridCellBounds ?? null;
-      minVal = 0;
+      const cmip = sectorPayload?.cmip6;
+      if (!cmip) {
+        dataUnavailableMessage = 'CMIP6 multi-model projection data not loaded yet. Click Run / Rerun to retrieve.';
+      } else {
+        const periodIdx = cmip6Horizon === 'near' ? 0 : cmip6Horizon === 'mid' ? 1 : 2;
+        const scA = cmip.scenarioComparison?.find((s) => s.ssp === cmip6SspA);
+        const scB = cmip.scenarioComparison?.find((s) => s.ssp === cmip6SspB);
+        const dTa =
+          periodIdx === 2
+            ? scA?.lateCenturyTempDeltaC ?? cmip.futurePeriods?.[2]?.tempDeltaVsHistC ?? null
+            : scA?.midCenturyTempDeltaC ?? cmip.futurePeriods?.[periodIdx]?.tempDeltaVsHistC ?? null;
+        const dTb =
+          periodIdx === 2
+            ? scB?.lateCenturyTempDeltaC ?? null
+            : scB?.midCenturyTempDeltaC ?? null;
+
+        if (dTa === null || dTa === undefined) {
+          dataUnavailableMessage = 'Selected CMIP6 scenario horizon returned no temperature anomaly values.';
+        } else {
+          rows = filteredAssets.map((a) => {
+            const valA = Number((dTa * (0.92 + 0.08 * a.heatSensitivity)).toFixed(2));
+            const valB = dTb !== null && dTb !== undefined ? Number((dTb * (0.92 + 0.08 * a.heatSensitivity)).toFixed(2)) : valA;
+            return {
+              assetId: a.id,
+              assetName: a.name,
+              sector: a.sector,
+              baselineValue: 0,
+              scenarioValue: valA,
+              scenarioBValue: valB,
+              delta: valA,
+              unit: '°C Δ',
+              status: (valA >= 3.0 ? 'critical' : valA >= 2.0 ? 'high' : 'moderate') as ScenarioAssetImpactRow['status'],
+            };
+          });
+          // Plot chartSeries strictly in °C Δ relative to historical baseline (matches rows & unit)
+          const histBase = cmip.historicalPeriod?.meanTasC;
+          if (histBase !== null && histBase !== undefined) {
+            const series = cmip.annualSeries ?? [];
+            chartSeries = series
+              .filter((pt, idx) => pt.tasC !== null && (idx % 3 === 0 || idx === series.length - 1))
+              .map((pt) => {
+                const deltaA = Number(((pt.tasC as number) - histBase).toFixed(2));
+                const shift = dTb !== null && dTb !== undefined ? dTb - dTa : 0;
+                return {
+                  label: String(pt.year),
+                  baseline: 0,
+                  scenarioA: deltaA,
+                  scenarioB: pt.periodType === 'projection' ? Number((deltaA + shift).toFixed(2)) : deltaA,
+                };
+              });
+          }
+          nativeBounds = cmip.nativeGridCellBounds ?? null;
+        }
+      }
+      minVal = -1;
       maxVal = 5;
       unit = '°C Δ';
     } else if (categoryId === 'ensemble-forecast') {
-      const empMap = new Map(ensemblePayload.map((e) => [e.assetId, e]));
-      rows = filteredAssets.map((a) => {
-        const emp = empMap.get(a.id);
-        const day = emp?.days?.[Math.min(timelineMeta.index, Math.max(0, (emp?.days?.length ?? 1) - 1))];
-        const p50 = day?.p50Mm ?? 0;
-        const val = ensemblePercentile === 'p10' ? day?.p10Mm ?? 0 : ensemblePercentile === 'p90' ? day?.p90Mm ?? 0 : p50;
-        return {
-          assetId: a.id,
-          assetName: a.name,
-          sector: a.sector,
-          baselineValue: Number(p50.toFixed(1)),
-          scenarioValue: Number(val.toFixed(1)),
-          scenarioBValue: Number((day?.p90Mm ?? val).toFixed(1)),
-          delta: Number((val - p50).toFixed(1)),
-          unit: 'mm/d',
-          status: val >= 35 ? 'critical' : val >= 15 ? 'high' : 'low',
-        };
-      });
-      const lead = ensemblePayload[0]?.days ?? [];
-      chartSeries = lead.map((d) => ({
-        label: d.date.slice(5),
-        baseline: d.p10Mm,
-        scenarioA: ensemblePercentile === 'p90' ? d.p90Mm : ensemblePercentile === 'p10' ? d.p10Mm : d.p50Mm,
-        scenarioB: d.p90Mm,
-      }));
-      minVal = 0;
-      maxVal = Math.max(25, ...rows.map((r) => r.scenarioValue));
+      if (!ensemblePayload.length) {
+        dataUnavailableMessage = 'No live 40-member ensemble forecast data loaded yet. Click Run / Rerun to fetch.';
+      } else {
+        const empMap = new Map(ensemblePayload.map((e) => [e.assetId, e]));
+        rows = filteredAssets
+          .map((a) => {
+            const emp = empMap.get(a.id);
+            const day = emp?.days?.[Math.min(timelineMeta.index, Math.max(0, (emp?.days?.length ?? 1) - 1))];
+            if (!day) return null;
+            const p50 = day.p50Mm;
+            const val = ensemblePercentile === 'p10' ? day.p10Mm : ensemblePercentile === 'p90' ? day.p90Mm : p50;
+            return {
+              assetId: a.id,
+              assetName: a.name,
+              sector: a.sector,
+              baselineValue: Number(p50.toFixed(1)),
+              scenarioValue: Number(val.toFixed(1)),
+              scenarioBValue: Number(day.p90Mm.toFixed(1)),
+              delta: Number((val - p50).toFixed(1)),
+              unit: 'mm/d',
+              status: (val >= 35 ? 'critical' : val >= 15 ? 'high' : 'low') as ScenarioAssetImpactRow['status'],
+            };
+          })
+          .filter((r): r is NonNullable<typeof r> => r !== null);
+        // Baseline matches rows: P50 median forecast
+        const lead = ensemblePayload[0]?.days ?? [];
+        chartSeries = lead.map((d) => ({
+          label: d.date.slice(5),
+          baseline: Number(d.p50Mm.toFixed(2)),
+          scenarioA: Number(
+            (ensemblePercentile === 'p90' ? d.p90Mm : ensemblePercentile === 'p10' ? d.p10Mm : d.p50Mm).toFixed(2)
+          ),
+          scenarioB: Number(d.p90Mm.toFixed(2)),
+        }));
+        minVal = 0;
+        maxVal = Math.max(25, ...rows.map((r) => r.scenarioValue));
+      }
       unit = 'mm/d';
     }
 
@@ -931,8 +1180,9 @@ export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
       minVal,
       maxVal,
       unit,
+      dataUnavailableMessage,
       kpis: {
-        meanA,
+        meanA: rows.length > 0 ? meanA : null,
         peakAsset: peakRow ? `${peakRow.assetId} (${peakRow.scenarioValue} ${unit})` : 'n/a',
         highCount,
         stepLabel: timelineMeta.label,
@@ -949,6 +1199,7 @@ export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
     overview,
     rainMm,
     tempDelta,
+    durationDays,
     rainMmB,
     tempDeltaB,
     horizonDays,
@@ -974,7 +1225,10 @@ export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
   ]);
 
   const handleExportCsv = () => {
-    const csv = buildScenarioCsv(category, scenarioAnalytics.rows, compareMode === 'ab');
+    const csv = buildScenarioCsv(category, scenarioAnalytics.rows, compareMode === 'ab', {
+      outputClassification,
+      assumptions: scenarioAssumptions,
+    });
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -989,8 +1243,23 @@ export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
       exportedAt: new Date().toISOString(),
       platform: 'GCDTP — GeoClimate Digital Twin Platform (Simulation Lab)',
       category: category.id,
-      classification: category.classification,
+      inputClassification: category.inputClassification,
+      outputClassification,
+      analyticalMethod: category.analyticalMethod,
+      isDiagnosticScreening: category.isDiagnosticScreening,
+      spatialResolution: category.spatialResolution,
+      temporalCoverage: category.temporalCoverage,
+      scenarioAssumptions,
+      limitations: category.limitations,
       honestyBanner: category.honestyBanner,
+      unit: scenarioAnalytics.unit,
+      ...(categoryId === 'precipitation' || categoryId === 'agriculture'
+        ? {
+            chirpsVersion: chirpsData?.datasetVersion ?? 'v2.0',
+            chirpsNativeResolution: chirpsData?.nativeResolution ?? null,
+            chirpsAnalysisResolution: chirpsData?.analysisResolution ?? null,
+          }
+        : {}),
       scope: targetScope,
       targetAssetId: targetScope === 'asset' ? targetAssetId : null,
       timestep: timelineMeta.label,
@@ -1023,7 +1292,8 @@ export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
     }
   };
 
-  const classMeta = CLASSIFICATION_META[category.classification];
+  const classMeta = CLASSIFICATION_META[outputClassification];
+  const inputMeta = CLASSIFICATION_META[category.inputClassification];
 
   return (
     <div className="h-full w-full overflow-y-auto bg-slate-950 p-4 md:p-5 text-slate-100">
@@ -1037,7 +1307,10 @@ export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
                 <h1 className="text-base md:text-lg font-display font-bold text-white">
                   Simulation Lab
                 </h1>
-                <span className={`px-2 py-0.5 rounded border text-[10px] font-mono ${classMeta.toneClass}`}>
+                <span
+                  data-testid="sim-output-classification"
+                  className={`px-2 py-0.5 rounded border text-[10px] font-mono ${classMeta.toneClass}`}
+                >
                   {classMeta.badge}
                 </span>
                 <SectionInfoButton guideId="simulation-lab" align="left" />
@@ -1084,8 +1357,8 @@ export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
                   }`}
                 >
                   <div className="truncate">{cat.shortLabel}</div>
-                  <div className="text-[10px] font-mono text-slate-400 capitalize truncate">
-                    {cat.classification}
+                  <div className="text-[10px] font-mono text-slate-400 truncate">
+                    {CLASSIFICATION_META[cat.classification].shortLabel}
                   </div>
                 </button>
               );
@@ -1142,15 +1415,41 @@ export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
           </div>
         ) : (
           <div className="space-y-4">
-            {/* Honesty / Classification Banner */}
-            <div className="p-3 rounded-xl bg-slate-900/60 border border-slate-800 text-[11px] flex flex-wrap items-center justify-between gap-2">
-              <div className="space-y-0.5 min-w-0">
-                <div className="font-semibold text-white">{category.label}</div>
-                <div className="text-slate-300">{category.honestyBanner}</div>
+            {/* Honesty / Classification & Provenance Metadata Banner */}
+            <div className="p-3 rounded-xl bg-slate-900/60 border border-slate-800 text-[11px] space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="space-y-0.5 min-w-0">
+                  <div className="font-semibold text-white">{category.label}</div>
+                  <div className="text-slate-300">{category.honestyBanner}</div>
+                </div>
+                {statusNotice && (
+                  <span className="font-mono text-[10px] text-teal-300">{statusNotice}</span>
+                )}
               </div>
-              {statusNotice && (
-                <span className="font-mono text-[10px] text-teal-300">{statusNotice}</span>
-              )}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-x-3 gap-y-1 pt-2 border-t border-slate-800/80 text-[10px] text-slate-400">
+                <div>
+                  <span className="text-slate-300 font-medium">Input:</span>{' '}
+                  <span className="font-mono text-slate-200">{inputMeta.shortLabel}</span>
+                  {' · '}
+                  <span className="text-slate-300 font-medium">Output:</span>{' '}
+                  <span className="font-mono text-amber-200">{classMeta.shortLabel}</span>
+                </div>
+                <div className="truncate" title={category.analyticalMethod}>
+                  <span className="text-slate-300 font-medium">Method:</span> {category.analyticalMethod}
+                </div>
+                <div className="truncate" title={category.spatialResolution}>
+                  <span className="text-slate-300 font-medium">Resolution:</span> {category.spatialResolution}
+                </div>
+                <div className="truncate" title={category.temporalCoverage}>
+                  <span className="text-slate-300 font-medium">Coverage:</span> {category.temporalCoverage}
+                </div>
+              </div>
+              <div className="text-[10px] text-slate-400">
+                <span className="text-slate-300 font-medium">Role:</span>{' '}
+                {category.isDiagnosticScreening ? 'Diagnostic screening' : 'Direct analytical / forecast / projection'}
+                {' · '}
+                <span className="text-slate-300 font-medium">Limitations:</span> {category.limitations}
+              </div>
             </div>
 
             {/* Interactive Controls Card */}
@@ -1698,12 +1997,21 @@ export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
               )}
             </div>
 
+            {scenarioAnalytics.dataUnavailableMessage && (
+              <div className="p-2.5 rounded-lg bg-amber-950/40 border border-amber-500/40 text-amber-200 text-[11px] flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+                <span>{scenarioAnalytics.dataUnavailableMessage}</span>
+              </div>
+            )}
+
             {/* 4 Live Scenario KPIs */}
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono tabular-nums text-xs">
               <div className="p-2.5 rounded-xl bg-[#040e1a] border border-slate-800">
                 <span className="font-sans text-[11px] text-slate-400 block">Portfolio Mean</span>
                 <span className="text-sm font-semibold text-teal-300 mt-0.5 block">
-                  {scenarioAnalytics.kpis.meanA} {scenarioAnalytics.unit}
+                  {scenarioAnalytics.kpis.meanA !== null
+                    ? `${scenarioAnalytics.kpis.meanA} ${scenarioAnalytics.unit}`
+                    : '—'}
                 </span>
               </div>
               <div className="p-2.5 rounded-xl bg-[#040e1a] border border-slate-800">

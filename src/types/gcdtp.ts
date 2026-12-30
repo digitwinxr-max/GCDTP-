@@ -1007,6 +1007,21 @@ export interface ChirpsCatchmentCell {
   valueMm: number;
 }
 
+export interface ChirpsRasterMetadata {
+  width: number;
+  height: number;
+  scaleXDeg: number;
+  scaleYDeg: number;
+  tieLon: number;
+  tieLat: number;
+  crs: string;
+  nodataValue: number;
+  compression: number;
+  predictor: number;
+  tileSize: string;
+  tilesLoaded: number;
+}
+
 export interface ChirpsDailyPoint {
   date: string;
   assetMm: number | null;
@@ -1014,6 +1029,7 @@ export interface ChirpsDailyPoint {
   botswanaMaxMm: number | null;
   cumulativeAssetMm: number | null;
   cumulativeBotswanaMm: number | null;
+  assetValid?: boolean;
 }
 
 export interface ChirpsMonthlyPoint {
@@ -1022,8 +1038,11 @@ export interface ChirpsMonthlyPoint {
   botswanaMeanMm: number | null;
   baselineAssetMm: number | null;
   baselineBotswanaMm: number | null;
+  baselineSampleCount?: number;
   anomalyMm: number | null;
   anomalyPct: number | null;
+  isIncompleteMonth?: boolean;
+  insufficientBaseline?: boolean;
 }
 
 export interface ChirpsAssetExposureRow {
@@ -1034,17 +1053,24 @@ export interface ChirpsAssetExposureRow {
   lon: number;
   latestDailyMm: number | null;
   accumulationDailyMm: number | null;
+  validDailyCount?: number;
   latestMonthMm: number | null;
   annualTotalMm: number | null;
+  validMonthlyCount?: number;
   baselineAnnualMm: number | null;
+  baselineMatchedMonths?: number;
+  insufficientBaseline?: boolean;
   anomalyPct: number | null;
 }
 
 export interface ChirpsCatchmentRainfallStatus {
   status: 'ok' | 'stale' | 'unavailable';
   productName: string;
+  datasetVersion?: 'v2.0' | 'v3.0';
+  productType?: string;
+  publicationStatus?: 'operational-verified' | 'candidate-verified-partial' | 'unverified';
   label: string;
-  units: 'mm/day';
+  units: 'mm' | 'mm/day';
   aoiId: 'hydrosheds-notwane-catchment';
   aoiName: string;
   source: string;
@@ -1056,17 +1082,24 @@ export interface ChirpsCatchmentRainfallStatus {
   retrievedAt: string;
   cached?: boolean;
   resolution: string;
+  nativeResolution?: string;
+  analysisResolution?: string;
+  boundaryMaskSource?: string;
+  rasterMetadata?: ChirpsRasterMetadata;
   temporalCoverage?: string;
   aggregationMethod: string;
   methodologyNote: string;
+  retirementScheduleNote?: string;
   reason: string;
   summary?: {
     meanMm: number;
     maxMm: number;
     minMm: number;
     validCells: number;
+    nodataCells?: number;
     polygonCellsTotal: number;
     wetCells: number;
+    areaWeighted?: boolean;
   };
   gridBounds?: [number, number, number, number];
   cells?: ChirpsCatchmentCell[];
@@ -1075,7 +1108,10 @@ export interface ChirpsCatchmentRainfallStatus {
     maxMm: number;
     minMm: number;
     validCells: number;
+    nodataCells?: number;
     wetCells: number;
+    areaWeighted?: boolean;
+    boundaryMasked?: boolean;
     resolutionLabel: string;
   };
   regionalCells?: ChirpsCatchmentCell[];
@@ -1084,10 +1120,24 @@ export interface ChirpsCatchmentRainfallStatus {
 export interface ChirpsRainfallAnalyticsPayload {
   status: 'ok' | 'stale' | 'unavailable';
   productName: string;
+  datasetVersion?: 'v2.0' | 'v3.0';
+  productType?: string;
+  publicationStatus?: 'operational-verified' | 'candidate-verified-partial' | 'unverified';
+  migrationStatus?: {
+    activeVersion: 'v2.0' | 'v3.0';
+    v2RetirementNote: string;
+    v3EndpointVerified: boolean;
+    v3MonthlyMirrorAvailable: boolean;
+    v3DailyMirrorUrl: string;
+  };
   source: string;
   attribution: string;
   endpointUrl: string;
   resolution: string;
+  nativeResolution?: string;
+  analysisResolution?: string;
+  boundaryMaskSource?: string;
+  rasterMetadata?: ChirpsRasterMetadata;
   temporalCoverage: string;
   latestDailyDate: string | null;
   latestMonth: string | null;
@@ -1096,11 +1146,15 @@ export interface ChirpsRainfallAnalyticsPayload {
   assetId: string;
   assetName: string;
   baselineYearsLabel: string | null;
+  baselineMethodology?: string;
+  insufficientBaseline?: boolean;
+  incompleteMonths?: string[];
   methodologyNote: string;
   limitationNote: string;
   error?: string | null;
   dailySummary: {
     daysCount: number;
+    assetValidDays?: number;
     assetTotalMm: number | null;
     assetLatestMm: number | null;
     botswanaMeanTotalMm: number | null;
@@ -1109,8 +1163,10 @@ export interface ChirpsRainfallAnalyticsPayload {
   };
   monthlySummary: {
     monthsCount: number;
+    assetValidMonths?: number;
     asset12MoTotalMm: number | null;
     botswana12MoMeanMm: number | null;
+    baselineMatchedMonths?: number;
     baseline12MoMeanMm: number | null;
     anomalyMm: number | null;
     anomalyPct: number | null;

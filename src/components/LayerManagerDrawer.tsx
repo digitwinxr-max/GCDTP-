@@ -471,7 +471,7 @@ export const LayerManagerDrawer: React.FC<LayerManagerDrawerProps> = ({
               )}
               <Flame className="w-4 h-4 text-orange-400 shrink-0" />
               <span className="font-medium text-slate-100 truncate">
-                Active fires (NASA FIRMS)
+                Active fires (VIIRS/MODIS)
               </span>
             </div>
             <span className="font-mono text-xs text-orange-300 tabular-nums shrink-0">
@@ -742,7 +742,7 @@ export const LayerManagerDrawer: React.FC<LayerManagerDrawerProps> = ({
                 {renderToggleRow(
                   showRealS2,
                   onToggleRealS2,
-                  'Sentinel-2 L2A (Planetary Computer)',
+                  'Sentinel-2 L2A Optical',
                   s2Status === 'ok'
                     ? 'Live'
                     : s2Status === 'stale'
@@ -1091,7 +1091,7 @@ export const LayerManagerDrawer: React.FC<LayerManagerDrawerProps> = ({
                   onToggleWofsObservedWater,
                   'Observed surface water',
                   wofs?.status === 'ok' && renderableWofs
-                    ? 'DE Africa WOfS'
+                    ? 'WOfS Live'
                     : hydroLoading
                     ? 'Querying'
                     : wofs?.status === 'no-scene'
@@ -1203,7 +1203,7 @@ export const LayerManagerDrawer: React.FC<LayerManagerDrawerProps> = ({
                   <CloudRain className="w-4 h-4 text-sky-400 shrink-0" />
                   <span>
                     {chirps?.source || CHIRPS_PRELIM_SPEC.source} ·{' '}
-                    {chirps?.resolution || CHIRPS_PRELIM_SPEC.resolution}
+                    {chirps?.resolution || CHIRPS_PRELIM_SPEC.nativeResolution}
                   </span>
                 </div>
 
@@ -1245,7 +1245,7 @@ export const LayerManagerDrawer: React.FC<LayerManagerDrawerProps> = ({
                 ) : (
                   <div className="text-xs text-slate-300">
                     {chirps?.reason ||
-                      'Toggle on or click Refresh hydro to load official UCSB CHIRPS Botswana rainfall.'}
+                      'Toggle on or click Refresh hydro to load Botswana CHIRPS rainfall observations.'}
                   </div>
                 )}
               </div>

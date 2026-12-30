@@ -9,7 +9,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { CloudRain, Globe, Play, RefreshCw } from 'lucide-react';
+import { AlertTriangle, CloudRain, Globe, Play, RefreshCw } from 'lucide-react';
 import { CHIRPS_RAINFALL_RAMP, getChirpsColorCss } from '../data/chirpsConfig';
 import type { ChirpsRainfallAnalyticsPayload, TwinAsset } from '../types/gcdtp';
 
@@ -59,11 +59,11 @@ export const ChirpsPrecipitationCard: React.FC<ChirpsPrecipitationCardProps> = (
         const res = await fetch(`/api/chirps/rainfall?${qs.toString()}`);
         const json = (await res.json().catch(() => null)) as ChirpsRainfallAnalyticsPayload | null;
         if (!res.ok || !json || json.status === 'unavailable') {
-          throw new Error(json?.error || `CHIRPS rainfall retrieval failed (HTTP ${res.status}).`);
+          throw new Error(json?.error || `Precipitation retrieval failed (HTTP ${res.status}).`);
         }
         setData(json);
       } catch (err) {
-        setError(err instanceof Error ? err.message : 'Unable to retrieve CHIRPS rainfall.');
+        setError(err instanceof Error ? err.message : 'Unable to retrieve precipitation observations.');
       } finally {
         setLoading(false);
       }
@@ -75,7 +75,7 @@ export const ChirpsPrecipitationCard: React.FC<ChirpsPrecipitationCardProps> = (
     void loadChirps(false);
   }, [loadChirps]);
 
-  // Render Botswana 0.25-deg CHIRPS regional canvas when Grid view is active
+  // Render Botswana 0.25-deg cos(lat)-weighted ADM0-masked precipitation grid when Grid view is active
   useEffect(() => {
     if (activeTab !== 'grid' || !data?.regionalCells?.length || !canvasRef.current) return;
     const canvas = canvasRef.current;
@@ -143,13 +143,14 @@ export const ChirpsPrecipitationCard: React.FC<ChirpsPrecipitationCardProps> = (
     }
   }, [activeTab, data, assets, assetId]);
 
+  // Preserve null observations rather than substituting zero in charts
   const dailyChartData = useMemo(() => {
     if (!data?.dailySeries?.length) return [];
     return data.dailySeries.map((pt) => ({
       date: pt.date.slice(5),
-      assetMm: pt.assetMm ?? 0,
-      botswanaMeanMm: pt.botswanaMeanMm ?? 0,
-      cumulativeAssetMm: pt.cumulativeAssetMm ?? 0,
+      assetMm: pt.assetMm,
+      botswanaMeanMm: pt.botswanaMeanMm,
+      cumulativeAssetMm: pt.cumulativeAssetMm,
     }));
   }, [data?.dailySeries]);
 
@@ -157,17 +158,23 @@ export const ChirpsPrecipitationCard: React.FC<ChirpsPrecipitationCardProps> = (
     if (!data?.monthlySeries?.length) return [];
     return data.monthlySeries.map((pt) => ({
       month: pt.month.slice(2),
-      assetMm: pt.assetMm ?? 0,
-      baselineAssetMm: pt.baselineAssetMm ?? 0,
-      botswanaMeanMm: pt.botswanaMeanMm ?? 0,
+      assetMm: pt.assetMm,
+      baselineAssetMm: pt.baselineAssetMm,
+      botswanaMeanMm: pt.botswanaMeanMm,
       anomalyPct: pt.anomalyPct,
+      incomplete: Boolean(pt.isIncompleteMonth),
     }));
   }, [data?.monthlySeries]);
 
   const suggestedDailyRain = useMemo(() => {
-    const peak = data?.dailySummary.botswanaPeakMm ?? 30;
+    const peak = data?.dailySummary.botswanaPeakMm;
+    if (peak === null || peak === undefined) return 40;
     return Math.min(120, Math.max(20, Math.round(peak * 1.4)));
   }, [data?.dailySummary.botswanaPeakMm]);
+
+  const versionTag = data?.datasetVersion ?? 'v2.0';
+  const nativeResLabel = data?.nativeResolution ?? '0.05° (~5.5 km)';
+  const analysisResLabel = data?.analysisResolution ?? '0.25° (~27.7 km) cos(lat)-weighted';
 
   return (
     <div className="bg-[#040e1a] border border-slate-800 rounded-xl p-3.5 space-y-3 text-xs">
@@ -176,12 +183,12 @@ export const ChirpsPrecipitationCard: React.FC<ChirpsPrecipitationCardProps> = (
           <CloudRain className="w-4 h-4 text-sky-400 shrink-0" />
           <div className="min-w-0">
             <h3 className="text-xs font-display font-semibold text-white truncate">
-              CHIRPS Precipitation Intelligence · {data?.assetName ?? assetId}
+              Precipitation Observations · {data?.assetName ?? assetId}
             </h3>
             <p className="text-[11px] text-slate-400 truncate">
               {data
-                ? `${data.resolution} · ${data.temporalCoverage} · Observed through ${data.latestDailyDate ?? data.latestMonth}`
-                : 'Official UCSB CHC CHIRPS v2.0 via Digital Earth Africa Open Data'}
+                ? `CHIRPS ${versionTag} · Native ${nativeResLabel} · Analysis ${analysisResLabel} · Through ${data.latestDailyDate ?? data.latestMonth}`
+                : 'CHIRPS satellite-gauge rainfall product · Botswana ADM0 masked'}
             </p>
           </div>
         </div>
@@ -189,7 +196,7 @@ export const ChirpsPrecipitationCard: React.FC<ChirpsPrecipitationCardProps> = (
         <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px]">
           {data && (
             <span className="text-sky-300 tabular-nums">
-              {data.cached ? 'Cached' : 'Live COG'} · {data.latestDailyDate ?? '—'}
+              {data.cached ? 'Cached' : 'Live'} · {data.publicationStatus ?? versionTag} · {data.latestDailyDate ?? '—'}
             </span>
           )}
           <select
@@ -230,22 +237,42 @@ export const ChirpsPrecipitationCard: React.FC<ChirpsPrecipitationCardProps> = (
       {loading && !data && (
         <div className={`${compact ? 'h-36' : 'h-44'} flex items-center justify-center rounded-lg bg-slate-950/60 border border-slate-800 text-slate-300 gap-2`}>
           <RefreshCw className="w-3.5 h-3.5 animate-spin text-sky-400" />
-          <span>Extracting CHIRPS v2.0 COGs for Botswana...</span>
+          <span>Extracting CHIRPS Botswana precipitation grid...</span>
         </div>
       )}
 
       {data && (
         <>
+          {/* Data-quality & baseline caution notices */}
+          {(data.insufficientBaseline || (data.incompleteMonths?.length ?? 0) > 0) && (
+            <div className="p-2 rounded-lg bg-amber-950/40 border border-amber-500/40 text-amber-200 text-[11px] flex items-start gap-2">
+              <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+              <div className="space-y-0.5">
+                {data.incompleteMonths && data.incompleteMonths.length > 0 && (
+                  <div>
+                    Incomplete calendar month(s) flagged: <span className="font-mono">{data.incompleteMonths.join(', ')}</span>.
+                  </div>
+                )}
+                {data.insufficientBaseline && (
+                  <div>
+                    Insufficient matched-month baseline observations ({data.monthlySummary.baselineMatchedMonths ?? 0} matched). Anomaly may be unavailable or provisional.
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
           {/* KPI Strip */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono tabular-nums">
             <div className="p-2 rounded-lg bg-slate-950/80 border border-slate-800">
-              <div className="font-sans text-[11px] text-slate-400">{daysWindow}d Asset Total</div>
+              <div className="font-sans text-[11px] text-slate-400">{daysWindow}d Site Depth</div>
               <div className="text-sm font-semibold text-sky-300">
                 {data.dailySummary.assetTotalMm ?? '—'}{' '}
                 <span className="text-[11px] font-normal text-slate-400">mm</span>
               </div>
               <div className="text-[10px] text-slate-400">
-                Latest {data.dailySummary.assetLatestMm ?? 0} mm/d
+                Latest {data.dailySummary.assetLatestMm ?? '—'} mm/d
+                {data.dailySummary.assetValidDays !== undefined ? ` · ${data.dailySummary.assetValidDays}d valid` : ''}
               </div>
             </div>
             <div className="p-2 rounded-lg bg-slate-950/80 border border-slate-800">
@@ -255,7 +282,7 @@ export const ChirpsPrecipitationCard: React.FC<ChirpsPrecipitationCardProps> = (
                 <span className="text-[11px] font-normal text-slate-400">mm</span>
               </div>
               <div className="text-[10px] text-slate-400">
-                Peak {data.dailySummary.botswanaPeakMm ?? 0} mm/d
+                Peak {data.dailySummary.botswanaPeakMm ?? '—'} mm/d (ADM0)
               </div>
             </div>
             <div className="p-2 rounded-lg bg-slate-950/80 border border-slate-800">
@@ -265,14 +292,18 @@ export const ChirpsPrecipitationCard: React.FC<ChirpsPrecipitationCardProps> = (
                 <span className="text-[11px] font-normal text-slate-400">mm</span>
               </div>
               <div className="text-[10px] text-slate-400">
-                Base {data.monthlySummary.baseline12MoMeanMm ?? '—'} mm
+                Matched base {data.monthlySummary.baseline12MoMeanMm ?? '—'} mm
               </div>
             </div>
             <div className="p-2 rounded-lg bg-slate-950/80 border border-slate-800">
               <div className="font-sans text-[11px] text-slate-400">Baseline Anomaly</div>
               <div
                 className={`text-sm font-semibold ${
-                  (data.monthlySummary.anomalyPct ?? 0) < 0 ? 'text-amber-300' : 'text-emerald-300'
+                  data.monthlySummary.anomalyPct === null
+                    ? 'text-slate-400'
+                    : data.monthlySummary.anomalyPct < 0
+                    ? 'text-amber-300'
+                    : 'text-emerald-300'
                 }`}
               >
                 {data.monthlySummary.anomalyPct !== null
@@ -280,7 +311,7 @@ export const ChirpsPrecipitationCard: React.FC<ChirpsPrecipitationCardProps> = (
                   : 'n/a'}
               </div>
               <div className="text-[10px] text-slate-400">
-                {data.baselineYearsLabel ? `vs ${data.baselineYearsLabel}` : 'Climatology'}
+                {data.baselineYearsLabel ? `vs ${data.baselineYearsLabel}` : 'Matched climatology'}
               </div>
             </div>
           </div>
@@ -320,7 +351,7 @@ export const ChirpsPrecipitationCard: React.FC<ChirpsPrecipitationCardProps> = (
                     className="px-2.5 py-1 rounded-lg bg-slate-900 border border-sky-500/40 hover:border-sky-400 text-sky-200 hover:text-white flex items-center gap-1 cursor-pointer"
                   >
                     <Globe className="w-3 h-3" />
-                    <span>View CHIRPS on Globe</span>
+                    <span>View on Globe</span>
                   </button>
                 )}
                 {onRunPrecipitationScenario && (
@@ -328,7 +359,7 @@ export const ChirpsPrecipitationCard: React.FC<ChirpsPrecipitationCardProps> = (
                     type="button"
                     onClick={() =>
                       onRunPrecipitationScenario({
-                        name: `CHIRPS Precipitation Stress (${data.assetId} · ${suggestedDailyRain} mm/d)`,
+                        name: `Precipitation Stress (${data.assetId} · ${suggestedDailyRain} mm/d)`,
                         rainMmPerDay: suggestedDailyRain,
                         tempDeltaC: 1,
                         durationDays: 5,
@@ -363,29 +394,30 @@ export const ChirpsPrecipitationCard: React.FC<ChirpsPrecipitationCardProps> = (
                         color: '#f1f5f9',
                       }}
                     />
-                    <Bar yAxisId="day" dataKey="assetMm" name="Asset daily (mm)" fill="#38bdf8" barSize={8} />
-                    <Bar yAxisId="day" dataKey="botswanaMeanMm" name="Botswana mean (mm)" fill="#0284c7" fillOpacity={0.55} barSize={5} />
+                    <Bar yAxisId="day" dataKey="assetMm" name="Asset daily depth (mm)" fill="#38bdf8" barSize={8} />
+                    <Bar yAxisId="day" dataKey="botswanaMeanMm" name="Botswana ADM0 mean (mm)" fill="#0284c7" fillOpacity={0.55} barSize={5} />
                     <Line
                       yAxisId="cum"
                       type="monotone"
                       dataKey="cumulativeAssetMm"
-                      name="Cumulative asset (mm)"
+                      name="Cumulative valid asset depth (mm)"
                       stroke="#2dd4bf"
                       strokeWidth={2}
                       dot={false}
+                      connectNulls={false}
                     />
                   </ComposedChart>
                 </ResponsiveContainer>
               </div>
               <div className="flex flex-wrap gap-3 text-[11px] text-slate-300">
                 <span className="flex items-center gap-1">
-                  <span className="w-2.5 h-2.5 rounded-sm bg-sky-400" /> Site daily (mm)
+                  <span className="w-2.5 h-2.5 rounded-sm bg-sky-400" /> Site daily depth (mm)
                 </span>
                 <span className="flex items-center gap-1">
-                  <span className="w-2.5 h-2.5 rounded-sm bg-sky-700" /> National mean (mm)
+                  <span className="w-2.5 h-2.5 rounded-sm bg-sky-700" /> National cos(lat)-weighted mean (mm)
                 </span>
                 <span className="flex items-center gap-1">
-                  <span className="w-3 h-0.5 bg-teal-400" /> Cumulative (mm)
+                  <span className="w-3 h-0.5 bg-teal-400" /> Cumulative valid depth (mm)
                 </span>
               </div>
             </div>
@@ -409,7 +441,7 @@ export const ChirpsPrecipitationCard: React.FC<ChirpsPrecipitationCardProps> = (
                       }}
                     />
                     <Bar dataKey="assetMm" name="Observed month (mm)" fill="#38bdf8" barSize={10} />
-                    <Bar dataKey="botswanaMeanMm" name="Botswana mean (mm)" fill="#0369a1" fillOpacity={0.6} barSize={7} />
+                    <Bar dataKey="botswanaMeanMm" name="Botswana ADM0 mean (mm)" fill="#0369a1" fillOpacity={0.6} barSize={7} />
                     <Line
                       type="monotone"
                       dataKey="baselineAssetMm"
@@ -418,6 +450,7 @@ export const ChirpsPrecipitationCard: React.FC<ChirpsPrecipitationCardProps> = (
                       strokeDasharray="4 4"
                       strokeWidth={1.8}
                       dot={{ r: 2 }}
+                      connectNulls={false}
                     />
                   </ComposedChart>
                 </ResponsiveContainer>
@@ -427,7 +460,7 @@ export const ChirpsPrecipitationCard: React.FC<ChirpsPrecipitationCardProps> = (
                   <span className="w-2.5 h-2.5 rounded-sm bg-sky-400" /> Observed monthly (mm)
                 </span>
                 <span className="flex items-center gap-1">
-                  <span className="w-3 h-0.5 border-t-2 border-dashed border-amber-400" /> {data.baselineYearsLabel ?? 'Baseline'} climatology (mm)
+                  <span className="w-3 h-0.5 border-t-2 border-dashed border-amber-400" /> {data.baselineYearsLabel ?? 'Matched'} climatology (mm)
                 </span>
               </div>
             </div>
@@ -440,7 +473,7 @@ export const ChirpsPrecipitationCard: React.FC<ChirpsPrecipitationCardProps> = (
                   ref={canvasRef}
                   width={360}
                   height={240}
-                  aria-label="Botswana CHIRPS precipitation grid"
+                  aria-label="Botswana precipitation grid"
                   className="w-full max-w-[360px] rounded-lg border border-slate-800 bg-slate-950"
                 />
                 <div className="flex-1 space-y-2 text-[11px]">
@@ -459,7 +492,8 @@ export const ChirpsPrecipitationCard: React.FC<ChirpsPrecipitationCardProps> = (
                     ))}
                   </div>
                   <p className="text-slate-400 leading-snug">
-                    19.5°E–29.8°E, 27.5°S–17.5°S · {data.regionalCells.length} aggregated 0.25° display cells extracted from native 0.05° CHIRPS COGs.
+                    19.5°E–29.8°E, 27.5°S–17.5°S · {data.regionalCells.length} aggregated {analysisResLabel} cells from native {nativeResLabel} COGs
+                    {data.boundaryMaskSource ? ' · Botswana ADM0 masked' : ''}.
                   </p>
                 </div>
               </div>
@@ -495,10 +529,14 @@ export const ChirpsPrecipitationCard: React.FC<ChirpsPrecipitationCardProps> = (
                         </td>
                         <td className="py-1.5 px-2">{row.latestDailyMm ?? '—'}</td>
                         <td className="py-1.5 px-2 text-sky-300">{row.accumulationDailyMm ?? '—'}</td>
-                        <td className="py-1.5 px-2">{row.annualTotalMm ?? '—'} mm</td>
+                        <td className="py-1.5 px-2">{row.annualTotalMm !== null ? `${row.annualTotalMm} mm` : '—'}</td>
                         <td
                           className={`py-1.5 px-2 ${
-                            (row.anomalyPct ?? 0) < 0 ? 'text-amber-300' : 'text-emerald-300'
+                            row.anomalyPct === null
+                              ? 'text-slate-400'
+                              : row.anomalyPct < 0
+                              ? 'text-amber-300'
+                              : 'text-emerald-300'
                           }`}
                         >
                           {row.anomalyPct !== null
@@ -513,11 +551,31 @@ export const ChirpsPrecipitationCard: React.FC<ChirpsPrecipitationCardProps> = (
             </div>
           )}
 
+          {/* Technical Provenance, Methodology & Raster Metadata Footer */}
           <div className="pt-1.5 border-t border-slate-800 text-[10px] text-slate-400 leading-relaxed space-y-0.5">
             <div>
               <span className="text-slate-300 font-medium">Source &amp; Licence:</span> {data.attribution}
             </div>
-            <div>{data.limitationNote}</div>
+            <div>
+              <span className="text-slate-300 font-medium">Methodology:</span>{' '}
+              Native {nativeResLabel} → analysis {analysisResLabel}
+              {data.boundaryMaskSource ? ` · Mask: ${data.boundaryMaskSource}` : ''}
+              {data.baselineMethodology ? ` · ${data.baselineMethodology}` : ''}
+            </div>
+            {data.rasterMetadata && (
+              <div className="font-mono text-[10px] text-slate-500">
+                COG: {data.rasterMetadata.width}×{data.rasterMetadata.height} float32 ({data.rasterMetadata.crs}) ·
+                nodata={data.rasterMetadata.nodataValue} · comp={data.rasterMetadata.compression} ·
+                pred={data.rasterMetadata.predictor} · scale={data.rasterMetadata.scaleXDeg.toFixed(5)}° ·
+                tiles={data.rasterMetadata.tilesLoaded} ({data.rasterMetadata.tileSize})
+              </div>
+            )}
+            <div>
+              {data.limitationNote}
+              {data.migrationStatus
+                ? ` Active: ${data.migrationStatus.activeVersion}. ${data.migrationStatus.v2RetirementNote} Verified v3.0 daily mirror: ${data.migrationStatus.v3EndpointVerified ? 'yes' : 'no'} (monthly mirror: ${data.migrationStatus.v3MonthlyMirrorAvailable ? 'yes' : 'no'}).`
+                : ''}
+            </div>
           </div>
         </>
       )}

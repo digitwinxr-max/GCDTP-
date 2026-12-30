@@ -532,9 +532,9 @@ export const DataIntegrationView: React.FC<DataIntegrationViewProps> = ({
       accent: 'text-cyan-400',
       status: chirpsConnector?.status === 'live' ? 'live' : chirpsConnector?.status ?? 'live',
       summary:
-        'Daily & monthly 0.05° CHIRPS v2.0 COG precipitation over Botswana & catchments, with 2019–2024 baseline anomaly tracking.',
+        'Daily & monthly 0.05° CHIRPS v2.0 COG precipitation over Botswana & catchments, with matched-month climatology anomaly tracking.',
       coverage: 'Botswana national + 10 assets',
-      metrics: 'DE Africa S3 COG · 0.05° native',
+      metrics: '0.05° native COG · 0.25° display',
       onGlobe: onActivateGlobeLayer
         ? () => onActivateGlobeLayer({ layers: ['chirps-rainfall'], flyTo: 'botswana' })
         : undefined,
@@ -552,7 +552,7 @@ export const DataIntegrationView: React.FC<DataIntegrationViewProps> = ({
       accent: 'text-cyan-300',
       status: s2Connector?.status === 'live' ? 'live' : 'on-demand',
       summary:
-        'True-color and NDVI optical multispectral scenes over verified Botswana AOIs via Planetary Computer STAC & dynamic TiTiler.',
+        'True-color and NDVI optical multispectral scenes over verified Botswana AOIs via STAC imagery tiling.',
       coverage: `${verifiedAois.length} verified AOIs`,
       metrics: '10 m optical + NDVI ramp',
       onGlobe: onActivateGlobeLayer
@@ -587,7 +587,7 @@ export const DataIntegrationView: React.FC<DataIntegrationViewProps> = ({
     },
     {
       id: 'surface-water',
-      title: 'Surface Water (DE Africa WOfS)',
+      title: 'Surface Water (WOfS Observations)',
       icon: Waves,
       accent: 'text-teal-400',
       status: wofsConnector?.status === 'live' ? 'live' : 'on-demand',
@@ -611,7 +611,7 @@ export const DataIntegrationView: React.FC<DataIntegrationViewProps> = ({
     },
     {
       id: 'thermal-fire',
-      title: 'Thermal Anomalies & Fire (NASA FIRMS)',
+      title: 'Thermal Anomalies & Fire (VIIRS/MODIS)',
       icon: Flame,
       accent: 'text-orange-400',
       status:
@@ -666,7 +666,7 @@ export const DataIntegrationView: React.FC<DataIntegrationViewProps> = ({
           ? 'live'
           : 'configured',
       summary:
-        '16-day Open-Meteo meteorological forecasts, 40-member ensemble spread, and GloFAS hydrological river discharge projections.',
+        '16-day meteorological forecasts, 40-member ensemble spread, and GloFAS hydrological river discharge projections.',
       coverage: `${assets.length} twin assets + catchments`,
       metrics: `${
         [forecastConnector, floodConnector, ensembleConnector].filter(
