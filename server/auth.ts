@@ -63,6 +63,14 @@ export function requireOperator(req: Request, res: Response, next: NextFunction)
   next();
 }
 
+export function requireSimulationOperator(req: Request, res: Response, next: NextFunction): void {
+  if (process.env.NODE_ENV !== 'production') {
+    next();
+    return;
+  }
+  requireOperator(req, res, next);
+}
+
 export function requireIngestKey(req: Request, res: Response, next: NextFunction): void {
   const expected = process.env.INGEST_KEY;
   if (!expected || expected.trim() === '') {

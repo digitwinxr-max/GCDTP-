@@ -128,6 +128,7 @@ export interface TwinAsset {
   operationalStatus?: string;
   capacityLabel?: string;
   coordinateSource?: string;
+  coordinateSourceAuthority?: 'authoritative' | 'secondary' | 'unverified';
   coverageEligibility?: AssetCoverageEligibility;
 }
 
@@ -1375,6 +1376,7 @@ export type DataClassification =
   | 'forecast'
   | 'projected'
   | 'simulated'
+  | 'derived'
   | 'unavailable';
 
 export type CoverageOverallStatus =
@@ -1449,6 +1451,9 @@ export interface AssetSourceCoverageEntry {
     sourceStatus: DataSourceStatus | 'not-registered';
     policyCategory: string | null;
     policyEnabled: boolean;
+    bucketKey?: string | null;
+    collectionId?: string | null;
+    collectionEntitlement?: 'unlocked' | 'locked' | 'unknown' | null;
     detail: string;
   };
   qualityAndProvenance: {
@@ -1499,11 +1504,14 @@ export interface EvaluatedSectorIndicator {
   unit: string;
   classification: DataClassification;
   status: 'available' | 'unavailable';
+  availabilityState?: 'available' | 'stale' | 'restricted' | 'outside-coverage' | 'unavailable';
   value: number | string | null;
   formattedValue: string;
   source: string;
   sourceKey: string;
   timestamp: string | null;
+  windowStart?: string | null;
+  windowEnd?: string | null;
   coverageLabel: string;
   unavailableReason?: string;
   caveat?: string;

@@ -15,7 +15,12 @@ import {
   clampToApprovedBoundedOsmBbox,
   queryOverpassWithFailover,
 } from './src/utils/osmContextService.ts';
-import { requireIngestKey, requireOperator, resolveAuthIdentity } from './server/auth.ts';
+import {
+  requireIngestKey,
+  requireOperator,
+  requireSimulationOperator,
+  resolveAuthIdentity,
+} from './server/auth.ts';
 import { destineAccess, getDestineAccessSnapshot } from './server/destineAccess.ts';
 import {
   sendDestineOrInternalError,
@@ -71,6 +76,7 @@ import {
   buildAssetReportMarkdown,
   buildAssetReportPayload,
   sanitizeReportFilename,
+  validateSimulationRequest,
 } from './server/assetIntelligence.ts';
 import type {
   AoiBoundaryRecord,
@@ -1935,29 +1941,24 @@ async function startServer() {
     res.json({ runs: await getDbAdapter().listSimulationRuns(20) });
   });
 
-  app.post('/api/simulate', async (req, res) => {
-    const body = (req.body ?? {}) as {
-      name?: string;
-      scope?: 'portfolio' | 'asset';
-      targetAssetId?: string;
-      rainMmPerDay?: number;
-      tempDeltaC?: number;
-      durationDays?: number;
-      horizonDays?: number;
-    };
+  app.post('/api/simulate', requireSimulationOperator, async (req, res) => {
     const db = getDbAdapter();
     const assets = await db.listAssets();
+    const validation = validateSimulationRequest(req.body, assets);
+    if (!validation.ok) {
+      return res.status(400).json({ error: validation.error });
+    }
+    const { name, scope, targetAssetId, rainMmPerDay, tempDeltaC, durationDays, horizonDays } =
+      validation.params;
     const overview = await db.getOverviewPayload();
-    const scope: 'portfolio' | 'asset' = body.scope === 'asset' ? 'asset' : 'portfolio';
-    const targetAssetId = scope === 'asset' ? body.targetAssetId || assets[0]?.id || null : null;
     const params = {
-      name: body.name || `${scope === 'asset' ? targetAssetId : 'Portfolio'} · ${body.rainMmPerDay ?? 55}mm · ${body.durationDays ?? 3}d`,
+      name,
       scope,
       targetAssetId: targetAssetId ?? undefined,
-      rainMmPerDay: Number(body.rainMmPerDay ?? 55),
-      tempDeltaC: Number(body.tempDeltaC ?? 1.5),
-      durationDays: Number(body.durationDays ?? 3),
-      horizonDays: Number(body.horizonDays ?? 14),
+      rainMmPerDay,
+      tempDeltaC,
+      durationDays,
+      horizonDays,
     };
 
     const { results, summary } = runScenarioSimulation(assets, overview.observationsByAsset, params);

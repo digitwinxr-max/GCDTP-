@@ -399,7 +399,7 @@ export const SEEDED_ASSETS: Omit<TwinAsset, 'updatedAt'>[] = [
     location: 'Mmadinare / Selebi-Phikwe, Central District, Botswana',
     lat: -21.8813,
     lon: 27.7485,
-    coordApprox: false,
+    coordApprox: true,
     floodSensitivity: 0.7,
     droughtSensitivity: 0.65,
     heatSensitivity: 1.2,

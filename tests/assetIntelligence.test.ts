@@ -360,3 +360,245 @@ test('asset reports include provenance, observed/forecast separation, gaps, and 
   assert.equal(sanitizeReportFilename('AGR-001/../../etc', 'md'), 'gcdtp-asset-report-AGR-001_.._.._etc.md');
   assert.ok(!sanitizeReportFilename('WAT-002;rm -rf /', 'csv').includes(';'));
 });
+
+test('requireSimulationOperator enforces production operator/admin authorization and ignores x-dev-user', async () => {
+  const { requireSimulationOperator } = await import('../server/auth.ts');
+  const prevEnv = process.env.NODE_ENV;
+  const prevOps = process.env.OPERATOR_EMAILS;
+  const prevAdmins = process.env.ADMIN_EMAILS;
+  try {
+    process.env.NODE_ENV = 'production';
+    process.env.OPERATOR_EMAILS = 'ops@gcdtp.org';
+    process.env.ADMIN_EMAILS = 'admin@gcdtp.org';
+
+    const runMiddleware = (headers: Record<string, string>) => {
+      let nextCalled = false;
+      let statusCode = 200;
+      let payload: unknown = null;
+      const req = {
+        header: (name: string) => headers[name.toLowerCase()],
+      } as never;
+      const res = {
+        status: (code: number) => {
+          statusCode = code;
+          return res;
+        },
+        json: (body: unknown) => {
+          payload = body;
+          return res;
+        },
+      } as never;
+      requireSimulationOperator(req, res, () => {
+        nextCalled = true;
+      });
+      return { nextCalled, statusCode, payload };
+    };
+
+    // Anonymous rejected
+    const anon = runMiddleware({});
+    assert.equal(anon.nextCalled, false);
+    assert.equal(anon.statusCode, 403);
+
+    // Dev header bypass rejected in production
+    const spoofed = runMiddleware({ 'x-dev-user': 'admin@gcdtp.org' });
+    assert.equal(spoofed.nextCalled, false);
+    assert.equal(spoofed.statusCode, 403);
+
+    // Viewer rejected
+    const viewer = runMiddleware({ 'x-goog-authenticated-user-email': 'accounts.google.com:viewer@gcdtp.org' });
+    assert.equal(viewer.nextCalled, false);
+    assert.equal(viewer.statusCode, 403);
+
+    // Operator allowed
+    const op = runMiddleware({ 'x-goog-authenticated-user-email': 'accounts.google.com:ops@gcdtp.org' });
+    assert.equal(op.nextCalled, true);
+    assert.equal(op.statusCode, 200);
+  } finally {
+    process.env.NODE_ENV = prevEnv;
+    process.env.OPERATOR_EMAILS = prevOps;
+    process.env.ADMIN_EMAILS = prevAdmins;
+  }
+});
+
+test('validateSimulationRequest rejects NaN, Infinity, invalid ranges, and unknown targetAssetId', async () => {
+  const { validateSimulationRequest } = await import('../server/assetIntelligence.ts');
+  const assets = [{ id: 'WAT-002' }, { id: 'AGR-001' }];
+
+  assert.equal(validateSimulationRequest({ rainMmPerDay: Number.NaN }, assets).ok, false);
+  assert.equal(validateSimulationRequest({ rainMmPerDay: Number.POSITIVE_INFINITY }, assets).ok, false);
+  assert.equal(validateSimulationRequest({ tempDeltaC: Number.NEGATIVE_INFINITY }, assets).ok, false);
+  assert.equal(validateSimulationRequest({ tempDeltaC: 'NaN' }, assets).ok, false);
+  assert.equal(validateSimulationRequest({ rainMmPerDay: 999 }, assets).ok, false);
+  assert.equal(validateSimulationRequest({ horizonDays: 3 }, assets).ok, false);
+  assert.equal(validateSimulationRequest({ horizonDays: 10, durationDays: 15 }, assets).ok, false);
+  assert.equal(validateSimulationRequest({ durationDays: 2.5 }, assets).ok, false);
+  assert.equal(validateSimulationRequest({ scope: 'asset', targetAssetId: 'DOES-NOT-EXIST' }, assets).ok, false);
+  assert.equal(validateSimulationRequest({ scope: 'asset' }, assets).ok, false);
+  assert.equal(validateSimulationRequest({ scope: 'invalid' }, assets).ok, false);
+
+  const valid = validateSimulationRequest(
+    { scope: 'asset', targetAssetId: 'WAT-002', rainMmPerDay: 40, tempDeltaC: 2, durationDays: 4, horizonDays: 14 },
+    assets
+  );
+  assert.equal(valid.ok, true);
+  if (valid.ok) {
+    assert.equal(valid.params.targetAssetId, 'WAT-002');
+    assert.equal(valid.params.rainMmPerDay, 40);
+  }
+});
+
+test('polygon-risk upstream failure and regional exclusions block all polygon-risk indicators', () => {
+  const wat = makeAsset({ id: 'WAT-002', name: 'Gaborone Dam', sector: 'Water', lat: -24.7167, lon: 25.9167 });
+  const score = makeScore('WAT-002');
+  const obs = [makeObs('WAT-002', { isForecast: false }), makeObs('WAT-002', { isForecast: true })];
+  const snapshot = buildObservedSnapshot(obs);
+  const link = makeLink('WAT-002', true);
+
+  const failedCov = evaluateAssetCoverage({
+    asset: wat,
+    link,
+    footprint: null,
+    sources: makeSources({ 'polygon-risk': { status: 'error', lastError: 'HTTP 429 from api.open-meteo.com' } }),
+    observations: obs,
+    riskScores: [score],
+  });
+  const failedInds = Object.values(
+    evaluateSectorIndicators({ asset: wat, link, latestScore: score, observations: snapshot, coverage: failedCov, simulationRuns: [] })
+  ).flat();
+
+  for (const id of ['min-heat-index', 'min-flood-index', 'agr-drought-index', 'wat-water-store', 'wat-catchment-link']) {
+    const ind = failedInds.find((i) => i.id === id);
+    assert.ok(ind, `Missing indicator ${id}`);
+    assert.equal(ind.status, 'unavailable', `${id} must be unavailable when polygon-risk fails`);
+    assert.equal(ind.value, null);
+  }
+
+  const regional = makeAsset({ id: 'REG-NAM-001', name: 'Hardap', sector: 'Agriculture', lat: -24.6197, lon: 17.9525 });
+  const regCov = evaluateAssetCoverage({
+    asset: regional,
+    link: null,
+    footprint: null,
+    sources: makeSources(),
+    observations: obs,
+    riskScores: [score],
+  });
+  const regInds = Object.values(
+    evaluateSectorIndicators({ asset: regional, link: null, latestScore: score, observations: snapshot, coverage: regCov, simulationRuns: [] })
+  ).flat();
+
+  for (const id of ['min-heat-index', 'min-flood-index', 'agr-drought-index', 'wat-water-store', 'wat-catchment-link', 'agr-chirps-mask', 'cli-era5-grid']) {
+    const ind = regInds.find((i) => i.id === id);
+    assert.equal(ind?.status, 'unavailable', `${id} must be unavailable for REG-NAM-001`);
+    assert.equal(ind?.availabilityState, 'outside-coverage');
+  }
+});
+
+test('DestinE entitlement buckets, locked collections, and unconfigured AOI placeholders are enforced without fabricated counts', async () => {
+  const { isValidAoiId } = await import('../src/services/assetCoverage.ts');
+  assert.equal(isValidAoiId('unconfigured-min-006'), false);
+  assert.equal(isValidAoiId(''), false);
+  assert.equal(isValidAoiId('dea-wb-ked7m5wwuf'), true);
+
+  const asset = makeAsset({ id: 'WAT-002', name: 'Gaborone Dam', sector: 'Water', lat: -24.7167, lon: 25.9167 });
+  const link: AssetLinkRecord = { ...makeLink('WAT-002', true), aoiId: 'unconfigured-wat-002', latestWofsSceneId: null };
+  const cov = evaluateAssetCoverage({
+    asset,
+    link,
+    footprint: null,
+    sources: makeSources({ 'nasa-firms': { recordCount: 643 }, 'chirps-prelim': { recordCount: 1054 } }),
+    observations: [],
+    riskScores: [],
+    destinePolicy: {
+      policyEnabled: true,
+      buckets: {
+        climate: { category: 'extraction', max: 30, windowSec: 600 },
+        grid: { category: 'extraction', max: 0, windowSec: 600 },
+        'cmip6-extract': { category: 'extraction', max: 20, windowSec: 600 },
+        terrain: { category: 'extraction', max: 30, windowSec: 600 },
+      },
+    },
+    destineCollections: [
+      { collectionId: 'era5', entitlement: 'unlocked' },
+      { collectionId: 'cmip6', entitlement: 'locked', reason: 'Upgraded access required.' },
+    ],
+    authenticated: false,
+    productionMode: true,
+  });
+
+  const byKey = new Map(cov.sources.map((s) => [s.sourceKey, s]));
+  // Anonymous production extraction restricted
+  assert.equal(byKey.get('destine-era5-point')?.status, 'restricted');
+  // Zero-limit bucket restricted
+  assert.equal(byKey.get('destine-era5-grid')?.status, 'restricted');
+  // Locked collection restricted + no hardcoded CMIP6 date span
+  assert.equal(byKey.get('destine-cmip6')?.status, 'restricted');
+  assert.equal(byKey.get('destine-cmip6')?.temporalAvailability.minDate, null);
+  assert.equal(byKey.get('destine-cmip6')?.temporalAvailability.maxDate, null);
+  // No fabricated national counts or extent counts
+  assert.equal(byKey.get('chirps-prelim')?.temporalAvailability.observedCount, 0);
+  assert.equal(byKey.get('nasa-firms')?.temporalAvailability.observedCount, 0);
+  assert.equal(byKey.get('dea-waterbodies')?.variableAvailability.nonNullCounts.surfaceWaterExtentPct, 0);
+  assert.equal(byKey.get('dea-waterbodies')?.status, 'unavailable');
+  // Unconfigured AOI downgraded from verified to pending
+  assert.equal(byKey.get('pc-sentinel2')?.qualityAndProvenance.aoiStatus, 'pending');
+});
+
+test('indicator semantics use derived classification, exact peak dates, standardized units, and ENG-002 approximate flag', () => {
+  const eng2 = makeAsset({ id: 'ENG-002', name: 'Mmadinare Solar Complex', sector: 'Energy / Solar PV', lat: -21.8813, lon: 27.7485, coordApprox: false });
+  assert.equal(eng2.coordApprox, true, 'ENG-002 must be forced approximate until reconciled');
+  assert.equal(eng2.coordinateSourceAuthority, 'secondary');
+
+  const obs = [
+    { ...makeObs('ENG-002', { date: '2026-12-27' }), tempMaxC: 39.4, windMaxKmh: 28.0 },
+    { ...makeObs('ENG-002', { date: '2026-12-28' }), tempMaxC: 31.0, windMaxKmh: null },
+  ];
+  const score = makeScore('ENG-002');
+  const snapshot = buildObservedSnapshot(obs);
+  const oldSync = new Date(Date.now() - 120 * 3600 * 1000).toISOString();
+  const cov = evaluateAssetCoverage({
+    asset: eng2,
+    link: makeLink('ENG-002', false),
+    footprint: null,
+    sources: makeSources({ 'open-meteo-forecast': { status: 'stale', lastSyncAt: oldSync } }),
+    observations: obs,
+    riskScores: [score],
+  });
+  const inds = evaluateSectorIndicators({
+    asset: eng2,
+    link: makeLink('ENG-002', false),
+    latestScore: score,
+    observations: snapshot,
+    coverage: cov,
+    simulationRuns: [],
+  });
+
+  const heatIdx = inds['mining-infrastructure'].find((i) => i.id === 'min-heat-index');
+  assert.equal(heatIdx?.classification, 'derived');
+
+  const peakTemp = inds['renewable-energy'].find((i) => i.id === 'eng-temp-peak');
+  assert.equal(peakTemp?.timestamp, '2026-12-27');
+  assert.equal(peakTemp?.windowStart, '2026-12-27');
+  assert.equal(peakTemp?.windowEnd, '2026-12-28');
+  assert.equal(peakTemp?.availabilityState, 'stale');
+
+  // Latest non-null wind is 2026-12-27 (not stamped with 2026-12-28!)
+  const windPt = inds['renewable-energy'].find((i) => i.id === 'eng-wind-point');
+  assert.equal(windPt?.timestamp, '2026-12-27');
+  assert.equal(windPt?.value, 28);
+
+  // Standardized ET0 units
+  const et0 = inds['agriculture-food-security'].find((i) => i.id === 'agr-et0-mean');
+  assert.equal(et0?.unit, 'mm/day');
+  assert.match(et0?.formattedValue ?? '', /mm\/day$/);
+
+  // Pending AOI indicator must be unavailable
+  const aoi = inds['mining-infrastructure'].find((i) => i.id === 'min-boundary-status');
+  assert.equal(aoi?.status, 'unavailable');
+
+  // Numeric indicators never carry string placeholders
+  for (const ind of Object.values(inds).flat()) {
+    if (ind.unit === 'mm' || ind.unit === '°C' || ind.unit === '%') {
+      assert.ok(ind.value === null || typeof ind.value === 'number', `Numeric indicator ${ind.id} has non-numeric value: ${String(ind.value)}`);
+    }
+  }
+});

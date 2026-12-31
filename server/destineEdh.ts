@@ -91,6 +91,10 @@ const DEFAULT_PROBE_TARGETS: DestineProbeTarget[] = [
 
 let cachedStatus: { expiresAt: number; payload: DestineEdhStatusPayload } | null = null;
 
+export function getCachedDestineStatus(): DestineEdhStatusPayload | null {
+  return cachedStatus?.payload ?? null;
+}
+
 interface Era5CoordCache {
   fetchedAt: number;
   lats: Float64Array;

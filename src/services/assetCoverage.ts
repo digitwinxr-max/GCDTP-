@@ -35,6 +35,14 @@ export interface EvaluateAssetCoverageInput {
     policyEnabled: boolean;
     buckets?: Record<string, { category: string; max: number; windowSec: number }>;
   };
+  destineCollections?: Array<{
+    collectionId: string;
+    entitlement: 'unlocked' | 'locked' | 'unknown';
+    reason?: string;
+    itemCount?: number;
+  }>;
+  authenticated?: boolean;
+  productionMode?: boolean;
   role?: 'viewer' | 'operator' | 'admin';
   evaluatedAt?: string;
 }
@@ -49,6 +57,14 @@ const HYDRO_ELIGIBLE_FALLBACK = new Set([
   'AGR-002',
   'REG-NAM-001',
 ]);
+
+/** Returns true only when an AOI ID is non-empty and not an `unconfigured-*` placeholder. */
+export function isValidAoiId(aoiId: string | null | undefined): aoiId is string {
+  if (typeof aoiId !== 'string') return false;
+  const trimmed = aoiId.trim();
+  if (!trimmed) return false;
+  return !trimmed.toLowerCase().startsWith('unconfigured-');
+}
 
 function countNonNull(rows: AssetObservation[], field: keyof AssetObservation): number {
   let count = 0;
@@ -67,15 +83,49 @@ function getDateSpan(dates: string[]): { minDate: string | null; maxDate: string
   return { minDate: sorted[0], maxDate: sorted[sorted.length - 1] };
 }
 
-function evaluateAccessStatus(
-  source: DataSourceRecord | undefined,
-  inSpatialCoverage: boolean,
-  requiresConfiguredKey = false
-): { status: AccessEntitlementStatus; sourceStatus: DataSourceStatus | 'not-registered'; detail: string } {
+function evaluateAccessStatus(args: {
+  source: DataSourceRecord | undefined;
+  inSpatialCoverage: boolean;
+  requiresConfiguredKey?: boolean;
+  policyEnabled: boolean;
+  policyCategory?: string | null;
+  bucketKey?: string | null;
+  buckets?: Record<string, { category: string; max: number; windowSec: number }>;
+  collectionId?: string | null;
+  collectionEntry?: {
+    collectionId: string;
+    entitlement: 'unlocked' | 'locked' | 'unknown';
+    reason?: string;
+  };
+  authenticated: boolean;
+  productionMode: boolean;
+}): {
+  status: AccessEntitlementStatus;
+  sourceStatus: DataSourceStatus | 'not-registered';
+  collectionEntitlement: 'unlocked' | 'locked' | 'unknown' | null;
+  detail: string;
+} {
+  const {
+    source,
+    inSpatialCoverage,
+    requiresConfiguredKey = false,
+    policyEnabled,
+    policyCategory,
+    bucketKey,
+    buckets,
+    collectionId,
+    collectionEntry,
+    authenticated,
+    productionMode,
+  } = args;
+
+  const colEnt = collectionEntry?.entitlement ?? null;
+
   if (!inSpatialCoverage) {
     return {
       status: 'unavailable',
       sourceStatus: source?.status ?? 'not-registered',
+      collectionEntitlement: colEnt,
       detail: 'Asset lies outside this source’s verified geographic extent.',
     };
   }
@@ -83,6 +133,7 @@ function evaluateAccessStatus(
     return {
       status: 'unavailable',
       sourceStatus: 'not-registered',
+      collectionEntitlement: colEnt,
       detail: 'Source record is not registered in the active platform catalog.',
     };
   }
@@ -90,6 +141,7 @@ function evaluateAccessStatus(
     return {
       status: 'upstream-error',
       sourceStatus: source.status,
+      collectionEntitlement: colEnt,
       detail: source.lastError
         ? `Upstream error: ${source.lastError}`
         : 'Upstream connector reported an error on its last sync.',
@@ -99,6 +151,7 @@ function evaluateAccessStatus(
     return {
       status: 'unavailable',
       sourceStatus: source.status,
+      collectionEntitlement: colEnt,
       detail: source.lastError || 'Source is currently unavailable from upstream.',
     };
   }
@@ -106,26 +159,94 @@ function evaluateAccessStatus(
     return {
       status: 'unconfigured',
       sourceStatus: source.status,
+      collectionEntitlement: colEnt,
       detail: 'Source is planned and not yet activated for live retrieval.',
     };
   }
-  if (requiresConfiguredKey && source.status !== 'live' && source.status !== 'authenticated' && source.status !== 'cached' && source.status !== 'on-demand' && source.status !== 'mixed' && source.status !== 'configured') {
+
+  // Enforce DestinE policy bucket limits & authentication requirements when applicable
+  if (policyEnabled && bucketKey) {
+    const bucketPolicy = buckets ? buckets[bucketKey] : undefined;
+    if (buckets && (!bucketPolicy || bucketPolicy.max <= 0)) {
+      return {
+        status: 'restricted',
+        sourceStatus: source.status,
+        collectionEntitlement: colEnt,
+        detail: `DestinE entitlement bucket "${bucketKey}" is not enabled for this environment.`,
+      };
+    }
+    const effectiveCategory = bucketPolicy?.category ?? policyCategory;
+    if (effectiveCategory === 'extraction' && productionMode && !authenticated) {
+      return {
+        status: 'restricted',
+        sourceStatus: source.status,
+        collectionEntitlement: colEnt,
+        detail: `DestinE extraction bucket "${bucketKey}" requires an authenticated identity in production.`,
+      };
+    }
+  }
+
+  // Enforce per-collection DestinE entitlement when status snapshot is available
+  if (collectionId && collectionEntry) {
+    if (collectionEntry.entitlement === 'locked') {
+      return {
+        status: 'restricted',
+        sourceStatus: source.status,
+        collectionEntitlement: 'locked',
+        detail:
+          collectionEntry.reason ||
+          `DestinE collection "${collectionId}" is locked under current account entitlements.`,
+      };
+    }
+    if (collectionEntry.entitlement === 'unknown') {
+      return {
+        status: 'restricted',
+        sourceStatus: source.status,
+        collectionEntitlement: 'unknown',
+        detail:
+          collectionEntry.reason ||
+          `Entitlement for DestinE collection "${collectionId}" could not be verified.`,
+      };
+    }
+  }
+
+  // Require configured API key / live auth for key-gated connectors (e.g., FIRMS)
+  if (
+    requiresConfiguredKey &&
+    (source.status === 'stale' ||
+      source.status === 'synthetic' ||
+      !['live', 'authenticated', 'cached', 'on-demand', 'mixed', 'configured'].includes(
+        source.status
+      ))
+  ) {
+    if (source.status === 'stale') {
+      return {
+        status: 'granted',
+        sourceStatus: source.status,
+        collectionEntitlement: colEnt,
+        detail: 'Key-gated source is accessible, but its last upstream sync is stale.',
+      };
+    }
     return {
       status: 'restricted',
       sourceStatus: source.status,
+      collectionEntitlement: colEnt,
       detail: source.lastError || 'Credentials or entitlement are required to query this source.',
     };
   }
+
   if (source.status === 'stale') {
     return {
       status: 'granted',
       sourceStatus: source.status,
+      collectionEntitlement: colEnt,
       detail: 'Accessible, but cached upstream sync is marked stale.',
     };
   }
   return {
     status: 'granted',
     sourceStatus: source.status,
+    collectionEntitlement: colEnt,
     detail: `Accessible under current platform configuration (status: ${source.status}).`,
   };
 }
@@ -136,8 +257,11 @@ function qualityStatusForAsset(
   isProvisional: boolean
 ): QualityProvenanceStatus {
   if (isProvisional) return 'provisional';
-  if (aoiStatus === 'verified' && !asset.coordApprox) return 'verified';
   if (asset.coordApprox || aoiStatus === 'osm-unofficial') return 'approximate';
+  if (aoiStatus === 'verified' && asset.coordinateSourceAuthority === 'authoritative') {
+    return 'verified';
+  }
+  if (asset.coordinateSourceAuthority === 'secondary') return 'approximate';
   if (aoiStatus === 'pending') return 'approximate';
   return 'unverified';
 }
@@ -150,11 +274,16 @@ function deriveOverallStatus(args: {
 }): CoverageOverallStatus {
   if (args.access === 'restricted') return 'restricted';
   if (args.spatial === 'outside-coverage') return 'unavailable';
-  if (args.access === 'upstream-error' || args.access === 'unavailable' || args.access === 'unconfigured') {
+  if (
+    args.access === 'upstream-error' ||
+    args.access === 'unavailable' ||
+    args.access === 'unconfigured'
+  ) {
     return 'unavailable';
   }
+  // Never infer coverage when no actual asset-level evidence (variables or timestamps) exists.
   if (args.variable === 'none' || args.temporal === 'none') {
-    return args.access === 'granted' ? 'partial' : 'unavailable';
+    return 'unavailable';
   }
   if (
     args.spatial === 'point-only' ||
@@ -192,10 +321,26 @@ export function evaluateAssetCoverage(input: EvaluateAssetCoverageInput): AssetC
   const role = input.role ?? 'viewer';
   const evaluatedAt = input.evaluatedAt ?? new Date().toISOString();
   const destinePolicyEnabled = input.destinePolicy?.policyEnabled ?? true;
+  const destineBuckets = input.destinePolicy?.buckets;
+  const authenticated = input.authenticated ?? true;
+  const productionMode = input.productionMode ?? false;
 
   const sourceMap = new Map<string, DataSourceRecord>();
   for (const s of input.sources) {
     sourceMap.set(s.key, s);
+  }
+
+  const destineCollectionMap = new Map<
+    string,
+    {
+      collectionId: string;
+      entitlement: 'unlocked' | 'locked' | 'unknown';
+      reason?: string;
+      itemCount?: number;
+    }
+  >();
+  for (const col of input.destineCollections ?? []) {
+    destineCollectionMap.set(col.collectionId, col);
   }
 
   const obs = [...input.observations].sort((a, b) => a.date.localeCompare(b.date));
@@ -204,7 +349,10 @@ export function evaluateAssetCoverage(input: EvaluateAssetCoverageInput): AssetC
   const obsSpan = getDateSpan(obs.map((o) => o.date));
   const scoreSpan = getDateSpan(input.riskScores.map((s) => s.date));
 
-  const aoiStatus = input.link?.aoiStatus ?? 'none';
+  const validAoi = isValidAoiId(input.link?.aoiId);
+  const rawAoiStatus = input.link?.aoiStatus ?? 'none';
+  const aoiStatus: AssetSourceCoverageEntry['qualityAndProvenance']['aoiStatus'] =
+    rawAoiStatus === 'verified' && !validAoi ? 'pending' : rawAoiStatus;
   const hasFootprint = Boolean(input.footprint);
   const hasHydroEligibility =
     (input.link?.glofasLat !== null && input.link?.glofasLat !== undefined) ||
@@ -219,10 +367,19 @@ export function evaluateAssetCoverage(input: EvaluateAssetCoverageInput): AssetC
   };
   const dischargeNonNull = countNonNull(obs, 'riverDischargeM3s');
 
-  const s2Scenes = (input.eoScenes ?? []).filter((sc) => sc.provider === 'pc-sentinel2');
-  const wofsScenes = (input.eoScenes ?? []).filter((sc) => sc.provider === 'dea-wofs');
+  const validScenes = (input.eoScenes ?? []).filter((sc) => isValidAoiId(sc.aoiId));
+  const s2Scenes = validScenes.filter((sc) => sc.provider === 'pc-sentinel2');
+  const wofsScenes = validScenes.filter((sc) => sc.provider === 'dea-wofs');
   const hasS2Scene = Boolean(input.link?.latestS2SceneId) || s2Scenes.length > 0;
   const hasWofsScene = Boolean(input.link?.latestWofsSceneId) || wofsScenes.length > 0;
+
+  const coordQualityNote = asset.coordApprox
+    ? 'Approximate reference coordinates (reconciliation pending).'
+    : asset.coordinateSourceAuthority === 'authoritative'
+    ? 'Authoritative reference coordinates.'
+    : asset.coordinateSourceAuthority === 'secondary'
+    ? 'Secondary reference coordinates (pending authoritative verification).'
+    : 'Unverified reference coordinates.';
 
   const buildEntry = (params: {
     sourceKey: string;
@@ -241,8 +398,9 @@ export function evaluateAssetCoverage(input: EvaluateAssetCoverageInput): AssetC
     temporalDetail: string;
     expectedVariables: string[];
     nonNullCounts: Record<string, number>;
-    onDemandAvailable?: boolean;
     policyCategory?: string | null;
+    bucketKey?: string | null;
+    collectionId?: string | null;
     isProvisional?: boolean;
     requiresKey?: boolean;
     defaultLicence: string;
@@ -253,13 +411,29 @@ export function evaluateAssetCoverage(input: EvaluateAssetCoverageInput): AssetC
   }): AssetSourceCoverageEntry => {
     const src = sourceMap.get(params.registryKey);
     const inSpatial = params.spatialStatus !== 'outside-coverage';
-    const access = evaluateAccessStatus(src, inSpatial, params.requiresKey);
+    const collectionEntry = params.collectionId
+      ? destineCollectionMap.get(params.collectionId)
+      : undefined;
+
+    const access = evaluateAccessStatus({
+      source: src,
+      inSpatialCoverage: inSpatial,
+      requiresConfiguredKey: params.requiresKey,
+      policyEnabled: destinePolicyEnabled,
+      policyCategory: params.policyCategory,
+      bucketKey: params.bucketKey,
+      buckets: destineBuckets,
+      collectionId: params.collectionId,
+      collectionEntry,
+      authenticated,
+      productionMode,
+    });
 
     const availableVariables: string[] = [];
     const missingVariables: string[] = [];
     for (const v of params.expectedVariables) {
       const count = params.nonNullCounts[v] ?? 0;
-      if (count > 0 || params.onDemandAvailable) {
+      if (count > 0) {
         availableVariables.push(v);
       } else {
         missingVariables.push(v);
@@ -267,9 +441,18 @@ export function evaluateAssetCoverage(input: EvaluateAssetCoverageInput): AssetC
     }
 
     let varStatus: VariableAvailabilityStatus = 'none';
-    if (!inSpatial || access.status === 'upstream-error' || access.status === 'unavailable' || access.status === 'unconfigured') {
+    if (
+      !inSpatial ||
+      access.status === 'upstream-error' ||
+      access.status === 'unavailable' ||
+      access.status === 'unconfigured' ||
+      access.status === 'restricted'
+    ) {
       varStatus = 'none';
-    } else if (availableVariables.length === params.expectedVariables.length && params.expectedVariables.length > 0) {
+    } else if (
+      availableVariables.length === params.expectedVariables.length &&
+      params.expectedVariables.length > 0
+    ) {
       varStatus = 'complete';
     } else if (availableVariables.length > 0) {
       varStatus = 'partial';
@@ -277,13 +460,13 @@ export function evaluateAssetCoverage(input: EvaluateAssetCoverageInput): AssetC
 
     const variableDetail = !inSpatial
       ? 'Excluded by spatial extent.'
-      : params.onDemandAvailable && availableVariables.length === params.expectedVariables.length
-      ? `On-demand variables supported: ${availableVariables.join(', ')}`
-      : missingVariables.length === 0
+      : access.status === 'restricted'
+      ? access.detail
+      : missingVariables.length === 0 && availableVariables.length > 0
       ? `All expected variables populated (${availableVariables.join(', ')}).`
       : availableVariables.length > 0
       ? `Populated: ${availableVariables.join(', ')}. Missing/null: ${missingVariables.join(', ')}.`
-      : `No non-null values available for: ${missingVariables.join(', ')}.`;
+      : `No asset-level non-null values stored for: ${missingVariables.join(', ')}.`;
 
     const status = deriveOverallStatus({
       spatial: params.spatialStatus,
@@ -296,22 +479,24 @@ export function evaluateAssetCoverage(input: EvaluateAssetCoverageInput): AssetC
     if (!reason) {
       if (params.spatialStatus === 'outside-coverage') {
         reason = params.spatialDetail;
+      } else if (access.status === 'restricted') {
+        reason = access.detail;
       } else if (access.status === 'upstream-error') {
         reason = access.detail;
       } else if (access.status === 'unavailable' || access.status === 'unconfigured') {
         reason = access.detail;
       } else if (status === 'available') {
-        reason = `Verified active coverage for ${asset.name}.`;
+        reason = `Active asset-level coverage for ${asset.name}.`;
       } else if (varStatus === 'none' || params.temporalStatus === 'none') {
-        reason = 'Source is reachable/eligible but has no stored values for this asset yet.';
+        reason = 'No asset-level observations or verified variable values stored yet.';
+      } else if (params.temporalStatus === 'stale') {
+        reason = 'Stored observations/sync exceed freshness threshold (stale).';
       } else if (params.spatialStatus === 'point-only') {
-        reason = 'Point-level extraction supported; national/AOI polygon layer not applicable.';
+        reason = 'Point-level extraction stored; AOI polygon layer not applicable.';
       } else if (params.spatialStatus === 'pending-boundary') {
         reason = 'Point coordinates are linked; verified polygon boundary is still pending.';
       } else if (varStatus === 'partial') {
         reason = `Partial variable coverage (missing: ${missingVariables.join(', ')}).`;
-      } else if (params.temporalStatus === 'stale') {
-        reason = 'Stored observations/sync exceed freshness threshold.';
       } else {
         reason = params.temporalDetail;
       }
@@ -321,8 +506,10 @@ export function evaluateAssetCoverage(input: EvaluateAssetCoverageInput): AssetC
     const qDetail =
       params.qualityDetail ??
       [
-        asset.coordApprox ? 'Approximate asset coordinates.' : 'Verified coordinates.',
-        asset.sensitivityIsPlaceholder ? 'Baseline sensitivity parameters are placeholders.' : 'Calibrated sensitivity parameters.',
+        coordQualityNote,
+        asset.sensitivityIsPlaceholder
+          ? 'Baseline sensitivity parameters are placeholders.'
+          : 'Calibrated sensitivity parameters.',
         aoiStatus === 'verified'
           ? 'Verified AOI polygon linked.'
           : aoiStatus === 'osm-unofficial'
@@ -364,6 +551,9 @@ export function evaluateAssetCoverage(input: EvaluateAssetCoverageInput): AssetC
         sourceStatus: access.sourceStatus,
         policyCategory: params.policyCategory ?? null,
         policyEnabled: params.policyCategory ? destinePolicyEnabled : true,
+        bucketKey: params.bucketKey ?? null,
+        collectionId: params.collectionId ?? null,
+        collectionEntitlement: access.collectionEntitlement,
         detail: access.detail,
       },
       qualityAndProvenance: {
@@ -383,15 +573,20 @@ export function evaluateAssetCoverage(input: EvaluateAssetCoverageInput): AssetC
   const sources: AssetSourceCoverageEntry[] = [];
 
   // 1. Open-Meteo Observed Archive & Forecast
+  const omSrc = sourceMap.get('open-meteo-forecast');
   const weatherTemporal: TemporalAvailabilityStatus =
     obs.length === 0
       ? 'none'
+      : omSrc?.status === 'stale'
+      ? 'stale'
       : observedRows.length > 0 && forecastRows.length > 0
-      ? isSourceFresh(sourceMap.get('open-meteo-forecast')?.lastSyncAt ?? obs[obs.length - 1]?.fetchedAt)
+      ? isSourceFresh(omSrc?.lastSyncAt ?? obs[obs.length - 1]?.fetchedAt)
         ? 'current'
         : 'stale'
       : observedRows.length > 0
-      ? 'historical-only'
+      ? isSourceFresh(omSrc?.lastSyncAt ?? obs[obs.length - 1]?.fetchedAt)
+        ? 'historical-only'
+        : 'stale'
       : 'forecast-only';
 
   sources.push(
@@ -422,12 +617,19 @@ export function evaluateAssetCoverage(input: EvaluateAssetCoverageInput): AssetC
   );
 
   // 2. Open-Meteo GloFAS Flood Discharge
+  const floodSrc = sourceMap.get('open-meteo-flood');
+  const dischargeDates = obs
+    .filter((o) => typeof o.riverDischargeM3s === 'number' && Number.isFinite(o.riverDischargeM3s))
+    .map((o) => o.date);
+  const floodSpan = getDateSpan(dischargeDates);
   const floodTemporal: TemporalAvailabilityStatus =
     !hasHydroEligibility
       ? 'none'
       : dischargeNonNull === 0
       ? 'none'
-      : isSourceFresh(sourceMap.get('open-meteo-flood')?.lastSyncAt)
+      : floodSrc?.status === 'stale'
+      ? 'stale'
+      : isSourceFresh(floodSrc?.lastSyncAt)
       ? 'current'
       : 'stale';
 
@@ -446,14 +648,14 @@ export function evaluateAssetCoverage(input: EvaluateAssetCoverageInput): AssetC
           : `Eligible hydro-corridor asset (${asset.id}); awaiting snapped river cell.`
         : 'Asset is not mapped to a GloFAS monitored river corridor.',
       temporalStatus: floodTemporal,
-      minDate: dischargeNonNull > 0 ? getDateSpan(obs.filter((o) => o.riverDischargeM3s !== null).map((o) => o.date)).minDate : null,
-      maxDate: dischargeNonNull > 0 ? getDateSpan(obs.filter((o) => o.riverDischargeM3s !== null).map((o) => o.date)).maxDate : null,
-      observedCount: obs.filter((o) => !o.isForecast && o.riverDischargeM3s !== null).length,
-      forecastCount: obs.filter((o) => o.isForecast && o.riverDischargeM3s !== null).length,
+      minDate: dischargeNonNull > 0 ? floodSpan.minDate : null,
+      maxDate: dischargeNonNull > 0 ? floodSpan.maxDate : null,
+      observedCount: obs.filter((o) => !o.isForecast && typeof o.riverDischargeM3s === 'number' && Number.isFinite(o.riverDischargeM3s)).length,
+      forecastCount: obs.filter((o) => o.isForecast && typeof o.riverDischargeM3s === 'number' && Number.isFinite(o.riverDischargeM3s)).length,
       temporalDetail: !hasHydroEligibility
         ? 'Not applicable to this non-hydrology asset.'
         : dischargeNonNull > 0
-        ? `${dischargeNonNull} daily discharge values stored.`
+        ? `${dischargeNonNull} daily discharge values stored (${floodSpan.minDate} to ${floodSpan.maxDate}).`
         : 'No non-null river discharge values stored for this asset.',
       expectedVariables: ['riverDischargeM3s'],
       nonNullCounts: { riverDischargeM3s: dischargeNonNull },
@@ -464,8 +666,6 @@ export function evaluateAssetCoverage(input: EvaluateAssetCoverageInput): AssetC
   );
 
   // 3. ERA5-Land Climate Reanalysis (Point extraction - Global)
-  const destineSrc = sourceMap.get('destine-edh');
-  const destineReady = Boolean(destineSrc && ['live', 'cached', 'on-demand', 'authenticated', 'configured', 'mixed'].includes(destineSrc.status));
   sources.push(
     buildEntry({
       sourceKey: 'destine-era5-point',
@@ -475,26 +675,26 @@ export function evaluateAssetCoverage(input: EvaluateAssetCoverageInput): AssetC
       dataKind: 'observed',
       spatialStatus: 'point-only',
       spatialScope: 'Global (0.1° point extraction)',
-      spatialDetail: `On-demand point extraction supported at ${asset.lat.toFixed(3)}°, ${asset.lon.toFixed(3)}° (${regionScope.toUpperCase()}).`,
-      temporalStatus: destineReady ? 'current' : 'none',
+      spatialDetail: `On-demand point extraction target at ${asset.lat.toFixed(3)}°, ${asset.lon.toFixed(3)}° (${regionScope.toUpperCase()}). No asset-level series cached in database.`,
+      temporalStatus: 'none',
       minDate: null,
       maxDate: null,
       observedCount: 0,
       forecastCount: 0,
-      temporalDetail: destineReady
-        ? '12-month monthly reanalysis retrieved on demand via /api/destine/climate.'
-        : 'Upstream climate reanalysis connector is not ready.',
+      temporalDetail:
+        'No cached asset-level ERA5-Land time series stored; trigger /api/destine/climate for live extraction.',
       expectedVariables: ['t2mMeanC', 'precipMonthlyMm', 'tempAnomalyC'],
       nonNullCounts: {},
-      onDemandAvailable: destineReady,
       policyCategory: 'extraction',
+      bucketKey: 'climate',
+      collectionId: 'era5',
       defaultLicence: 'Copernicus / CC BY 4.0',
       defaultAttribution: 'ECMWF ERA5-Land via Earth Data Hub',
       defaultUrl: 'https://earthdatahub.destine.eu/',
     })
   );
 
-  // 4. Botswana 0.5° Climate Reanalysis Grid Overlay (Botswana-only!)
+  // 4. Botswana 0.5° Climate Reanalysis Grid Overlay (Botswana-only)
   const botswanaGridEligible = meta.coverageEligibility.botswanaClimateGrid;
   sources.push(
     buildEntry({
@@ -504,29 +704,30 @@ export function evaluateAssetCoverage(input: EvaluateAssetCoverageInput): AssetC
       category: 'Climate Reanalysis',
       dataKind: 'observed',
       spatialStatus: botswanaGridEligible ? 'covered' : 'outside-coverage',
-      spatialScope: 'Botswana national grid (238 cells)',
+      spatialScope: 'Botswana national grid (0.5°)',
       spatialDetail: botswanaGridEligible
-        ? 'Intersects the Botswana 0.5° national reanalysis grid overlay.'
-        : `Excluded: ${asset.country ?? 'Regional'} site is outside the Botswana-only 0.5° climate grid overlay. Use point-level reanalysis instead.`,
-      temporalStatus: botswanaGridEligible && destineReady ? 'current' : 'none',
+        ? 'Eligible inside the Botswana 0.5° reanalysis grid domain; no per-asset extracted cell cached.'
+        : `Excluded: ${asset.country ?? 'Regional'} site is outside the Botswana-only 0.5° climate grid overlay.`,
+      temporalStatus: 'none',
       minDate: null,
       maxDate: null,
       observedCount: 0,
       forecastCount: 0,
       temporalDetail: botswanaGridEligible
-        ? 'On-demand 238-cell Botswana grid via /api/destine/grid.'
+        ? 'No cached asset-level grid cell extraction stored; query /api/destine/grid for live values.'
         : 'Outside Botswana national grid domain.',
       expectedVariables: ['gridTempC', 'gridTempAnomalyC', 'gridPrecipAnomalyPct'],
       nonNullCounts: {},
-      onDemandAvailable: botswanaGridEligible && destineReady,
       policyCategory: 'extraction',
+      bucketKey: 'grid',
+      collectionId: 'era5',
       defaultLicence: 'Copernicus / CC BY 4.0',
       defaultAttribution: 'ECMWF ERA5-Land via Earth Data Hub',
       defaultUrl: 'https://earthdatahub.destine.eu/',
     })
   );
 
-  // 5. CMIP6 Climate Projections (Global coarse grid)
+  // 5. CMIP6 Climate Projections (Global coarse grid — no hardcoded static date span)
   sources.push(
     buildEntry({
       sourceKey: 'destine-cmip6',
@@ -536,21 +737,22 @@ export function evaluateAssetCoverage(input: EvaluateAssetCoverageInput): AssetC
       dataKind: 'projected',
       spatialStatus: 'point-only',
       spatialScope: 'Global coarse grid (~78–185 km native cell)',
-      spatialDetail: `On-demand SSP projection extraction supported for ${asset.country ?? regionScope}. Values represent coarse native grid cells, not site-scale downscaling.`,
-      temporalStatus: destineReady ? 'current' : 'none',
-      minDate: '2015-01-01',
-      maxDate: '2100-12-31',
+      spatialDetail: `On-demand SSP projection extraction target for ${asset.country ?? regionScope}. Values represent coarse native grid cells, not site-scale downscaling.`,
+      temporalStatus: 'none',
+      minDate: null,
+      maxDate: null,
       observedCount: 0,
       forecastCount: 0,
-      temporalDetail: destineReady
-        ? 'On-demand SSP1-2.6 / SSP2-4.5 / SSP3-7.0 / SSP5-8.5 multi-model ensemble via /api/destine/cmip6/extract.'
-        : 'Upstream climate projection connector is not ready.',
+      temporalDetail:
+        'No cached asset-level CMIP6 extraction stored; query /api/destine/cmip6/extract to populate verified projection dates and values.',
       expectedVariables: ['projectedTempDeltaC', 'projectedPrecipDeltaPct'],
       nonNullCounts: {},
-      onDemandAvailable: destineReady,
       policyCategory: 'extraction',
+      bucketKey: 'cmip6-extract',
+      collectionId: 'cmip6',
       isProvisional: true,
-      qualityDetail: 'Coarse GCM native resolution (~78–185 km); treat as regional trend guidance, not microclimate design data.',
+      qualityDetail:
+        'Coarse GCM native resolution (~78–185 km); treat as regional trend guidance, not microclimate design data.',
       defaultLicence: 'WCRP CMIP6 / CC BY 4.0',
       defaultAttribution: 'CMIP6 via Earth Data Hub',
       defaultUrl: 'https://earthdatahub.destine.eu/',
@@ -567,26 +769,26 @@ export function evaluateAssetCoverage(input: EvaluateAssetCoverageInput): AssetC
       dataKind: 'observed',
       spatialStatus: 'covered',
       spatialScope: 'Global 90 m DSM',
-      spatialDetail: `90 m elevation and slope analysis available around ${asset.lat.toFixed(3)}°, ${asset.lon.toFixed(3)}°.`,
-      temporalStatus: destineReady ? 'current' : 'none',
+      spatialDetail: `90 m elevation and slope query target around ${asset.lat.toFixed(3)}°, ${asset.lon.toFixed(3)}°; no asset-level terrain metrics cached.`,
+      temporalStatus: 'none',
       minDate: null,
       maxDate: null,
       observedCount: 0,
       forecastCount: 0,
-      temporalDetail: destineReady
-        ? 'Static digital surface model queried on demand via /api/destine/terrain.'
-        : 'Upstream terrain connector is not ready.',
+      temporalDetail:
+        'No cached asset-level DEM elevation/slope values stored; query /api/destine/terrain for live extraction.',
       expectedVariables: ['elevationM', 'slopeDeg', 'aspectDeg'],
       nonNullCounts: {},
-      onDemandAvailable: destineReady,
       policyCategory: 'extraction',
+      bucketKey: 'terrain',
+      collectionId: 'copernicus-dem',
       defaultLicence: 'Copernicus DEM Licence',
       defaultAttribution: 'ESA / Airbus Copernicus DEM GLO-90',
       defaultUrl: 'https://earthdatahub.destine.eu/',
     })
   );
 
-  // 7. CHIRPS Precipitation (Botswana ADM0 mask!)
+  // 7. CHIRPS Precipitation (Botswana ADM0 mask — never report national recordCount as asset-level)
   const chirpsEligible = meta.coverageEligibility.chirpsBotswanaMask;
   const chirpsSrc = sourceMap.get('chirps-prelim');
   const chirpsReady = Boolean(
@@ -604,21 +806,20 @@ export function evaluateAssetCoverage(input: EvaluateAssetCoverageInput): AssetC
       spatialStatus: chirpsEligible ? 'covered' : 'outside-coverage',
       spatialScope: 'Botswana ADM0 masked grid',
       spatialDetail: chirpsEligible
-        ? 'Inside the Botswana ADM0-masked CHIRPS extraction domain.'
+        ? 'Inside the Botswana ADM0-masked CHIRPS extraction domain; no asset-specific series stored.'
         : `Excluded: ${asset.country ?? 'Regional'} site is outside the Botswana ADM0-masked CHIRPS analytics layer.`,
-      temporalStatus: chirpsReady ? (isSourceFresh(chirpsSrc?.lastSyncAt, 120) ? 'current' : 'stale') : 'none',
+      temporalStatus: 'none',
       minDate: null,
-      maxDate: chirpsSrc?.lastSyncAt ? chirpsSrc.lastSyncAt.slice(0, 10) : null,
-      observedCount: chirpsSrc?.recordCount ?? 0,
+      maxDate: null,
+      observedCount: 0,
       forecastCount: 0,
       temporalDetail: chirpsEligible
         ? chirpsSrc?.status === 'error' || chirpsSrc?.status === 'unavailable'
           ? chirpsSrc.lastError || 'Upstream CHIRPS endpoint currently unavailable.'
-          : 'Retrieved via /api/chirps/rainfall with versioned v2/v3 provenance.'
+          : 'No asset-level CHIRPS extraction cached; retrieve via /api/chirps/rainfall.'
         : 'Outside Botswana ADM0 rainfall mask.',
       expectedVariables: ['chirpsPrecipMm', 'chirpsAnomalyPct'],
       nonNullCounts: {},
-      onDemandAvailable: chirpsReady,
       isProvisional: true,
       defaultLicence: 'Public Domain (CHC / UCSB)',
       defaultAttribution: 'Climate Hazards Center CHIRPS',
@@ -626,18 +827,28 @@ export function evaluateAssetCoverage(input: EvaluateAssetCoverageInput): AssetC
     })
   );
 
-  // 8. Botswana Polygon Risk Layers (H3 / ADM1 / ADM2 / HydroBASINS)
+  // 8. Botswana Polygon Risk Layers (H3 / ADM1 / ADM2 / HydroBASINS) — modeled/derived
   const polygonEligible = meta.coverageEligibility.botswanaPolygonRisk;
+  const polygonSrc = sourceMap.get('polygon-risk');
   const hasPolygonLink = Boolean(
     input.link?.h3Res4 || input.link?.catchmentId || input.link?.adm1Id
   );
+  const polygonTemporal: TemporalAvailabilityStatus =
+    !polygonEligible || input.riskScores.length === 0
+      ? 'none'
+      : polygonSrc?.status === 'stale'
+      ? 'stale'
+      : polygonSrc?.lastSyncAt && !isSourceFresh(polygonSrc.lastSyncAt, 72)
+      ? 'stale'
+      : 'current';
+
   sources.push(
     buildEntry({
       sourceKey: 'polygon-risk',
       registryKey: 'polygon-risk',
       label: 'Botswana Risk Polygons (H3 / Catchments / ADM)',
       category: 'Spatial Risk',
-      dataKind: 'simulated',
+      dataKind: 'derived',
       spatialStatus: !polygonEligible
         ? 'outside-coverage'
         : hasPolygonLink
@@ -649,7 +860,7 @@ export function evaluateAssetCoverage(input: EvaluateAssetCoverageInput): AssetC
         : hasPolygonLink
         ? `Linked: H3 ${input.link?.h3Res4 ?? '—'} · Catchment ${input.link?.catchmentId ?? '—'} · ADM1 ${input.link?.adm1Id ?? '—'}.`
         : 'Eligible in Botswana, awaiting spatial join link.',
-      temporalStatus: polygonEligible && input.riskScores.length > 0 ? 'current' : 'none',
+      temporalStatus: polygonTemporal,
       minDate: scoreSpan.minDate,
       maxDate: scoreSpan.maxDate,
       observedCount: input.riskScores.filter((s) => !s.isForecast).length,
@@ -659,10 +870,10 @@ export function evaluateAssetCoverage(input: EvaluateAssetCoverageInput): AssetC
         : 'Outside Botswana polygon risk coverage.',
       expectedVariables: ['compositeRisk', 'floodIndex', 'droughtIndex', 'heatIndex'],
       nonNullCounts: {
-        compositeRisk: input.riskScores.length,
-        floodIndex: input.riskScores.length,
-        droughtIndex: input.riskScores.length,
-        heatIndex: input.riskScores.length,
+        compositeRisk: input.riskScores.filter((s) => Number.isFinite(s.compositeRisk)).length,
+        floodIndex: input.riskScores.filter((s) => Number.isFinite(s.floodIndex)).length,
+        droughtIndex: input.riskScores.filter((s) => Number.isFinite(s.droughtIndex)).length,
+        heatIndex: input.riskScores.filter((s) => Number.isFinite(s.heatIndex)).length,
       },
       defaultLicence: 'CC BY 4.0',
       defaultAttribution: 'GCDTP Risk Engine · geoBoundaries · HydroSHEDS',
@@ -672,7 +883,12 @@ export function evaluateAssetCoverage(input: EvaluateAssetCoverageInput): AssetC
 
   // 9. Sentinel-2 L2A Optical EO
   const s2Src = sourceMap.get('pc-sentinel2');
-  const s2Ready = Boolean(s2Src && !['error', 'failed', 'unavailable', 'planned'].includes(s2Src.status));
+  const s2Span = getDateSpan(s2Scenes.map((s) => s.datetime.slice(0, 10)));
+  const s2Temporal: TemporalAvailabilityStatus = !hasS2Scene
+    ? 'none'
+    : s2Src?.status === 'stale'
+    ? 'stale'
+    : 'current';
   sources.push(
     buildEntry({
       sourceKey: 'pc-sentinel2',
@@ -682,39 +898,39 @@ export function evaluateAssetCoverage(input: EvaluateAssetCoverageInput): AssetC
       dataKind: 'observed',
       spatialStatus: aoiStatus === 'verified' || hasFootprint ? 'covered' : 'pending-boundary',
       spatialScope: regional ? 'Global STAC search (no local verified AOI)' : 'Verified AOI or bounded point query',
-      spatialDetail: aoiStatus === 'verified'
-        ? `Verified AOI linked (${input.link?.aoiId ?? asset.id}).`
+      spatialDetail: aoiStatus === 'verified' && validAoi
+        ? `Verified AOI linked (${input.link?.aoiId}).`
         : hasFootprint
         ? `Unofficial OSM footprint linked (${input.footprint?.osmId}).`
         : 'No verified asset polygon; STAC scene discovery runs on bounded area.',
-      temporalStatus: hasS2Scene ? 'current' : s2Ready ? 'none' : 'none',
-      minDate: s2Scenes.length > 0 ? getDateSpan(s2Scenes.map((s) => s.datetime.slice(0, 10))).minDate : null,
-      maxDate: s2Scenes.length > 0 ? getDateSpan(s2Scenes.map((s) => s.datetime.slice(0, 10))).maxDate : null,
-      observedCount: s2Scenes.length || (input.link?.latestS2SceneId ? 1 : 0),
+      temporalStatus: s2Temporal,
+      minDate: s2Span.minDate,
+      maxDate: s2Span.maxDate,
+      observedCount: s2Scenes.length > 0 ? s2Scenes.length : input.link?.latestS2SceneId ? 1 : 0,
       forecastCount: 0,
       temporalDetail: hasS2Scene
-        ? `Latest linked scene: ${input.link?.latestS2SceneId ?? s2Scenes[0]?.id}.`
-        : 'No cached Sentinel-2 scene ID stored yet; on-demand STAC query available.',
+        ? `Latest linked scene: ${input.link?.latestS2SceneId ?? s2Scenes[0]?.id} (${s2Scenes.length} cataloged AOI scene(s)).`
+        : 'No cached Sentinel-2 scene ID stored for this asset.',
       expectedVariables: ['sceneId', 'cloudCover'],
       nonNullCounts: {
-        sceneId: hasS2Scene ? 1 : 0,
-        cloudCover: s2Scenes.filter((s) => s.cloudCover !== null).length,
+        sceneId: s2Scenes.length > 0 ? s2Scenes.length : input.link?.latestS2SceneId ? 1 : 0,
+        cloudCover: s2Scenes.filter((s) => typeof s.cloudCover === 'number' && Number.isFinite(s.cloudCover)).length,
       },
-      onDemandAvailable: s2Ready && !hasS2Scene,
       defaultLicence: 'Copernicus Open Access',
       defaultAttribution: 'ESA Sentinel-2 via Planetary Computer STAC',
       defaultUrl: 'https://planetarycomputer.microsoft.com/',
     })
   );
 
-  // 10. DE Africa Waterbodies / WOfS (Gaborone Dam / Notwane only!)
+  // 10. DE Africa Waterbodies / WOfS (Gaborone Dam / Notwane only — no fabricated extent count)
   const wofsEligible = meta.coverageEligibility.gaboroneWaterbodyWfs;
   const wofsSrc = sourceMap.get('dea-waterbodies');
-  const wofsReady = Boolean(
-    wofsEligible &&
-      wofsSrc &&
-      !['error', 'failed', 'unavailable', 'planned'].includes(wofsSrc.status)
-  );
+  const wofsSpan = getDateSpan(wofsScenes.map((s) => s.datetime.slice(0, 10)));
+  const wofsTemporal: TemporalAvailabilityStatus = !wofsEligible || !hasWofsScene
+    ? 'none'
+    : wofsSrc?.status === 'stale'
+    ? 'stale'
+    : 'current';
   sources.push(
     buildEntry({
       sourceKey: 'dea-waterbodies',
@@ -727,29 +943,29 @@ export function evaluateAssetCoverage(input: EvaluateAssetCoverageInput): AssetC
       spatialDetail: wofsEligible
         ? 'Verified reservoir polygon intersects DE Africa Waterbodies service.'
         : 'Not applicable: Gaborone/Notwane WFS waterbody integration covers WAT-002 only.',
-      temporalStatus: hasWofsScene ? 'current' : wofsReady ? 'none' : 'none',
-      minDate: wofsScenes.length > 0 ? getDateSpan(wofsScenes.map((s) => s.datetime.slice(0, 10))).minDate : null,
-      maxDate: wofsScenes.length > 0 ? getDateSpan(wofsScenes.map((s) => s.datetime.slice(0, 10))).maxDate : null,
-      observedCount: wofsScenes.length || (input.link?.latestWofsSceneId ? 1 : 0),
+      temporalStatus: wofsTemporal,
+      minDate: wofsSpan.minDate,
+      maxDate: wofsSpan.maxDate,
+      observedCount: wofsScenes.length > 0 ? wofsScenes.length : input.link?.latestWofsSceneId ? 1 : 0,
       forecastCount: 0,
       temporalDetail: wofsEligible
         ? hasWofsScene
-          ? `Latest WOfS scene: ${input.link?.latestWofsSceneId ?? wofsScenes[0]?.id}.`
-          : 'Eligible reservoir; trigger EO query to sync latest WOfS scene.'
+          ? `Latest WOfS scene: ${input.link?.latestWofsSceneId ?? wofsScenes[0]?.id} (${wofsScenes.length} cataloged AOI scene(s)).`
+          : 'Eligible reservoir; no WOfS scene ID or extent measurement stored yet.'
         : 'Outside Gaborone/Notwane waterbody WFS scope.',
       expectedVariables: ['surfaceWaterExtentPct', 'wofsSceneId'],
       nonNullCounts: {
-        surfaceWaterExtentPct: wofsEligible && wofsReady ? 1 : 0,
-        wofsSceneId: hasWofsScene ? 1 : 0,
+        // No numeric percentage field is persisted on EoSceneRecord yet — do not fabricate 1.
+        surfaceWaterExtentPct: 0,
+        wofsSceneId: wofsScenes.length > 0 ? wofsScenes.length : input.link?.latestWofsSceneId ? 1 : 0,
       },
-      onDemandAvailable: wofsReady,
       defaultLicence: 'CC BY 4.0',
       defaultAttribution: 'Digital Earth Africa WOfS / Waterbodies',
       defaultUrl: 'https://www.digitalearthafrica.org/',
     })
   );
 
-  // 11. Active Thermal & Fire Monitoring (NASA FIRMS - Botswana bbox)
+  // 11. Active Thermal & Fire Monitoring (NASA FIRMS — never report national count as asset-level)
   const firmsEligible = !regional;
   const firmsSrc = sourceMap.get('nasa-firms');
   sources.push(
@@ -762,27 +978,22 @@ export function evaluateAssetCoverage(input: EvaluateAssetCoverageInput): AssetC
       spatialStatus: firmsEligible ? 'covered' : 'outside-coverage',
       spatialScope: 'Botswana national monitoring bbox',
       spatialDetail: firmsEligible
-        ? 'Within the Botswana active-fire monitoring bounding box.'
+        ? 'Within the Botswana active-fire monitoring bounding box; no per-asset hotspot intersection cached.'
         : `Excluded: ${asset.country ?? 'Regional'} site is outside the Botswana active-fire ingestion bounding box.`,
-      temporalStatus:
-        firmsEligible && firmsSrc?.lastSyncAt
-          ? isSourceFresh(firmsSrc.lastSyncAt, 72)
-            ? 'current'
-            : 'stale'
-          : 'none',
+      temporalStatus: 'none',
       minDate: null,
-      maxDate: firmsSrc?.lastSyncAt ? firmsSrc.lastSyncAt.slice(0, 10) : null,
-      observedCount: firmsSrc?.recordCount ?? 0,
+      maxDate: null,
+      observedCount: 0,
       forecastCount: 0,
       temporalDetail: firmsEligible
         ? firmsSrc?.lastSyncAt
-          ? `Active feed synced ${firmsSrc.lastSyncAt.slice(0, 16).replace('T', ' ')} UTC (${firmsSrc.recordCount} national hotspots).`
+          ? `National bbox feed synced ${firmsSrc.lastSyncAt.slice(0, 16).replace('T', ' ')} UTC (asset-level hotspot count not evaluated).`
           : 'No fire hotspot sync timestamp recorded.'
         : 'Outside Botswana active-fire bounding box.',
       expectedVariables: ['hotspotCount', 'frpMw'],
       nonNullCounts: {
-        hotspotCount: firmsEligible && firmsSrc && firmsSrc.status === 'live' ? 1 : 0,
-        frpMw: firmsEligible && firmsSrc && firmsSrc.status === 'live' ? 1 : 0,
+        hotspotCount: 0,
+        frpMw: 0,
       },
       requiresKey: true,
       defaultLicence: 'Public Domain (NASA LANCE)',
@@ -803,18 +1014,15 @@ export function evaluateAssetCoverage(input: EvaluateAssetCoverageInput): AssetC
     summary[s.status] += 1;
   }
 
-  // Compatible simulation variables derived from real coverage
+  // Compatible simulation variables derived from actual stored evidence
   const compatibleSimulationVariables: string[] = [];
-  if (weatherNonNull.precipMm > 0 || chirpsReady) compatibleSimulationVariables.push('precipitation');
-  if (weatherNonNull.tempMaxC > 0 || destineReady) compatibleSimulationVariables.push('temperature');
+  if (weatherNonNull.precipMm > 0) compatibleSimulationVariables.push('precipitation');
+  if (weatherNonNull.tempMaxC > 0) compatibleSimulationVariables.push('temperature');
   if (weatherNonNull.et0Mm > 0) compatibleSimulationVariables.push('evapotranspiration');
   if (weatherNonNull.windMaxKmh > 0) compatibleSimulationVariables.push('wind_speed_point');
-  if (dischargeNonNull > 0) compatibleSimulationVariables.push('river_discharge');
-  if (input.riskScores.length > 0) compatibleSimulationVariables.push('water_balance_risk_index');
-  if (destineReady) {
-    compatibleSimulationVariables.push('era5_reanalysis_point');
-    compatibleSimulationVariables.push('cmip6_ssp_projection');
-    compatibleSimulationVariables.push('dem_terrain_slope');
+  if (dischargeNonNull > 0 && hasHydroEligibility) compatibleSimulationVariables.push('river_discharge');
+  if (input.riskScores.length > 0 && polygonSrc?.status !== 'error' && polygonSrc?.status !== 'failed' && polygonEligible) {
+    compatibleSimulationVariables.push('water_balance_risk_index');
   }
 
   // Explicit honest data gaps

@@ -1,7 +1,9 @@
-import { enrichTwinAsset } from './assetMetadata.ts';
+import { enrichTwinAsset, getAssetMetadata } from './assetMetadata.ts';
+import { isValidAoiId } from '../services/assetCoverage.ts';
 import type {
   AssetCoverageReport,
   AssetLinkRecord,
+  AssetObservation,
   AssetObservedSnapshot,
   AssetRiskScore,
   EvaluatedSectorIndicator,
@@ -83,6 +85,7 @@ function makeUnavailable(
   source: string,
   coverageLabel: string,
   unavailableReason: string,
+  availabilityState: EvaluatedSectorIndicator['availabilityState'] = 'unavailable',
   caveat?: string
 ): EvaluatedSectorIndicator {
   return {
@@ -93,6 +96,7 @@ function makeUnavailable(
     unit: spec.unit,
     classification: 'unavailable',
     status: 'unavailable',
+    availabilityState,
     value: null,
     formattedValue: 'Unavailable',
     source,
@@ -102,6 +106,124 @@ function makeUnavailable(
     unavailableReason,
     caveat,
   };
+}
+
+/**
+ * Evaluates a backing coverage source entry and returns a typed unavailable indicator when
+ * the source is outside coverage, restricted, or unavailable; returns null (with stale metadata)
+ * when the indicator may proceed to evaluate actual values.
+ */
+function checkSourceGate(
+  spec: Pick<IndicatorSpec, 'id' | 'domain' | 'label' | 'variable' | 'unit' | 'sourceKey'>,
+  ctx: SectorIndicatorEvaluationContext,
+  sourceLabel: string
+): { blocked: EvaluatedSectorIndicator | null; isStale: boolean; staleCaveat?: string } {
+  const src = sourceByKey(ctx, spec.sourceKey);
+  if (!src) {
+    return {
+      blocked: makeUnavailable(
+        spec,
+        sourceLabel,
+        'Source not evaluated',
+        `Coverage entry "${spec.sourceKey}" is missing from asset evaluation.`,
+        'unavailable'
+      ),
+      isStale: false,
+    };
+  }
+  if (src.spatialIntersection.status === 'outside-coverage') {
+    return {
+      blocked: makeUnavailable(
+        spec,
+        sourceLabel,
+        src.spatialIntersection.scope,
+        src.reason,
+        'outside-coverage'
+      ),
+      isStale: false,
+    };
+  }
+  if (src.accessAndEntitlement.status === 'restricted' || src.status === 'restricted') {
+    return {
+      blocked: makeUnavailable(
+        spec,
+        sourceLabel,
+        src.spatialIntersection.scope,
+        src.reason,
+        'restricted'
+      ),
+      isStale: false,
+    };
+  }
+  if (src.status === 'unavailable') {
+    return {
+      blocked: makeUnavailable(
+        spec,
+        sourceLabel,
+        src.spatialIntersection.scope,
+        src.reason,
+        'unavailable'
+      ),
+      isStale: false,
+    };
+  }
+  const isStale = src.temporalAvailability.status === 'stale';
+  return {
+    blocked: null,
+    isStale,
+    staleCaveat: isStale
+      ? 'Backing source sync is stale; displayed value reflects last stored record.'
+      : undefined,
+  };
+}
+
+function getObservedWindowSpan(points: AssetObservation[]): { start: string | null; end: string | null } {
+  if (points.length === 0) return { start: null, end: null };
+  const dates = points.map((p) => p.date).sort();
+  return { start: dates[0], end: dates[dates.length - 1] };
+}
+
+function findPeakPoint<K extends keyof AssetObservation>(
+  points: AssetObservation[],
+  field: K
+): { value: number; date: string } | null {
+  let best: { value: number; date: string } | null = null;
+  for (const pt of points) {
+    const raw = pt[field];
+    if (typeof raw === 'number' && Number.isFinite(raw)) {
+      if (!best || raw > best.value) {
+        best = { value: raw, date: pt.date };
+      }
+    }
+  }
+  return best;
+}
+
+function findLatestNonNullPoint<K extends keyof AssetObservation>(
+  points: AssetObservation[],
+  field: K
+): { value: number; date: string } | null {
+  const sorted = [...points].sort((a, b) => a.date.localeCompare(b.date));
+  for (let i = sorted.length - 1; i >= 0; i--) {
+    const raw = sorted[i][field];
+    if (typeof raw === 'number' && Number.isFinite(raw)) {
+      return { value: raw, date: sorted[i].date };
+    }
+  }
+  return null;
+}
+
+function coordCoverageLabel(asset: TwinAsset): string {
+  if (asset.coordApprox) return 'Approximate centroid';
+  const auth = asset.coordinateSourceAuthority ?? getAssetMetadata(asset.id).coordinateSourceAuthority;
+  if (auth === 'authoritative') return 'Authoritative reference';
+  if (auth === 'secondary') return 'Secondary reference (unverified)';
+  return 'Unverified reference';
+}
+
+function combineCaveats(...parts: Array<string | undefined>): string | undefined {
+  const filtered = parts.filter((p): p is string => Boolean(p && p.trim()));
+  return filtered.length > 0 ? filtered.join(' ') : undefined;
 }
 
 function latestAssetSimPoint(ctx: SectorIndicatorEvaluationContext) {
@@ -127,32 +249,36 @@ export const SECTOR_INDICATOR_SPECS: IndicatorSpec[] = [
     unit: '/100',
     sourceKey: 'polygon-risk',
     evaluate: (ctx) => {
-      const sc = ctx.latestScore;
-      if (!sc) {
-        return makeUnavailable(
-          { id: 'min-heat-index', domain: 'mining-infrastructure', label: 'Thermal & Equipment Heat Index', variable: 'heatIndex', unit: '/100', sourceKey: 'polygon-risk' },
-          'GCDTP Risk Engine',
-          'Asset score missing',
-          'No computed heat risk index stored for this asset yet.'
-        );
-      }
-      return {
+      const spec = {
         id: 'min-heat-index',
-        domain: 'mining-infrastructure',
+        domain: 'mining-infrastructure' as const,
         label: 'Thermal & Equipment Heat Index',
         variable: 'heatIndex',
         unit: '/100',
-        classification: sc.isForecast ? 'forecast' : 'observed',
+        sourceKey: 'polygon-risk',
+      };
+      const gate = checkSourceGate(spec, ctx, 'GCDTP Risk Engine');
+      if (gate.blocked) return gate.blocked;
+      const sc = ctx.latestScore;
+      if (!sc || !Number.isFinite(sc.heatIndex)) {
+        return makeUnavailable(spec, 'GCDTP Risk Engine', 'Asset score missing', 'No computed heat risk index stored for this asset yet.');
+      }
+      return {
+        ...spec,
+        classification: sc.isForecast ? 'forecast' : 'derived',
         status: 'available',
+        availabilityState: gate.isStale ? 'stale' : 'available',
         value: sc.heatIndex,
         formattedValue: `${sc.heatIndex}/100`,
-        source: 'GCDTP Risk Engine (Open-Meteo Tmax)',
-        sourceKey: 'polygon-risk',
+        source: 'GCDTP Risk Engine (modeled from Open-Meteo Tmax)',
         timestamp: sc.date,
-        coverageLabel: ctx.asset.sensitivityIsPlaceholder ? 'Point · placeholder sensitivity' : 'Point · calibrated',
-        caveat: ctx.asset.sensitivityIsPlaceholder
-          ? `Threshold ${ctx.asset.heatThresholdC}°C is a default placeholder pending site calibration.`
-          : undefined,
+        coverageLabel: ctx.asset.sensitivityIsPlaceholder ? 'Modeled · placeholder sensitivity' : 'Modeled · calibrated',
+        caveat: combineCaveats(
+          ctx.asset.sensitivityIsPlaceholder
+            ? `Threshold ${ctx.asset.heatThresholdC}°C is a default placeholder pending site calibration.`
+            : undefined,
+          gate.staleCaveat
+        ),
       };
     },
   },
@@ -164,30 +290,34 @@ export const SECTOR_INDICATOR_SPECS: IndicatorSpec[] = [
     unit: '/100',
     sourceKey: 'polygon-risk',
     evaluate: (ctx) => {
-      const sc = ctx.latestScore;
-      if (!sc) {
-        return makeUnavailable(
-          { id: 'min-flood-index', domain: 'mining-infrastructure', label: 'Pit / Haul-Road Flood Index', variable: 'floodIndex', unit: '/100', sourceKey: 'polygon-risk' },
-          'GCDTP Risk Engine',
-          'Asset score missing',
-          'No computed flood risk index stored for this asset yet.'
-        );
-      }
-      return {
+      const spec = {
         id: 'min-flood-index',
-        domain: 'mining-infrastructure',
+        domain: 'mining-infrastructure' as const,
         label: 'Pit / Haul-Road Flood Index',
         variable: 'floodIndex',
         unit: '/100',
-        classification: sc.isForecast ? 'forecast' : 'observed',
+        sourceKey: 'polygon-risk',
+      };
+      const gate = checkSourceGate(spec, ctx, 'GCDTP Risk Engine');
+      if (gate.blocked) return gate.blocked;
+      const sc = ctx.latestScore;
+      if (!sc || !Number.isFinite(sc.floodIndex)) {
+        return makeUnavailable(spec, 'GCDTP Risk Engine', 'Asset score missing', 'No computed flood risk index stored for this asset yet.');
+      }
+      return {
+        ...spec,
+        classification: sc.isForecast ? 'forecast' : 'derived',
         status: 'available',
+        availabilityState: gate.isStale ? 'stale' : 'available',
         value: sc.floodIndex,
         formattedValue: `${sc.floodIndex}/100`,
-        source: 'GCDTP Risk Engine (Open-Meteo precip)',
-        sourceKey: 'polygon-risk',
+        source: 'GCDTP Risk Engine (modeled from Open-Meteo precip)',
         timestamp: sc.date,
         coverageLabel: `Threshold ${ctx.asset.floodThresholdMm} mm`,
-        caveat: 'Proxy water-balance index; not a calibrated 2D hydraulic flood depth model.',
+        caveat: combineCaveats(
+          'Derived water-balance proxy index; not a calibrated 2D hydraulic flood depth model.',
+          gate.staleCaveat
+        ),
       };
     },
   },
@@ -199,29 +329,34 @@ export const SECTOR_INDICATOR_SPECS: IndicatorSpec[] = [
     unit: 'km/h',
     sourceKey: 'open-meteo-forecast',
     evaluate: (ctx) => {
-      const val = ctx.observations.historicalStats.peakWindMaxKmh;
-      if (val === null) {
-        return makeUnavailable(
-          { id: 'min-wind-peak', domain: 'mining-infrastructure', label: 'Observed Peak Daily Wind Gust', variable: 'windMaxKmh', unit: 'km/h', sourceKey: 'open-meteo-forecast' },
-          'Open-Meteo Weather API',
-          'Point grid',
-          'No non-null daily max wind values stored for this asset.'
-        );
-      }
-      return {
+      const spec = {
         id: 'min-wind-peak',
-        domain: 'mining-infrastructure',
+        domain: 'mining-infrastructure' as const,
         label: 'Observed Peak Daily Wind Gust',
         variable: 'windMaxKmh',
         unit: 'km/h',
+        sourceKey: 'open-meteo-forecast',
+      };
+      const gate = checkSourceGate(spec, ctx, 'Open-Meteo Weather API');
+      if (gate.blocked) return gate.blocked;
+      const peak = findPeakPoint(ctx.observations.observedPoints, 'windMaxKmh');
+      if (!peak) {
+        return makeUnavailable(spec, 'Open-Meteo Weather API', 'Point grid', 'No non-null daily max wind values stored for this asset.');
+      }
+      const span = getObservedWindowSpan(ctx.observations.observedPoints);
+      return {
+        ...spec,
         classification: 'observed',
         status: 'available',
-        value: val,
-        formattedValue: fmtNum(val, 1, 'km/h'),
+        availabilityState: gate.isStale ? 'stale' : 'available',
+        value: Number(peak.value.toFixed(2)),
+        formattedValue: fmtNum(peak.value, 1, 'km/h'),
         source: 'Open-Meteo Daily Archive',
-        sourceKey: 'open-meteo-forecast',
-        timestamp: ctx.observations.latestObservedDate,
-        coverageLabel: `Point · ${ctx.observations.observedWindowDays}d window`,
+        timestamp: peak.date,
+        windowStart: span.start,
+        windowEnd: span.end,
+        coverageLabel: `Peak on ${peak.date} (${ctx.observations.observedWindowDays}d window)`,
+        caveat: gate.staleCaveat,
       };
     },
   },
@@ -233,26 +368,42 @@ export const SECTOR_INDICATOR_SPECS: IndicatorSpec[] = [
     unit: 'status',
     sourceKey: 'pc-sentinel2',
     evaluate: (ctx) => {
-      const aoiStatus = ctx.link?.aoiStatus ?? 'pending';
-      return {
+      const spec = {
         id: 'min-boundary-status',
-        domain: 'mining-infrastructure',
+        domain: 'mining-infrastructure' as const,
         label: 'Site Polygon / AOI Verification',
         variable: 'aoiStatus',
         unit: 'status',
+        sourceKey: 'pc-sentinel2',
+      };
+      const rawAoiStatus = ctx.link?.aoiStatus ?? 'pending';
+      const validAoi = isValidAoiId(ctx.link?.aoiId);
+      if (rawAoiStatus !== 'verified' || !validAoi) {
+        const reason =
+          rawAoiStatus === 'osm-unofficial'
+            ? 'Only an unofficial OSM footprint is linked; no verified authoritative AOI polygon is active.'
+            : rawAoiStatus === 'verified' && !validAoi
+            ? 'AOI record references an unconfigured placeholder identifier and cannot be treated as verified.'
+            : 'No verified AOI polygon boundary is linked for this asset yet.';
+        return makeUnavailable(
+          spec,
+          'GCDTP Lineage Registry',
+          coordCoverageLabel(ctx.asset),
+          reason,
+          'unavailable',
+          ctx.link?.neededBoundarySource ?? undefined
+        );
+      }
+      return {
+        ...spec,
         classification: 'observed',
         status: 'available',
-        value: aoiStatus,
-        formattedValue:
-          aoiStatus === 'verified'
-            ? 'Verified AOI'
-            : aoiStatus === 'osm-unofficial'
-            ? 'Unofficial OSM'
-            : 'Pending boundary',
+        availabilityState: 'available',
+        value: 'verified',
+        formattedValue: 'Verified AOI',
         source: 'GCDTP Lineage Registry',
-        sourceKey: 'pc-sentinel2',
         timestamp: ctx.link?.updatedAt?.slice(0, 10) ?? null,
-        coverageLabel: ctx.asset.coordApprox ? 'Approximate centroid' : 'Verified coordinates',
+        coverageLabel: coordCoverageLabel(ctx.asset),
         caveat: ctx.link?.neededBoundarySource ?? undefined,
       };
     },
@@ -282,29 +433,36 @@ export const SECTOR_INDICATOR_SPECS: IndicatorSpec[] = [
     unit: 'mm',
     sourceKey: 'open-meteo-forecast',
     evaluate: (ctx) => {
-      const val = ctx.observations.historicalStats.totalPrecipMm;
-      if (val === null) {
-        return makeUnavailable(
-          { id: 'agr-precip-total', domain: 'agriculture-food-security', label: 'Cumulative Observed Rainfall', variable: 'precipMm', unit: 'mm', sourceKey: 'open-meteo-forecast' },
-          'Open-Meteo Weather API',
-          'Point grid',
-          'No non-null observed precipitation records stored for this asset.'
-        );
-      }
-      return {
+      const spec = {
         id: 'agr-precip-total',
-        domain: 'agriculture-food-security',
+        domain: 'agriculture-food-security' as const,
         label: 'Cumulative Observed Rainfall',
         variable: 'precipMm',
         unit: 'mm',
+        sourceKey: 'open-meteo-forecast',
+      };
+      const gate = checkSourceGate(spec, ctx, 'Open-Meteo Weather API');
+      if (gate.blocked) return gate.blocked;
+      const val = ctx.observations.historicalStats.totalPrecipMm;
+      if (val === null) {
+        return makeUnavailable(spec, 'Open-Meteo Weather API', 'Point grid', 'No non-null observed precipitation records stored for this asset.');
+      }
+      const span = getObservedWindowSpan(ctx.observations.observedPoints);
+      return {
+        ...spec,
         classification: 'observed',
         status: 'available',
+        availabilityState: gate.isStale ? 'stale' : 'available',
         value: val,
         formattedValue: fmtNum(val, 1, 'mm'),
         source: 'Open-Meteo Daily Archive',
-        sourceKey: 'open-meteo-forecast',
-        timestamp: ctx.observations.latestObservedDate,
-        coverageLabel: `${ctx.observations.observedWindowDays} observed days`,
+        timestamp: span.end,
+        windowStart: span.start,
+        windowEnd: span.end,
+        coverageLabel: span.start && span.end
+          ? `${ctx.observations.observedWindowDays}d (${span.start} to ${span.end})`
+          : `${ctx.observations.observedWindowDays} observed days`,
+        caveat: gate.staleCaveat,
       };
     },
   },
@@ -316,29 +474,36 @@ export const SECTOR_INDICATOR_SPECS: IndicatorSpec[] = [
     unit: 'mm/day',
     sourceKey: 'open-meteo-forecast',
     evaluate: (ctx) => {
-      const val = ctx.observations.historicalStats.meanEt0Mm;
-      if (val === null) {
-        return makeUnavailable(
-          { id: 'agr-et0-mean', domain: 'agriculture-food-security', label: 'Mean Reference Evapotranspiration (ET₀)', variable: 'et0Mm', unit: 'mm/day', sourceKey: 'open-meteo-forecast' },
-          'Open-Meteo Weather API',
-          'Point grid',
-          'No non-null FAO-56 ET₀ values stored for this asset.'
-        );
-      }
-      return {
+      const spec = {
         id: 'agr-et0-mean',
-        domain: 'agriculture-food-security',
+        domain: 'agriculture-food-security' as const,
         label: 'Mean Reference Evapotranspiration (ET₀)',
         variable: 'et0Mm',
         unit: 'mm/day',
-        classification: 'observed',
-        status: 'available',
-        value: val,
-        formattedValue: fmtNum(val, 2, 'mm/d'),
-        source: 'Open-Meteo Daily Archive (ET₀)',
         sourceKey: 'open-meteo-forecast',
-        timestamp: ctx.observations.latestObservedDate,
-        coverageLabel: `${ctx.observations.observedWindowDays} observed days`,
+      };
+      const gate = checkSourceGate(spec, ctx, 'Open-Meteo Weather API');
+      if (gate.blocked) return gate.blocked;
+      const val = ctx.observations.historicalStats.meanEt0Mm;
+      if (val === null) {
+        return makeUnavailable(spec, 'Open-Meteo Weather API', 'Point grid', 'No non-null FAO-56 ET₀ values stored for this asset.');
+      }
+      const span = getObservedWindowSpan(ctx.observations.observedPoints);
+      return {
+        ...spec,
+        classification: 'derived',
+        status: 'available',
+        availabilityState: gate.isStale ? 'stale' : 'available',
+        value: val,
+        formattedValue: fmtNum(val, 2, 'mm/day'),
+        source: 'Open-Meteo Daily Archive (FAO-56 ET₀)',
+        timestamp: span.end,
+        windowStart: span.start,
+        windowEnd: span.end,
+        coverageLabel: span.start && span.end
+          ? `${ctx.observations.observedWindowDays}d (${span.start} to ${span.end})`
+          : `${ctx.observations.observedWindowDays} observed days`,
+        caveat: gate.staleCaveat,
       };
     },
   },
@@ -350,73 +515,59 @@ export const SECTOR_INDICATOR_SPECS: IndicatorSpec[] = [
     unit: '/100',
     sourceKey: 'polygon-risk',
     evaluate: (ctx) => {
-      const sc = ctx.latestScore;
-      if (!sc) {
-        return makeUnavailable(
-          { id: 'agr-drought-index', domain: 'agriculture-food-security', label: 'Agricultural Drought Risk Index', variable: 'droughtIndex', unit: '/100', sourceKey: 'polygon-risk' },
-          'GCDTP Risk Engine',
-          'Asset score missing',
-          'No drought index score computed for this asset yet.'
-        );
-      }
-      return {
+      const spec = {
         id: 'agr-drought-index',
-        domain: 'agriculture-food-security',
+        domain: 'agriculture-food-security' as const,
         label: 'Agricultural Drought Risk Index',
         variable: 'droughtIndex',
         unit: '/100',
-        classification: sc.isForecast ? 'forecast' : 'observed',
+        sourceKey: 'polygon-risk',
+      };
+      const gate = checkSourceGate(spec, ctx, 'GCDTP Water-Balance Engine');
+      if (gate.blocked) return gate.blocked;
+      const sc = ctx.latestScore;
+      if (!sc || !Number.isFinite(sc.droughtIndex)) {
+        return makeUnavailable(spec, 'GCDTP Water-Balance Engine', 'Asset score missing', 'No drought index score computed for this asset yet.');
+      }
+      return {
+        ...spec,
+        classification: sc.isForecast ? 'forecast' : 'derived',
         status: 'available',
+        availabilityState: gate.isStale ? 'stale' : 'available',
         value: sc.droughtIndex,
         formattedValue: `${sc.droughtIndex}/100`,
-        source: 'GCDTP Water-Balance Engine',
-        sourceKey: 'polygon-risk',
+        source: 'GCDTP Water-Balance Engine (modeled)',
         timestamp: sc.date,
         coverageLabel: `Soil capacity ${ctx.asset.soilCapacityMm} mm`,
+        caveat: gate.staleCaveat,
       };
     },
   },
   {
     id: 'agr-chirps-mask',
     domain: 'agriculture-food-security',
-    label: 'CHIRPS Botswana Rainfall Mask',
+    label: 'CHIRPS Botswana Rainfall',
     variable: 'chirpsPrecipMm',
     unit: 'mm',
     sourceKey: 'chirps-prelim',
     evaluate: (ctx) => {
-      const chirps = sourceByKey(ctx, 'chirps-prelim');
-      if (!chirps || chirps.spatialIntersection.status === 'outside-coverage') {
-        return makeUnavailable(
-          { id: 'agr-chirps-mask', domain: 'agriculture-food-security', label: 'CHIRPS Botswana Rainfall Mask', variable: 'chirpsPrecipMm', unit: 'mm', sourceKey: 'chirps-prelim' },
-          'CHC CHIRPS v2/v3',
-          'Botswana ADM0 only',
-          chirps?.reason ?? 'Asset lies outside the Botswana ADM0-masked CHIRPS extraction layer.'
-        );
-      }
-      if (chirps.status === 'unavailable' || chirps.status === 'restricted') {
-        return makeUnavailable(
-          { id: 'agr-chirps-mask', domain: 'agriculture-food-security', label: 'CHIRPS Botswana Rainfall Mask', variable: 'chirpsPrecipMm', unit: 'mm', sourceKey: 'chirps-prelim' },
-          'CHC CHIRPS v2/v3',
-          'Botswana ADM0',
-          chirps.reason
-        );
-      }
-      return {
+      const spec = {
         id: 'agr-chirps-mask',
-        domain: 'agriculture-food-security',
-        label: 'CHIRPS Botswana Rainfall Mask',
+        domain: 'agriculture-food-security' as const,
+        label: 'CHIRPS Botswana Rainfall',
         variable: 'chirpsPrecipMm',
         unit: 'mm',
-        classification: 'observed',
-        status: 'available',
-        value: 'On-demand',
-        formattedValue: 'Eligible (on-demand)',
-        source: 'CHC CHIRPS v2/v3 (/api/chirps/rainfall)',
         sourceKey: 'chirps-prelim',
-        timestamp: chirps.temporalAvailability.lastSyncAt,
-        coverageLabel: 'Botswana ADM0 masked grid',
-        caveat: 'Open CHIRPS rainfall analytics in Simulation Lab or Climate Explorer for daily/monthly raster totals.',
       };
+      const gate = checkSourceGate(spec, ctx, 'CHC CHIRPS v2/v3');
+      if (gate.blocked) return gate.blocked;
+      return makeUnavailable(
+        spec,
+        'CHC CHIRPS v2/v3 (/api/chirps/rainfall)',
+        'Botswana ADM0 masked grid',
+        'No cached asset-level CHIRPS rainfall total stored yet. Query CHIRPS analytics directly for verified numeric observations.',
+        'unavailable'
+      );
     },
   },
   {
@@ -444,30 +595,37 @@ export const SECTOR_INDICATOR_SPECS: IndicatorSpec[] = [
     unit: '°C',
     sourceKey: 'open-meteo-forecast',
     evaluate: (ctx) => {
-      const val = ctx.observations.historicalStats.peakTempMaxC;
-      if (val === null) {
-        return makeUnavailable(
-          { id: 'eng-temp-peak', domain: 'renewable-energy', label: 'Peak Ambient Temperature (PV Derating Proxy)', variable: 'tempMaxC', unit: '°C', sourceKey: 'open-meteo-forecast' },
-          'Open-Meteo Weather API',
-          'Point grid',
-          'No non-null daily maximum temperatures stored for this asset.'
-        );
-      }
-      return {
+      const spec = {
         id: 'eng-temp-peak',
-        domain: 'renewable-energy',
+        domain: 'renewable-energy' as const,
         label: 'Peak Ambient Temperature (PV Derating Proxy)',
         variable: 'tempMaxC',
         unit: '°C',
+        sourceKey: 'open-meteo-forecast',
+      };
+      const gate = checkSourceGate(spec, ctx, 'Open-Meteo Weather API');
+      if (gate.blocked) return gate.blocked;
+      const peak = findPeakPoint(ctx.observations.observedPoints, 'tempMaxC');
+      if (!peak) {
+        return makeUnavailable(spec, 'Open-Meteo Weather API', 'Point grid', 'No non-null daily maximum temperatures stored for this asset.');
+      }
+      const span = getObservedWindowSpan(ctx.observations.observedPoints);
+      return {
+        ...spec,
         classification: 'observed',
         status: 'available',
-        value: val,
-        formattedValue: fmtNum(val, 1, '°C'),
+        availabilityState: gate.isStale ? 'stale' : 'available',
+        value: Number(peak.value.toFixed(2)),
+        formattedValue: fmtNum(peak.value, 1, '°C'),
         source: 'Open-Meteo Daily Archive',
-        sourceKey: 'open-meteo-forecast',
-        timestamp: ctx.observations.latestObservedDate,
-        coverageLabel: `${ctx.observations.observedWindowDays} observed days`,
-        caveat: 'Ambient air temperature proxy; does not replace measured PV module cell temperature.',
+        timestamp: peak.date,
+        windowStart: span.start,
+        windowEnd: span.end,
+        coverageLabel: `Peak on ${peak.date} (${ctx.observations.observedWindowDays}d window)`,
+        caveat: combineCaveats(
+          'Ambient air temperature proxy; does not replace measured PV module cell temperature.',
+          gate.staleCaveat
+        ),
       };
     },
   },
@@ -479,31 +637,34 @@ export const SECTOR_INDICATOR_SPECS: IndicatorSpec[] = [
     unit: 'km/h',
     sourceKey: 'open-meteo-forecast',
     evaluate: (ctx) => {
-      const obs = ctx.observations.latestObserved;
-      const val = obs?.windMaxKmh ?? ctx.observations.historicalStats.peakWindMaxKmh;
-      if (val === null) {
-        return makeUnavailable(
-          { id: 'eng-wind-point', domain: 'renewable-energy', label: 'Point-Level Daily Max Wind Speed (10 m)', variable: 'windMaxKmh', unit: 'km/h', sourceKey: 'open-meteo-forecast' },
-          'Open-Meteo Weather API',
-          'Point grid',
-          'No non-null 10 m wind speed observations available for this asset.'
-        );
-      }
-      return {
+      const spec = {
         id: 'eng-wind-point',
-        domain: 'renewable-energy',
+        domain: 'renewable-energy' as const,
         label: 'Point-Level Daily Max Wind Speed (10 m)',
         variable: 'windMaxKmh',
         unit: 'km/h',
+        sourceKey: 'open-meteo-forecast',
+      };
+      const gate = checkSourceGate(spec, ctx, 'Open-Meteo Weather API');
+      if (gate.blocked) return gate.blocked;
+      const latest = findLatestNonNullPoint(ctx.observations.observedPoints, 'windMaxKmh');
+      if (!latest) {
+        return makeUnavailable(spec, 'Open-Meteo Weather API', 'Point grid', 'No non-null 10 m wind speed observations available for this asset.');
+      }
+      return {
+        ...spec,
         classification: 'observed',
         status: 'available',
-        value: val,
-        formattedValue: fmtNum(val, 1, 'km/h'),
+        availabilityState: gate.isStale ? 'stale' : 'available',
+        value: Number(latest.value.toFixed(2)),
+        formattedValue: fmtNum(latest.value, 1, 'km/h'),
         source: 'Open-Meteo Daily Archive (10 m wind)',
-        sourceKey: 'open-meteo-forecast',
-        timestamp: obs?.date ?? ctx.observations.latestObservedDate,
-        coverageLabel: 'Point-level (10 m height)',
-        caveat: 'Surface 10 m point reading; turbine hub-height wind profiles (80–120 m) require met-mast or reanalysis hub-height data.',
+        timestamp: latest.date,
+        coverageLabel: `Latest reading (${latest.date}, 10 m height)`,
+        caveat: combineCaveats(
+          'Surface 10 m point reading; turbine hub-height wind profiles (80–120 m) require met-mast or reanalysis hub-height data.',
+          gate.staleCaveat
+        ),
       };
     },
   },
@@ -515,29 +676,31 @@ export const SECTOR_INDICATOR_SPECS: IndicatorSpec[] = [
     unit: '°C',
     sourceKey: 'open-meteo-forecast',
     evaluate: (ctx) => {
-      const fc = ctx.observations.latestForecast;
-      if (!fc || fc.tempMaxC === null) {
-        return makeUnavailable(
-          { id: 'eng-forecast-heat', domain: 'renewable-energy', label: 'Forecast Max Ambient Temperature', variable: 'tempMaxC', unit: '°C', sourceKey: 'open-meteo-forecast' },
-          'Open-Meteo Forecast',
-          'Point grid',
-          'No forecast temperature values stored for this asset.'
-        );
-      }
-      return {
+      const spec = {
         id: 'eng-forecast-heat',
-        domain: 'renewable-energy',
+        domain: 'renewable-energy' as const,
         label: 'Forecast Max Ambient Temperature',
         variable: 'tempMaxC',
         unit: '°C',
+        sourceKey: 'open-meteo-forecast',
+      };
+      const gate = checkSourceGate(spec, ctx, 'Open-Meteo Forecast');
+      if (gate.blocked) return gate.blocked;
+      const fc = ctx.observations.latestForecast;
+      if (!fc || fc.tempMaxC === null) {
+        return makeUnavailable(spec, 'Open-Meteo Forecast', 'Point grid', 'No forecast temperature values stored for this asset.');
+      }
+      return {
+        ...spec,
         classification: 'forecast',
         status: 'available',
+        availabilityState: gate.isStale ? 'stale' : 'available',
         value: fc.tempMaxC,
         formattedValue: fmtNum(fc.tempMaxC, 1, '°C'),
         source: 'Open-Meteo Forecast',
-        sourceKey: 'open-meteo-forecast',
         timestamp: fc.date,
         coverageLabel: `${ctx.observations.forecastWindowDays}d forecast horizon`,
+        caveat: gate.staleCaveat,
       };
     },
   },
@@ -581,29 +744,36 @@ export const SECTOR_INDICATOR_SPECS: IndicatorSpec[] = [
     unit: '°C',
     sourceKey: 'open-meteo-forecast',
     evaluate: (ctx) => {
-      const val = ctx.observations.historicalStats.meanTempMaxC;
-      if (val === null) {
-        return makeUnavailable(
-          { id: 'cli-obs-temp', domain: 'climate-intelligence', label: 'Mean Observed Daily Max Temperature', variable: 'tempMaxC', unit: '°C', sourceKey: 'open-meteo-forecast' },
-          'Open-Meteo Weather API',
-          'Point grid',
-          'No non-null observed daily maximum temperatures stored.'
-        );
-      }
-      return {
+      const spec = {
         id: 'cli-obs-temp',
-        domain: 'climate-intelligence',
+        domain: 'climate-intelligence' as const,
         label: 'Mean Observed Daily Max Temperature',
         variable: 'tempMaxC',
         unit: '°C',
+        sourceKey: 'open-meteo-forecast',
+      };
+      const gate = checkSourceGate(spec, ctx, 'Open-Meteo Weather API');
+      if (gate.blocked) return gate.blocked;
+      const val = ctx.observations.historicalStats.meanTempMaxC;
+      if (val === null) {
+        return makeUnavailable(spec, 'Open-Meteo Weather API', 'Point grid', 'No non-null observed daily maximum temperatures stored.');
+      }
+      const span = getObservedWindowSpan(ctx.observations.observedPoints);
+      return {
+        ...spec,
         classification: 'observed',
         status: 'available',
+        availabilityState: gate.isStale ? 'stale' : 'available',
         value: val,
         formattedValue: fmtNum(val, 1, '°C'),
         source: 'Open-Meteo Daily Archive',
-        sourceKey: 'open-meteo-forecast',
-        timestamp: ctx.observations.latestObservedDate,
-        coverageLabel: `${ctx.observations.observedWindowDays} observed days`,
+        timestamp: span.end,
+        windowStart: span.start,
+        windowEnd: span.end,
+        coverageLabel: span.start && span.end
+          ? `${ctx.observations.observedWindowDays}d (${span.start} to ${span.end})`
+          : `${ctx.observations.observedWindowDays} observed days`,
+        caveat: gate.staleCaveat,
       };
     },
   },
@@ -612,110 +782,81 @@ export const SECTOR_INDICATOR_SPECS: IndicatorSpec[] = [
     domain: 'climate-intelligence',
     label: 'ERA5-Land 12-Month Point Reanalysis',
     variable: 't2mMeanC',
-    unit: '°C / mm',
+    unit: '°C',
     sourceKey: 'destine-era5-point',
     evaluate: (ctx) => {
-      const era5 = sourceByKey(ctx, 'destine-era5-point');
-      if (!era5 || era5.status === 'unavailable' || era5.status === 'restricted') {
-        return makeUnavailable(
-          { id: 'cli-era5-point', domain: 'climate-intelligence', label: 'ERA5-Land 12-Month Point Reanalysis', variable: 't2mMeanC', unit: '°C / mm', sourceKey: 'destine-era5-point' },
-          'ECMWF ERA5-Land',
-          'Global 0.1° point',
-          era5?.reason ?? 'ERA5-Land point reanalysis connector is currently unavailable.'
-        );
-      }
-      return {
+      const spec = {
         id: 'cli-era5-point',
-        domain: 'climate-intelligence',
+        domain: 'climate-intelligence' as const,
         label: 'ERA5-Land 12-Month Point Reanalysis',
         variable: 't2mMeanC',
-        unit: '°C / mm',
-        classification: 'observed',
-        status: 'available',
-        value: 'On-demand',
-        formattedValue: 'Available (on-demand)',
-        source: 'ECMWF ERA5-Land (/api/destine/climate)',
+        unit: '°C',
         sourceKey: 'destine-era5-point',
-        timestamp: era5.temporalAvailability.lastSyncAt,
-        coverageLabel: 'Global 0.1° point cell',
       };
+      const gate = checkSourceGate(spec, ctx, 'ECMWF ERA5-Land');
+      if (gate.blocked) return gate.blocked;
+      return makeUnavailable(
+        spec,
+        'ECMWF ERA5-Land (/api/destine/climate)',
+        'Global 0.1° point cell',
+        'No cached asset-level ERA5-Land temperature value stored yet. Run point extraction to retrieve numeric measurements.',
+        'unavailable'
+      );
     },
   },
   {
     id: 'cli-era5-grid',
     domain: 'climate-intelligence',
-    label: 'Botswana 0.5° Reanalysis Grid Overlay',
+    label: 'Botswana 0.5° Reanalysis Grid Anomaly',
     variable: 'gridTempAnomalyC',
     unit: '°C',
     sourceKey: 'destine-era5-grid',
     evaluate: (ctx) => {
-      const grid = sourceByKey(ctx, 'destine-era5-grid');
-      if (!grid || grid.spatialIntersection.status === 'outside-coverage') {
-        return makeUnavailable(
-          { id: 'cli-era5-grid', domain: 'climate-intelligence', label: 'Botswana 0.5° Reanalysis Grid Overlay', variable: 'gridTempAnomalyC', unit: '°C', sourceKey: 'destine-era5-grid' },
-          'ECMWF ERA5-Land Grid',
-          'Botswana-only (238 cells)',
-          grid?.reason ?? 'Regional site is outside the Botswana-only 0.5° climate grid overlay.'
-        );
-      }
-      if (grid.status === 'unavailable' || grid.status === 'restricted') {
-        return makeUnavailable(
-          { id: 'cli-era5-grid', domain: 'climate-intelligence', label: 'Botswana 0.5° Reanalysis Grid Overlay', variable: 'gridTempAnomalyC', unit: '°C', sourceKey: 'destine-era5-grid' },
-          'ECMWF ERA5-Land Grid',
-          'Botswana-only',
-          grid.reason
-        );
-      }
-      return {
+      const spec = {
         id: 'cli-era5-grid',
-        domain: 'climate-intelligence',
-        label: 'Botswana 0.5° Reanalysis Grid Overlay',
+        domain: 'climate-intelligence' as const,
+        label: 'Botswana 0.5° Reanalysis Grid Anomaly',
         variable: 'gridTempAnomalyC',
         unit: '°C',
-        classification: 'observed',
-        status: 'available',
-        value: 'On-demand',
-        formattedValue: 'Covered (238-cell grid)',
-        source: 'ECMWF ERA5-Land (/api/destine/grid)',
         sourceKey: 'destine-era5-grid',
-        timestamp: grid.temporalAvailability.lastSyncAt,
-        coverageLabel: 'Botswana 0.5° overlay',
       };
+      const gate = checkSourceGate(spec, ctx, 'ECMWF ERA5-Land Grid');
+      if (gate.blocked) return gate.blocked;
+      return makeUnavailable(
+        spec,
+        'ECMWF ERA5-Land (/api/destine/grid)',
+        'Botswana 0.5° overlay',
+        'No cached grid cell temperature anomaly stored for this asset yet.',
+        'unavailable'
+      );
     },
   },
   {
     id: 'cli-cmip6',
     domain: 'climate-intelligence',
-    label: 'CMIP6 Multi-Model SSP Projections',
+    label: 'CMIP6 Multi-Model SSP Projection Delta',
     variable: 'projectedTempDeltaC',
     unit: '°C',
     sourceKey: 'destine-cmip6',
     evaluate: (ctx) => {
-      const cmip = sourceByKey(ctx, 'destine-cmip6');
-      if (!cmip || cmip.status === 'unavailable' || cmip.status === 'restricted') {
-        return makeUnavailable(
-          { id: 'cli-cmip6', domain: 'climate-intelligence', label: 'CMIP6 Multi-Model SSP Projections', variable: 'projectedTempDeltaC', unit: '°C', sourceKey: 'destine-cmip6' },
-          'WCRP CMIP6',
-          'Global coarse grid',
-          cmip?.reason ?? 'CMIP6 projection service is unavailable.'
-        );
-      }
-      return {
+      const spec = {
         id: 'cli-cmip6',
-        domain: 'climate-intelligence',
-        label: 'CMIP6 Multi-Model SSP Projections',
+        domain: 'climate-intelligence' as const,
+        label: 'CMIP6 Multi-Model SSP Projection Delta',
         variable: 'projectedTempDeltaC',
         unit: '°C',
-        classification: 'projected',
-        status: 'available',
-        value: 'On-demand',
-        formattedValue: 'SSP1-2.6 → SSP5-8.5',
-        source: 'CMIP6 (/api/destine/cmip6/extract)',
         sourceKey: 'destine-cmip6',
-        timestamp: cmip.temporalAvailability.lastSyncAt,
-        coverageLabel: 'Coarse GCM (~78–185 km)',
-        caveat: 'Native global climate model resolution; not statistically downscaled to site microclimate.',
       };
+      const gate = checkSourceGate(spec, ctx, 'WCRP CMIP6');
+      if (gate.blocked) return gate.blocked;
+      return makeUnavailable(
+        spec,
+        'CMIP6 (/api/destine/cmip6/extract)',
+        'Coarse GCM (~78–185 km)',
+        'No cached asset-level CMIP6 temperature delta extracted yet. Run projection extraction to retrieve numeric deltas.',
+        'unavailable',
+        'Native global climate model resolution; not statistically downscaled to site microclimate.'
+      );
     },
   },
   {
@@ -743,6 +884,7 @@ export const SECTOR_INDICATOR_SPECS: IndicatorSpec[] = [
         unit: '/100',
         classification: 'simulated',
         status: 'available',
+        availabilityState: 'available',
         value: match.peak.compositeRisk,
         formattedValue: `${match.peak.compositeRisk}/100 (${match.peak.riskLevel})`,
         source: `Simulation "${match.run.name}"`,
@@ -763,29 +905,31 @@ export const SECTOR_INDICATOR_SPECS: IndicatorSpec[] = [
     unit: 'mm',
     sourceKey: 'polygon-risk',
     evaluate: (ctx) => {
-      const sc = ctx.latestScore;
-      if (!sc) {
-        return makeUnavailable(
-          { id: 'wat-water-store', domain: 'water-resources', label: 'Modelled Soil / Storage Water Balance', variable: 'waterStoreMm', unit: 'mm', sourceKey: 'polygon-risk' },
-          'GCDTP Water-Balance Engine',
-          'Asset score missing',
-          'No water-balance storage value computed for this asset yet.'
-        );
-      }
-      return {
+      const spec = {
         id: 'wat-water-store',
-        domain: 'water-resources',
+        domain: 'water-resources' as const,
         label: 'Modelled Soil / Storage Water Balance',
         variable: 'waterStoreMm',
         unit: 'mm',
-        classification: sc.isForecast ? 'forecast' : 'observed',
+        sourceKey: 'polygon-risk',
+      };
+      const gate = checkSourceGate(spec, ctx, 'GCDTP Water-Balance Engine');
+      if (gate.blocked) return gate.blocked;
+      const sc = ctx.latestScore;
+      if (!sc || !Number.isFinite(sc.waterStoreMm)) {
+        return makeUnavailable(spec, 'GCDTP Water-Balance Engine', 'Asset score missing', 'No water-balance storage value computed for this asset yet.');
+      }
+      return {
+        ...spec,
+        classification: sc.isForecast ? 'forecast' : 'derived',
         status: 'available',
+        availabilityState: gate.isStale ? 'stale' : 'available',
         value: sc.waterStoreMm,
         formattedValue: fmtNum(sc.waterStoreMm, 1, 'mm'),
-        source: 'GCDTP Water-Balance Engine',
-        sourceKey: 'polygon-risk',
+        source: 'GCDTP Water-Balance Engine (modeled)',
         timestamp: sc.date,
         coverageLabel: `Capacity ${ctx.asset.soilCapacityMm} mm`,
+        caveat: gate.staleCaveat,
       };
     },
   },
@@ -797,38 +941,34 @@ export const SECTOR_INDICATOR_SPECS: IndicatorSpec[] = [
     unit: 'm³/s',
     sourceKey: 'open-meteo-flood',
     evaluate: (ctx) => {
-      const flood = sourceByKey(ctx, 'open-meteo-flood');
-      const val = ctx.observations.historicalStats.peakDischargeM3s;
-      if (!flood || flood.spatialIntersection.status === 'outside-coverage') {
-        return makeUnavailable(
-          { id: 'wat-discharge', domain: 'water-resources', label: 'Peak River Discharge (GloFAS)', variable: 'riverDischargeM3s', unit: 'm³/s', sourceKey: 'open-meteo-flood' },
-          'Copernicus GloFAS',
-          'Non-hydro asset',
-          flood?.reason ?? 'Asset is not mapped to a GloFAS monitored river corridor.'
-        );
-      }
-      if (val === null) {
-        return makeUnavailable(
-          { id: 'wat-discharge', domain: 'water-resources', label: 'Peak River Discharge (GloFAS)', variable: 'riverDischargeM3s', unit: 'm³/s', sourceKey: 'open-meteo-flood' },
-          'Copernicus GloFAS',
-          'Hydro-eligible cell',
-          'No non-null river discharge readings stored for this asset yet.'
-        );
-      }
-      return {
+      const spec = {
         id: 'wat-discharge',
-        domain: 'water-resources',
+        domain: 'water-resources' as const,
         label: 'Peak River Discharge (GloFAS)',
         variable: 'riverDischargeM3s',
         unit: 'm³/s',
+        sourceKey: 'open-meteo-flood',
+      };
+      const gate = checkSourceGate(spec, ctx, 'Copernicus GloFAS');
+      if (gate.blocked) return gate.blocked;
+      const peak = findPeakPoint(ctx.observations.observedPoints, 'riverDischargeM3s');
+      if (!peak) {
+        return makeUnavailable(spec, 'Copernicus GloFAS', 'Hydro-eligible cell', 'No non-null river discharge readings stored for this asset yet.');
+      }
+      const span = getObservedWindowSpan(ctx.observations.observedPoints);
+      return {
+        ...spec,
         classification: 'observed',
         status: 'available',
-        value: val,
-        formattedValue: fmtNum(val, 2, 'm³/s'),
+        availabilityState: gate.isStale ? 'stale' : 'available',
+        value: Number(peak.value.toFixed(2)),
+        formattedValue: fmtNum(peak.value, 2, 'm³/s'),
         source: 'Open-Meteo GloFAS Flood API',
-        sourceKey: 'open-meteo-flood',
-        timestamp: ctx.observations.latestObservedDate,
-        coverageLabel: 'Snapped river cell',
+        timestamp: peak.date,
+        windowStart: span.start,
+        windowEnd: span.end,
+        coverageLabel: `Peak on ${peak.date} (snapped river cell)`,
+        caveat: gate.staleCaveat,
       };
     },
   },
@@ -840,38 +980,23 @@ export const SECTOR_INDICATOR_SPECS: IndicatorSpec[] = [
     unit: '%',
     sourceKey: 'dea-waterbodies',
     evaluate: (ctx) => {
-      const wofs = sourceByKey(ctx, 'dea-waterbodies');
-      if (!wofs || wofs.spatialIntersection.status === 'outside-coverage') {
-        return makeUnavailable(
-          { id: 'wat-wofs', domain: 'water-resources', label: 'Reservoir Surface Water Extent (WOfS)', variable: 'surfaceWaterExtentPct', unit: '%', sourceKey: 'dea-waterbodies' },
-          'DE Africa Waterbodies / WOfS',
-          'Gaborone Dam only',
-          wofs?.reason ?? 'WOfS surface-water extent service is currently wired only for Gaborone Dam / Notwane (WAT-002).'
-        );
-      }
-      if (wofs.status === 'unavailable' || wofs.status === 'restricted') {
-        return makeUnavailable(
-          { id: 'wat-wofs', domain: 'water-resources', label: 'Reservoir Surface Water Extent (WOfS)', variable: 'surfaceWaterExtentPct', unit: '%', sourceKey: 'dea-waterbodies' },
-          'DE Africa Waterbodies / WOfS',
-          'WAT-002 AOI',
-          wofs.reason
-        );
-      }
-      return {
+      const spec = {
         id: 'wat-wofs',
-        domain: 'water-resources',
+        domain: 'water-resources' as const,
         label: 'Reservoir Surface Water Extent (WOfS)',
         variable: 'surfaceWaterExtentPct',
         unit: '%',
-        classification: 'observed',
-        status: 'available',
-        value: ctx.link?.latestWofsSceneId ?? 'On-demand',
-        formattedValue: ctx.link?.latestWofsSceneId ? 'Scene linked' : 'Eligible (on-demand)',
-        source: 'DE Africa WOfS / Waterbodies',
         sourceKey: 'dea-waterbodies',
-        timestamp: wofs.temporalAvailability.lastSyncAt,
-        coverageLabel: 'Verified reservoir AOI',
       };
+      const gate = checkSourceGate(spec, ctx, 'DE Africa Waterbodies / WOfS');
+      if (gate.blocked) return gate.blocked;
+      return makeUnavailable(
+        spec,
+        'DE Africa WOfS / Waterbodies',
+        ctx.link?.latestWofsSceneId ? `Scene ${ctx.link.latestWofsSceneId} linked` : 'WAT-002 AOI',
+        'No numeric surface-water extent percentage (%) is persisted yet; only scene metadata is cataloged.',
+        'unavailable'
+      );
     },
   },
   {
@@ -882,29 +1007,31 @@ export const SECTOR_INDICATOR_SPECS: IndicatorSpec[] = [
     unit: 'id',
     sourceKey: 'polygon-risk',
     evaluate: (ctx) => {
-      const cid = ctx.link?.catchmentId;
-      if (!cid) {
-        return makeUnavailable(
-          { id: 'wat-catchment-link', domain: 'water-resources', label: 'HydroBASINS Catchment Linkage', variable: 'catchmentId', unit: 'id', sourceKey: 'polygon-risk' },
-          'HydroSHEDS HydroBASINS L7',
-          'Botswana polygons',
-          'Asset does not intersect a stored Botswana HydroBASINS Level 7 catchment polygon.'
-        );
-      }
-      return {
+      const spec = {
         id: 'wat-catchment-link',
-        domain: 'water-resources',
+        domain: 'water-resources' as const,
         label: 'HydroBASINS Catchment Linkage',
         variable: 'catchmentId',
         unit: 'id',
+        sourceKey: 'polygon-risk',
+      };
+      const gate = checkSourceGate(spec, ctx, 'HydroSHEDS HydroBASINS L7');
+      if (gate.blocked) return gate.blocked;
+      const cid = ctx.link?.catchmentId;
+      if (!cid) {
+        return makeUnavailable(spec, 'HydroSHEDS HydroBASINS L7', 'Botswana polygons', 'Asset does not intersect a stored Botswana HydroBASINS Level 7 catchment polygon.');
+      }
+      return {
+        ...spec,
         classification: 'observed',
         status: 'available',
+        availabilityState: gate.isStale ? 'stale' : 'available',
         value: cid,
         formattedValue: cid,
         source: 'HydroSHEDS HydroBASINS L7',
-        sourceKey: 'polygon-risk',
         timestamp: ctx.link?.updatedAt?.slice(0, 10) ?? null,
-        coverageLabel: 'Verified polygon join',
+        coverageLabel: 'Polygon join',
+        caveat: gate.staleCaveat,
       };
     },
   },

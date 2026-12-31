@@ -12,14 +12,15 @@ test('SQLite persistence: 16 seeded assets, idempotent observations, sensitivity
   const assets = dbMod.listAssets();
   assert.equal(assets.length, 16, 'Expected exactly 16 seeded Botswana/SADC assets');
   assert.ok(assets.every((a) => typeof a.coordApprox === 'boolean'), 'All assets expose boolean coordApprox');
-  const verifiedExactIds = new Set(['ENG-002', 'ENG-003', 'REG-NAM-001', 'REG-ZAF-001']);
+  // ENG-002 is marked approximate pending reconciliation of a ~5.6 km offset.
+  const verifiedExactIds = new Set(['ENG-003', 'REG-NAM-001', 'REG-ZAF-001']);
   assert.ok(
     assets.filter((a) => verifiedExactIds.has(a.id)).every((a) => a.coordApprox === false),
     'Verified facility/scheme points must not be flagged approx'
   );
   assert.ok(
     assets.filter((a) => !verifiedExactIds.has(a.id)).every((a) => a.coordApprox === true),
-    'Zone/centroid assets remain flagged approx'
+    'Zone/centroid assets and ENG-002 (pending reconciliation) remain flagged approx'
   );
 
   const now = new Date().toISOString();

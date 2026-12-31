@@ -57,6 +57,10 @@ const CLASSIFICATION_STYLES: Record<DataClassification, { label: string; classNa
     label: 'Simulated',
     className: 'border-amber-500/40 bg-amber-950/60 text-amber-200',
   },
+  derived: {
+    label: 'Derived / Modeled',
+    className: 'border-indigo-500/40 bg-indigo-950/60 text-indigo-200',
+  },
   unavailable: {
     label: 'Unavailable',
     className: 'border-slate-700 bg-slate-900 text-slate-400',
@@ -236,7 +240,13 @@ export const AssetIntelligenceWorkspace: React.FC<AssetIntelligenceWorkspaceProp
                   : 'Priority'}
               </span>
               <span className="px-1.5 py-0.5 rounded border border-slate-700 bg-slate-950 text-[10px] text-slate-300">
-                {payload.asset.coordApprox ? 'Approx. coords' : 'Verified coords'}
+                {payload.asset.coordApprox
+                  ? 'Approx. coords'
+                  : payload.asset.coordinateSourceAuthority === 'authoritative'
+                  ? 'Authoritative ref.'
+                  : payload.asset.coordinateSourceAuthority === 'secondary'
+                  ? 'Secondary ref.'
+                  : 'Unverified ref.'}
               </span>
             </div>
             <h3 className="font-display font-semibold text-base text-white mt-1 break-words">
@@ -362,10 +372,10 @@ export const AssetIntelligenceWorkspace: React.FC<AssetIntelligenceWorkspaceProp
                 className={`px-1.5 py-0.5 rounded border text-[10px] font-medium ${
                   payload.latestScore.isForecast
                     ? CLASSIFICATION_STYLES.forecast.className
-                    : CLASSIFICATION_STYLES.observed.className
+                    : CLASSIFICATION_STYLES.derived.className
                 }`}
               >
-                {payload.latestScore.isForecast ? 'Forecast' : 'Observed'} · {payload.latestScore.date}
+                {payload.latestScore.isForecast ? 'Forecast' : 'Modeled'} · {payload.latestScore.date}
               </span>
             ) : (
               <span className={`px-1.5 py-0.5 rounded border text-[10px] ${CLASSIFICATION_STYLES.unavailable.className}`}>
@@ -563,10 +573,21 @@ export const AssetIntelligenceWorkspace: React.FC<AssetIntelligenceWorkspaceProp
                 </div>
                 <div className="font-mono text-sm font-semibold tabular-nums text-white">
                   {ind.status === 'available' ? (
-                    ind.formattedValue
+                    <>
+                      <span>{ind.formattedValue}</span>
+                      {ind.availabilityState === 'stale' && (
+                        <span className="ml-1.5 px-1.5 py-0.5 rounded border border-amber-500/40 bg-amber-950/60 text-amber-200 font-sans text-[10px] font-normal align-middle">
+                          Stale
+                        </span>
+                      )}
+                    </>
                   ) : (
                     <span className="text-slate-400 font-sans text-xs font-normal">
-                      Unavailable
+                      {ind.availabilityState === 'outside-coverage'
+                        ? 'Outside coverage'
+                        : ind.availabilityState === 'restricted'
+                        ? 'Restricted'
+                        : 'Unavailable'}
                     </span>
                   )}
                 </div>
@@ -576,7 +597,11 @@ export const AssetIntelligenceWorkspace: React.FC<AssetIntelligenceWorkspaceProp
                   </div>
                   <div>
                     {ind.coverageLabel}
-                    {ind.timestamp ? ` · ${ind.timestamp.slice(0, 10)}` : ''}
+                    {ind.windowStart && ind.windowEnd
+                      ? ` · ${ind.windowStart} → ${ind.windowEnd}`
+                      : ind.timestamp
+                      ? ` · ${ind.timestamp.slice(0, 10)}`
+                      : ''}
                   </div>
                   {ind.status === 'unavailable' && ind.unavailableReason && (
                     <p className="text-amber-300/90 leading-snug pt-0.5">{ind.unavailableReason}</p>

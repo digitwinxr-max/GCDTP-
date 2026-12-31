@@ -8,7 +8,7 @@ import {
   evaluateSectorIndicators,
   resolveDefaultSectorDomain,
 } from '../src/data/sectorIndicators.ts';
-import { evaluateAssetCoverage } from '../src/services/assetCoverage.ts';
+import { evaluateAssetCoverage, isValidAoiId } from '../src/services/assetCoverage.ts';
 import type {
   AssetIntelligencePayload,
   AssetObservation,
@@ -21,6 +21,117 @@ import type {
 import type { AuthIdentity } from './auth.ts';
 import { getDbAdapter } from './db.ts';
 import { getDestineAccessSnapshot } from './destineAccess.ts';
+import { getCachedDestineStatus } from './destineEdh.ts';
+
+export interface ValidatedSimulationParams {
+  name: string;
+  scope: 'portfolio' | 'asset';
+  targetAssetId: string | null;
+  rainMmPerDay: number;
+  tempDeltaC: number;
+  durationDays: number;
+  horizonDays: number;
+}
+
+export type SimulationValidationResult =
+  | { ok: true; params: ValidatedSimulationParams }
+  | { ok: false; error: string };
+
+function parseBoundedNumber(
+  raw: unknown,
+  fallback: number,
+  field: string,
+  min: number,
+  max: number,
+  integer = false
+): { ok: true; value: number } | { ok: false; error: string } {
+  if (raw === undefined) return { ok: true, value: fallback };
+  if (typeof raw !== 'number' && typeof raw !== 'string') {
+    return { ok: false, error: `Invalid "${field}": expected a finite number.` };
+  }
+  if (typeof raw === 'string' && raw.trim() === '') {
+    return { ok: false, error: `Invalid "${field}": expected a finite number.` };
+  }
+  const num = Number(raw);
+  if (!Number.isFinite(num)) {
+    return { ok: false, error: `Invalid "${field}": NaN and Infinity are not permitted.` };
+  }
+  if (integer && !Number.isInteger(num)) {
+    return { ok: false, error: `Invalid "${field}": expected an integer between ${min} and ${max}.` };
+  }
+  if (num < min || num > max) {
+    return { ok: false, error: `Invalid "${field}": must be between ${min} and ${max}.` };
+  }
+  return { ok: true, value: num };
+}
+
+/**
+ * Validates POST /api/simulate request parameters against strict numeric bounds and existing asset IDs.
+ */
+export function validateSimulationRequest(
+  rawBody: unknown,
+  assets: Array<Pick<TwinAsset, 'id'>>
+): SimulationValidationResult {
+  if (rawBody !== undefined && (rawBody === null || typeof rawBody !== 'object' || Array.isArray(rawBody))) {
+    return { ok: false, error: 'Invalid simulation payload: expected a JSON object.' };
+  }
+  const body = (rawBody ?? {}) as Record<string, unknown>;
+
+  if (body.scope !== undefined && body.scope !== 'portfolio' && body.scope !== 'asset') {
+    return { ok: false, error: 'Invalid "scope": must be "portfolio" or "asset".' };
+  }
+  const scope: 'portfolio' | 'asset' = body.scope === 'asset' ? 'asset' : 'portfolio';
+
+  let targetAssetId: string | null = null;
+  if (scope === 'asset') {
+    if (typeof body.targetAssetId !== 'string' || !body.targetAssetId.trim()) {
+      return { ok: false, error: 'Invalid "targetAssetId": an existing asset ID is required for scope "asset".' };
+    }
+    const candidate = body.targetAssetId.trim();
+    const exists = assets.some((a) => a.id === candidate);
+    if (!exists) {
+      return { ok: false, error: `Unknown targetAssetId "${candidate}".` };
+    }
+    targetAssetId = candidate;
+  } else if (body.targetAssetId !== undefined && body.targetAssetId !== null && body.targetAssetId !== '') {
+    if (typeof body.targetAssetId !== 'string' || !assets.some((a) => a.id === body.targetAssetId)) {
+      return { ok: false, error: 'Invalid "targetAssetId": asset does not exist.' };
+    }
+    targetAssetId = body.targetAssetId;
+  }
+
+  const rain = parseBoundedNumber(body.rainMmPerDay, 55, 'rainMmPerDay', 0, 200);
+  if (!rain.ok) return rain;
+  const temp = parseBoundedNumber(body.tempDeltaC, 1.5, 'tempDeltaC', -5, 12);
+  if (!temp.ok) return temp;
+  const horizon = parseBoundedNumber(body.horizonDays, 14, 'horizonDays', 7, 60, true);
+  if (!horizon.ok) return horizon;
+  const duration = parseBoundedNumber(body.durationDays, Math.min(3, horizon.value), 'durationDays', 1, horizon.value, true);
+  if (!duration.ok) return duration;
+
+  if (body.name !== undefined && typeof body.name !== 'string') {
+    return { ok: false, error: 'Invalid "name": expected a string.' };
+  }
+  const rawName = typeof body.name === 'string' ? body.name.trim() : '';
+  if (rawName.length > 160) {
+    return { ok: false, error: 'Invalid "name": must be 160 characters or fewer.' };
+  }
+  const name =
+    rawName || `${scope === 'asset' ? targetAssetId : 'Portfolio'} · ${rain.value}mm · ${duration.value}d`;
+
+  return {
+    ok: true,
+    params: {
+      name,
+      scope,
+      targetAssetId,
+      rainMmPerDay: rain.value,
+      tempDeltaC: temp.value,
+      durationDays: duration.value,
+      horizonDays: horizon.value,
+    },
+  };
+}
 
 function meanNonNull(values: Array<number | null | undefined>): number | null {
   const valid = values.filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
@@ -139,7 +250,7 @@ export async function buildAssetIntelligencePayload(
   if (!rawAsset) return null;
 
   const asset = enrichTwinAsset(rawAsset);
-  const [observations, riskScores, link, footprint, sources, alerts, allRuns, eoScenes] =
+  const [observations, riskScores, link, footprint, sources, alerts, allRuns] =
     await Promise.all([
       db.listObservations(asset.id),
       db.listRiskScores(asset.id),
@@ -148,8 +259,12 @@ export async function buildAssetIntelligencePayload(
       db.listDataSources(),
       db.listAlerts(),
       db.listSimulationRuns(20),
-      db.listEoScenes(asset.id),
     ]);
+
+  // Resolve actual asset_links.aoiId before querying EO scenes; exclude unconfigured placeholders.
+  const eoScenes = isValidAoiId(link?.aoiId)
+    ? await db.listEoScenes(link.aoiId)
+    : [];
 
   const sortedScores = [...riskScores].sort((a, b) => a.date.localeCompare(b.date));
   const latestScore =
@@ -158,6 +273,7 @@ export async function buildAssetIntelligencePayload(
     null;
 
   const destinePolicy = getDestineAccessSnapshot();
+  const cachedDestine = getCachedDestineStatus();
   const coverage = evaluateAssetCoverage({
     asset,
     link,
@@ -170,6 +286,19 @@ export async function buildAssetIntelligencePayload(
       policyEnabled: destinePolicy.policyEnabled,
       buckets: destinePolicy.buckets,
     },
+    destineCollections: cachedDestine?.collections.map((c) => ({
+      collectionId: c.collectionId,
+      entitlement:
+        c.entitlement === 'unlocked'
+          ? ('unlocked' as const)
+          : c.entitlement === 'locked-upgraded-access' || c.entitlement === 'auth-failed'
+          ? ('locked' as const)
+          : ('unknown' as const),
+      reason: c.note,
+      itemCount: c.itemCount,
+    })),
+    authenticated: identity.email !== 'anonymous@local',
+    productionMode: process.env.NODE_ENV === 'production',
     role: identity.role,
   });
 
@@ -348,7 +477,15 @@ export function buildAssetReportMarkdown(report: AssetReportPayload): string {
   lines.push(`- **Tier:** ${a.assetTier}`);
   lines.push(`- **Sector / Type:** ${escapeMd(a.sector)} · ${escapeMd(a.type)}`);
   lines.push(`- **Location:** ${escapeMd(a.location)}`);
-  lines.push(`- **Coordinates:** ${a.lat.toFixed(5)}, ${a.lon.toFixed(5)} (${a.coordApprox ? 'approximate' : 'verified'})`);
+  const meta = getAssetMetadata(a.id);
+  const coordLabel = a.coordApprox
+    ? 'approximate'
+    : meta.coordinateSourceAuthority === 'authoritative'
+    ? 'authoritative reference'
+    : meta.coordinateSourceAuthority === 'secondary'
+    ? 'secondary reference — pending authoritative verification'
+    : 'unverified reference';
+  lines.push(`- **Coordinates:** ${a.lat.toFixed(5)}, ${a.lon.toFixed(5)} (${coordLabel})`);
   if (a.coordinateSource) lines.push(`- **Coordinate source:** ${escapeMd(a.coordinateSource)}`);
   if (a.operationalStatus) lines.push(`- **Operational status:** ${escapeMd(a.operationalStatus)}`);
   if (a.capacityLabel) lines.push(`- **Capacity:** ${escapeMd(a.capacityLabel)}`);
